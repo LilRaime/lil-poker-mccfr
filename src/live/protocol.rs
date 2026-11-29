@@ -99,6 +99,7 @@ pub struct ActionMapRequest<'a> {
     pub table_bb: i32,
     pub my_chips: i32,
     pub current_bet: i32,
+    pub compact_hu_sb_open: bool,
 }
 
 impl Default for ActionMapRequest<'_> {
@@ -113,6 +114,7 @@ impl Default for ActionMapRequest<'_> {
             table_bb: BIG_BLIND,
             my_chips: 0,
             current_bet: 0,
+            compact_hu_sb_open: false,
         }
     }
 }
@@ -287,7 +289,11 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
         ),
         _ => {
             if is_unopened_or_limped_pf {
-                preflop_open_min_total
+                if c.compact_hu_sb_open {
+                    (bb * 11 / 5).max(bb * 2)
+                } else {
+                    preflop_open_min_total
+                }
             } else if is_preflop_4bet_plus {
                 (opp_bet_pf * 21 / 10).max(min_raise)
             } else if c.round == ROUND_PREFLOP && c.to_call > 0 {

@@ -89,7 +89,7 @@ impl OpponentTracker {
             if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
                 let limp_w = probs[c_i];
                 probs[c_i] = 0.0;
-                if ctx.bucket <= 117
+                if (ctx.bucket <= 117 || ctx.is_passive_postflop_aggressor)
                     && let Some(r_i) =
                         first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT])
                 {
@@ -99,6 +99,7 @@ impl OpponentTracker {
                 }
             }
             if ctx.bucket > 117
+                && !ctx.is_passive_postflop_aggressor
                 && let Some(r_i) = action_idx(ctx.legal_actions, RAISE_MIN)
                 && let Some(f_i) = action_idx(ctx.legal_actions, FOLD)
             {

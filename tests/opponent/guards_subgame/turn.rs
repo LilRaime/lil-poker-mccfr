@@ -5,7 +5,7 @@ use crate::opponent::{
 use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -386,4 +386,51 @@ fn test_subgame_turn_draw_and_overbet_bluffer_defense() {
             "{label} (bucket {bucket}) must call predominantly (got {draw_calls}/60)"
         );
     }
+
+    /* 4. Heavy Turn barrel (>= 20 BB, pot_odds >= 0.28) folds dry mid/weak pair (bucket <= 36) without redraws */
+    let heavy_turn_mid = Spot::post("7h Kh", "7s 5h 3d As")
+        .pot(2590, 6210)
+        .stacks(100, 8040);
+    let heavy_turn_bucket = heavy_turn_mid.bucket;
+    assert_eq!(
+        heavy_turn_mid
+            .clone()
+            .subgame()
+            .once(&neutral, &DRAW_CALL_PROBS, &LEGAL_FULL, &mut rng)
+            .0,
+        FOLD,
+        "Heavy >= 20 BB turn barrel vs bare mid pair (bucket {heavy_turn_bucket}) must fold in subgame"
+    );
+    assert_eq!(
+        heavy_turn_mid
+            .once(&neutral, &DRAW_CALL_PROBS, &LEGAL_FULL, &mut rng)
+            .0,
+        FOLD,
+        "Heavy >= 20 BB turn barrel vs bare mid pair (bucket {heavy_turn_bucket}) must fold in Tier-3"
+    );
+
+    /* 5. HU Turn IP delayed c-bet after flop check-check boosts bets with overcards */
+    let mut delayed_hist = [RoundHistory::new(); 4];
+    delayed_hist[0].push(RAISE_MIN);
+    delayed_hist[0].push(CALL_CHECK);
+    delayed_hist[1].push(CALL_CHECK);
+    delayed_hist[1].push(CALL_CHECK);
+    delayed_hist[2].push(CALL_CHECK);
+    let s_delayed = Spot::post("Ah Qc", "Kd 8s 4c 2h")
+        .pot(0, 500)
+        .stacks(100, 9750)
+        .hist(0, delayed_hist);
+    let (delayed_counts, delayed_reasons) = s_delayed.sample(
+        &neutral,
+        &[0.0, 0.70, 0.15, 0.15, 0.0, 0.0],
+        &LEGAL_OPEN,
+        80,
+        &mut rng,
+    );
+    let delayed_bets =
+        delayed_counts[RAISE_MIN as usize] + delayed_counts[RAISE_THIRD_POT as usize];
+    assert!(
+        delayed_bets >= 40 && delayed_reasons.contains(GuardId::PostCappedRangeStab),
+        "HU Turn IP delayed c-bet after flop x/x must fire frequently (got {delayed_bets}/80)"
+    );
 }

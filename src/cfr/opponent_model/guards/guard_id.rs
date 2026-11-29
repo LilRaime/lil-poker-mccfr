@@ -4,157 +4,102 @@ use std::fmt;
 use std::ops::{BitOr, BitOrAssign};
 use std::str::FromStr;
 
-/** Unique typed identifier for every tactical policy and execution guard rule */
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GuardId {
-    PfDisciplineGuard = 0,
-    PfButtonSteal = 1,
-    PfSbAggressorTrap = 2,
-    PassiveStationBoost = 3,
-    PotCommitEarly = 4,
-    PostNutValueFloor = 5,
-    RiverNutBlockerBluff = 6,
-    FlopWetSetValue = 7,
-    FlopValueCheckRaise = 8,
-    PostPolarizedValueSizing = 9,
-    RiverThinValueBet = 10,
-    PostAllinBluffCap = 11,
-    PostAirGutshotGuard = 12,
-    ShoveDefenseFold = 13,
-    RangeEquityShoveFold = 14,
-    PostSubgameReraiseCap = 15,
-    PostOverbetAllinCap = 16,
-    PostRiverBluffCap = 17,
-    PostRiverOverbetCap = 18,
-    PotCommitTerminal = 19,
-    TurnDrawOddsFold = 20,
-    FlopDrawOddsFold = 21,
-    PostPotControlCap = 22,
-    PostPairedFlushStraightCap = 23,
-    ThreeFlushNoRaise = 24,
-    MultiwayAdapt = 25,
-    PostBarrelFold = 26,
-    OverbetBluffCatch = 27,
-    RiverCheckToTurnAggressor = 28,
-    FlopOopMicroDonkSuppress = 29,
-    PotCommitDecisionRescue = 30,
-    LowSprBluffSuppress = 31,
-    LowSprAirCallFold = 32,
-    ShortStackNashPush = 33,
-    ShortStackBbIsoPush = 34,
-    ShortStackBbFreeCheck = 35,
-    ShortStackFold = 36,
-    ShortStackBb3BetShove = 37,
-    ShortStackBbFlatCall = 38,
-    ShortStackPricedInCall = 39,
+macro_rules! count_guard_variant {
+    ($v:ident) => {
+        ()
+    };
 }
+
+macro_rules! define_guard_ids {
+    ($(($disc:expr, $variant:ident, $label:expr)),+ $(,)?) => {
+        /** Unique typed identifier for every tactical policy and execution guard rule */
+        #[repr(u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum GuardId {
+            $($variant = $disc,)+
+        }
+
+        impl GuardId {
+            pub const COUNT: usize = [$(count_guard_variant!($variant)),+].len();
+
+            pub const ALL: [GuardId; Self::COUNT] = [
+                $(Self::$variant,)+
+            ];
+
+            /** Canonical telemetry / CLI identifier string for this guard */
+            #[inline]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+
+            /** Convert raw bit index (`0..Self::COUNT`) to `GuardId` */
+            #[inline]
+            pub const fn from_index(idx: u8) -> Option<Self> {
+                if (idx as usize) < Self::ALL.len() {
+                    Some(Self::ALL[idx as usize])
+                } else {
+                    None
+                }
+            }
+        }
+    };
+}
+
+define_guard_ids!(
+    (0, PfDisciplineGuard, "PF_DISCIPLINE_GUARD"),
+    (1, PfButtonSteal, "PF_BUTTON_STEAL"),
+    (2, PfSbAggressorTrap, "PF_SB_AGGRESSOR_TRAP"),
+    (3, PassiveStationBoost, "PASSIVE_STATION_BOOST"),
+    (4, PotCommitEarly, "POT_COMMIT_EARLY"),
+    (5, PostNutValueFloor, "POST_NUT_VALUE_FLOOR"),
+    (6, RiverNutBlockerBluff, "RIVER_NUT_BLOCKER_BLUFF"),
+    (7, FlopWetSetValue, "FLOP_WET_SET_VALUE"),
+    (8, FlopValueCheckRaise, "FLOP_VALUE_CHECK_RAISE"),
+    (9, PostPolarizedValueSizing, "POST_POLARIZED_VALUE_SIZING"),
+    (10, RiverThinValueBet, "RIVER_THIN_VALUE_BET"),
+    (11, PostAllinBluffCap, "POST_ALLIN_BLUFF_CAP"),
+    (12, PostAirGutshotGuard, "POST_AIR_GUTSHOT_GUARD"),
+    (13, ShoveDefenseFold, "SHOVE_DEFENSE_FOLD"),
+    (14, RangeEquityShoveFold, "RANGE_EQUITY_SHOVE_FOLD"),
+    (15, PostSubgameReraiseCap, "POST_SUBGAME_RERAISE_CAP"),
+    (16, PostOverbetAllinCap, "POST_OVERBET_ALLIN_CAP"),
+    (17, PostRiverBluffCap, "POST_RIVER_BLUFF_CAP"),
+    (18, PostRiverOverbetCap, "POST_RIVER_OVERBET_CAP"),
+    (19, PotCommitTerminal, "POT_COMMIT_TERMINAL"),
+    (20, TurnDrawOddsFold, "TURN_DRAW_ODDS_FOLD"),
+    (21, FlopDrawOddsFold, "FLOP_DRAW_ODDS_FOLD"),
+    (22, PostPotControlCap, "POST_POT_CONTROL_CAP"),
+    (
+        23,
+        PostPairedFlushStraightCap,
+        "POST_PAIRED_FLUSH_STRAIGHT_CAP"
+    ),
+    (24, ThreeFlushNoRaise, "THREE_FLUSH_NO_RAISE"),
+    (25, MultiwayAdapt, "MULTIWAY_ADAPT"),
+    (26, PostBarrelFold, "POST_BARREL_FOLD"),
+    (27, OverbetBluffCatch, "OVERBET_BLUFF_CATCH"),
+    (
+        28,
+        RiverCheckToTurnAggressor,
+        "RIVER_CHECK_TO_TURN_AGGRESSOR"
+    ),
+    (29, FlopOopMicroDonkSuppress, "FLOP_OOP_MICRO_DONK_SUPPRESS"),
+    (30, PotCommitDecisionRescue, "POT_COMMIT_DECISION_RESCUE"),
+    (31, LowSprBluffSuppress, "LOW_SPR_BLUFF_SUPPRESS"),
+    (32, LowSprAirCallFold, "LOW_SPR_AIR_CALL_FOLD"),
+    (33, ShortStackNashPush, "SHORT_STACK_NASH_PUSH"),
+    (34, ShortStackBbIsoPush, "SHORT_STACK_BB_ISO_PUSH"),
+    (35, ShortStackBbFreeCheck, "SHORT_STACK_BB_FREE_CHECK"),
+    (36, ShortStackFold, "SHORT_STACK_FOLD"),
+    (37, ShortStackBb3BetShove, "SHORT_STACK_BB_3BET_SHOVE"),
+    (38, ShortStackBbFlatCall, "SHORT_STACK_BB_FLAT_CALL"),
+    (39, ShortStackPricedInCall, "SHORT_STACK_PRICED_IN_CALL"),
+    (40, PostCappedRangeStab, "POST_CAPPED_RANGE_STAB"),
+);
 
 const _: () = assert!(GuardId::COUNT <= 64);
-
-impl GuardId {
-    pub const COUNT: usize = 40;
-
-    pub const ALL: [GuardId; Self::COUNT] = [
-        Self::PfDisciplineGuard,
-        Self::PfButtonSteal,
-        Self::PfSbAggressorTrap,
-        Self::PassiveStationBoost,
-        Self::PotCommitEarly,
-        Self::PostNutValueFloor,
-        Self::RiverNutBlockerBluff,
-        Self::FlopWetSetValue,
-        Self::FlopValueCheckRaise,
-        Self::PostPolarizedValueSizing,
-        Self::RiverThinValueBet,
-        Self::PostAllinBluffCap,
-        Self::PostAirGutshotGuard,
-        Self::ShoveDefenseFold,
-        Self::RangeEquityShoveFold,
-        Self::PostSubgameReraiseCap,
-        Self::PostOverbetAllinCap,
-        Self::PostRiverBluffCap,
-        Self::PostRiverOverbetCap,
-        Self::PotCommitTerminal,
-        Self::TurnDrawOddsFold,
-        Self::FlopDrawOddsFold,
-        Self::PostPotControlCap,
-        Self::PostPairedFlushStraightCap,
-        Self::ThreeFlushNoRaise,
-        Self::MultiwayAdapt,
-        Self::PostBarrelFold,
-        Self::OverbetBluffCatch,
-        Self::RiverCheckToTurnAggressor,
-        Self::FlopOopMicroDonkSuppress,
-        Self::PotCommitDecisionRescue,
-        Self::LowSprBluffSuppress,
-        Self::LowSprAirCallFold,
-        Self::ShortStackNashPush,
-        Self::ShortStackBbIsoPush,
-        Self::ShortStackBbFreeCheck,
-        Self::ShortStackFold,
-        Self::ShortStackBb3BetShove,
-        Self::ShortStackBbFlatCall,
-        Self::ShortStackPricedInCall,
-    ];
-
-    /** Canonical telemetry / CLI identifier string for this guard */
-    #[inline]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::PfDisciplineGuard => "PF_DISCIPLINE_GUARD",
-            Self::PfButtonSteal => "PF_BUTTON_STEAL",
-            Self::PfSbAggressorTrap => "PF_SB_AGGRESSOR_TRAP",
-            Self::PassiveStationBoost => "PASSIVE_STATION_BOOST",
-            Self::PotCommitEarly => "POT_COMMIT_EARLY",
-            Self::PostNutValueFloor => "POST_NUT_VALUE_FLOOR",
-            Self::RiverNutBlockerBluff => "RIVER_NUT_BLOCKER_BLUFF",
-            Self::FlopWetSetValue => "FLOP_WET_SET_VALUE",
-            Self::FlopValueCheckRaise => "FLOP_VALUE_CHECK_RAISE",
-            Self::PostPolarizedValueSizing => "POST_POLARIZED_VALUE_SIZING",
-            Self::RiverThinValueBet => "RIVER_THIN_VALUE_BET",
-            Self::PostAllinBluffCap => "POST_ALLIN_BLUFF_CAP",
-            Self::PostAirGutshotGuard => "POST_AIR_GUTSHOT_GUARD",
-            Self::ShoveDefenseFold => "SHOVE_DEFENSE_FOLD",
-            Self::RangeEquityShoveFold => "RANGE_EQUITY_SHOVE_FOLD",
-            Self::PostSubgameReraiseCap => "POST_SUBGAME_RERAISE_CAP",
-            Self::PostOverbetAllinCap => "POST_OVERBET_ALLIN_CAP",
-            Self::PostRiverBluffCap => "POST_RIVER_BLUFF_CAP",
-            Self::PostRiverOverbetCap => "POST_RIVER_OVERBET_CAP",
-            Self::PotCommitTerminal => "POT_COMMIT_TERMINAL",
-            Self::TurnDrawOddsFold => "TURN_DRAW_ODDS_FOLD",
-            Self::FlopDrawOddsFold => "FLOP_DRAW_ODDS_FOLD",
-            Self::PostPotControlCap => "POST_POT_CONTROL_CAP",
-            Self::PostPairedFlushStraightCap => "POST_PAIRED_FLUSH_STRAIGHT_CAP",
-            Self::ThreeFlushNoRaise => "THREE_FLUSH_NO_RAISE",
-            Self::MultiwayAdapt => "MULTIWAY_ADAPT",
-            Self::PostBarrelFold => "POST_BARREL_FOLD",
-            Self::OverbetBluffCatch => "OVERBET_BLUFF_CATCH",
-            Self::RiverCheckToTurnAggressor => "RIVER_CHECK_TO_TURN_AGGRESSOR",
-            Self::FlopOopMicroDonkSuppress => "FLOP_OOP_MICRO_DONK_SUPPRESS",
-            Self::PotCommitDecisionRescue => "POT_COMMIT_DECISION_RESCUE",
-            Self::LowSprBluffSuppress => "LOW_SPR_BLUFF_SUPPRESS",
-            Self::LowSprAirCallFold => "LOW_SPR_AIR_CALL_FOLD",
-            Self::ShortStackNashPush => "SHORT_STACK_NASH_PUSH",
-            Self::ShortStackBbIsoPush => "SHORT_STACK_BB_ISO_PUSH",
-            Self::ShortStackBbFreeCheck => "SHORT_STACK_BB_FREE_CHECK",
-            Self::ShortStackFold => "SHORT_STACK_FOLD",
-            Self::ShortStackBb3BetShove => "SHORT_STACK_BB_3BET_SHOVE",
-            Self::ShortStackBbFlatCall => "SHORT_STACK_BB_FLAT_CALL",
-            Self::ShortStackPricedInCall => "SHORT_STACK_PRICED_IN_CALL",
-        }
-    }
-
-    /** Convert raw bit index (`0..Self::COUNT`) to `GuardId` */
-    #[inline]
-    pub const fn from_index(idx: u8) -> Option<Self> {
-        if (idx as usize) < Self::ALL.len() {
-            Some(Self::ALL[idx as usize])
-        } else {
-            None
-        }
-    }
-}
 
 impl fmt::Display for GuardId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

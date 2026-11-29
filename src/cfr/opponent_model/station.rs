@@ -1,7 +1,8 @@
 /*! Anti-Passive / Calling-Station Value-Extraction Boost & Postflop Barrel Defense */
 use super::guards::{
-    GuardContext, GuardId, GuardSet, action_idx, first_action_idx, force_action,
-    is_turn_commit_underpair_fold, is_turn_paired_or_flush_underpair_fold,
+    GuardContext, GuardId, GuardSet, action_idx, apply_pot_commit_rescue, drain_action_frac,
+    first_action_idx, force_action, is_turn_commit_underpair_fold,
+    is_turn_paired_or_flush_underpair_fold,
 };
 use super::tracker::OpponentTracker;
 use crate::cfr::abstraction::{
@@ -76,18 +77,9 @@ impl OpponentTracker {
                 &[RAISE_THIRD_POT, RAISE_HALF_POT, RAISE_MIN],
             )
         {
-            let mut shifted = 0.0f64;
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                let s = probs[c_i] * 0.85;
-                probs[c_i] -= s;
-                shifted += s;
-            }
-            if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN)
-                && m_i != t_i
-            {
-                let s = probs[m_i] * 0.70;
-                probs[m_i] -= s;
-                shifted += s;
+            let mut shifted = drain_action_frac(probs, ctx.legal_actions, CALL_CHECK, 0.85);
+            if ctx.legal_actions[t_i] != RAISE_MIN {
+                shifted += drain_action_frac(probs, ctx.legal_actions, RAISE_MIN, 0.70);
             }
             probs[t_i] += shifted;
         }
@@ -197,17 +189,8 @@ impl OpponentTracker {
 
     fn boost_station_top_pair(probs: &mut [f64], ctx: &GuardContext<'_>, is_dangerous_river: bool) {
         /* Top Pair Good/Top Kicker or Overpair: extract multi-street value instead of checking behind! */
-        let mut shifted = 0.0f64;
-        if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-            let s = probs[c_i] * 0.98;
-            probs[c_i] -= s;
-            shifted += s;
-        }
-        if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
-            let s = probs[m_i] * 0.85;
-            probs[m_i] -= s;
-            shifted += s;
-        }
+        let shifted = drain_action_frac(probs, ctx.legal_actions, CALL_CHECK, 0.98)
+            + drain_action_frac(probs, ctx.legal_actions, RAISE_MIN, 0.85);
         let hp_idx = action_idx(ctx.legal_actions, RAISE_HALF_POT);
         let tp_idx = action_idx(ctx.legal_actions, RAISE_THIRD_POT);
         if !is_dangerous_river {
@@ -280,7 +263,16 @@ impl OpponentTracker {
                 let should_fold_three_flush_tp = ctx.is_three_flush
                     && pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, 42)
                     && ctx.pot_odds >= 0.28;
-                if (should_fold_weak_pair || should_fold_three_flush_tp)
+                let should_fold_heavy_turn_mid_pair = ctx.round == ROUND_TURN
+                    && ctx.to_call >= ctx.bb * 20
+                    && ctx.pot_odds >= 0.28
+                    && pb.as_u8() <= 36
+                    && !pb.has_pair_redraw()
+                    && !ctx.is_overbet_bluffer
+                    && !ctx.is_known_maniac;
+                if (should_fold_weak_pair
+                    || should_fold_three_flush_tp
+                    || should_fold_heavy_turn_mid_pair)
                     && force_action(probs, ctx.legal_actions, FOLD)
                 {
                     reasons.insert(GuardId::PostBarrelFold);
@@ -320,27 +312,6 @@ impl OpponentTracker {
         }
 
         /* Final Unconditional Pot-Commitment Rescue */
-        if ctx.to_call > 0
-            && ctx.allow_pot_commit_rescue
-            && (ctx.pot_odds <= 0.12
-                || (ctx.pot_odds <= 0.15
-                    && (ctx.is_preflop || ctx.bucket >= BUCKET_STRONG_DRAW_MIN))
-                || ctx.never_fold_postflop)
-            && self.is_guard_enabled(GuardId::PotCommitTerminal)
-            && let Some(f_i) = action_idx(ctx.legal_actions, FOLD)
-        {
-            let f_prob = probs[f_i];
-            if f_prob > 0.0 {
-                reasons.insert(GuardId::PotCommitTerminal);
-                probs[f_i] = 0.0;
-                if let Some(c_i) = ctx
-                    .legal_actions
-                    .iter()
-                    .position(|&a| a == CALL_CHECK || a == ALL_IN)
-                {
-                    probs[c_i] += f_prob;
-                }
-            }
-        }
+        apply_pot_commit_rescue(self, probs, ctx, reasons, GuardId::PotCommitTerminal, true);
     }
 }

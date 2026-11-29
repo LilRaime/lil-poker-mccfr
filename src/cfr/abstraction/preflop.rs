@@ -190,115 +190,28 @@ pub fn nash_open_push_max_bb(idx: usize, active_opponents: usize) -> i32 {
 /** Nash-calibrated maximum call size (in BB) when facing an all-in preflop shove */
 pub fn nash_call_shove_max_bb(idx: usize, active_opponents: usize, is_maniac: bool) -> i32 {
     let tier = preflop_strength_tier(idx);
-    match idx {
-        0..=1 => 200,
-        2 | 13 => {
-            if active_opponents <= 1 {
-                100
-            } else {
-                50
-            }
-        }
-        91 => {
-            if is_maniac {
-                60
-            } else if active_opponents <= 1 {
-                39
-            } else {
-                30
-            }
-        }
-        3 | 14 => {
-            if is_maniac {
-                45
-            } else if active_opponents <= 1 {
-                38
-            } else {
-                28
-            }
-        }
-        4 | 15 | 25 | 92 => {
-            if is_maniac {
-                38
-            } else if active_opponents <= 1 {
-                30
-            } else {
-                20
-            }
-        }
-        5 => {
-            if is_maniac {
-                34
-            } else if active_opponents <= 1 {
-                22
-            } else {
-                16
-            }
-        }
-        6..=7 => {
-            if is_maniac {
-                26
-            } else if active_opponents <= 1 {
-                20
-            } else {
-                14
-            }
-        }
-        16..=18 | 21 | 26..=27 | 36 | 93 | 103 => {
-            if is_maniac {
-                20
-            } else if active_opponents <= 1 {
-                15
-            } else {
-                10
-            }
-        }
-        8..=11 => {
-            if is_maniac {
-                18
-            } else if active_opponents <= 1 {
-                13
-            } else {
-                9
-            }
-        }
-        12 | 19..=20 | 22..=24 | 28 | 37 | 46 | 94..=95 | 104..=105 | 114 => {
-            if is_maniac {
-                11
-            } else if active_opponents <= 1 {
-                9
-            } else {
-                6
-            }
-        }
-        29..=32 | 96..=99 => {
-            if is_maniac {
-                12
-            } else if active_opponents <= 1 {
-                10
-            } else {
-                5
-            }
-        }
-        _ if tier <= 5 => {
-            if is_maniac {
-                9
-            } else if active_opponents <= 1 {
-                6
-            } else {
-                4
-            }
-        }
-        _ if tier == 6 => {
-            if is_maniac {
-                5
-            } else if active_opponents <= 1 {
-                3
-            } else {
-                2
-            }
-        }
-        _ => 2,
+    let (maniac, hu, mw) = match idx {
+        0..=1 => (200, 200, 200),
+        2 | 13 => (100, 100, 50),
+        91 => (60, 39, 30),
+        3 | 14 => (45, 38, 28),
+        4 | 15 | 25 | 92 => (38, 30, 20),
+        5 => (34, 22, 16),
+        6..=7 => (26, 20, 14),
+        16..=18 | 21 | 26..=27 | 36 | 93 | 103 => (20, 15, 10),
+        8..=11 => (18, 13, 9),
+        12 | 19..=20 | 22..=24 | 28 | 37 | 46 | 94..=95 | 104..=105 | 114 => (11, 9, 6),
+        29..=32 | 96..=99 => (12, 10, 5),
+        _ if tier <= 5 => (9, 6, 4),
+        _ if tier == 6 => (5, 3, 2),
+        _ => (2, 2, 2),
+    };
+    if is_maniac {
+        maniac
+    } else if active_opponents <= 1 {
+        hu
+    } else {
+        mw
     }
 }
 
@@ -329,21 +242,13 @@ pub fn preflop_bucket_from_name(name: &str) -> Option<usize> {
     };
     let r1 = parse_rank(bytes[0])?;
     let r2 = parse_rank(bytes[1])?;
-    if bytes.len() == 2 {
-        let c1 = Card::new(r1, Suit::Spades);
-        let c2 = Card::new(r2, Suit::Hearts);
-        Some(preflop_bucket(c1, c2).0)
-    } else if bytes[2] == b's' {
-        let c1 = Card::new(r1, Suit::Spades);
-        let c2 = Card::new(r2, Suit::Spades);
-        Some(preflop_bucket(c1, c2).0)
-    } else if bytes[2] == b'o' {
-        let c1 = Card::new(r1, Suit::Spades);
-        let c2 = Card::new(r2, Suit::Hearts);
-        Some(preflop_bucket(c1, c2).0)
-    } else {
-        None
-    }
+    let s2 = match (bytes.len(), bytes.get(2)) {
+        (2, None) => Suit::Hearts,
+        (_, Some(b's')) => Suit::Spades,
+        (_, Some(b'o')) => Suit::Hearts,
+        _ => return None,
+    };
+    Some(preflop_bucket(Card::new(r1, Suit::Spades), Card::new(r2, s2)).0)
 }
 
 fn suited_name(r1: Rank, r2: Rank) -> &'static str {

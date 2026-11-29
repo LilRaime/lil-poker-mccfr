@@ -237,6 +237,36 @@ fn test_live_map_action_index_round() {
     })
     .expect("HU 3.5x 3bet");
     assert_eq!(hu_3bet_amt, 875);
+
+    /* Compact 2.2x HU SB open translation in medium stacks vs default 2.5x */
+    let (_, compact_open_100) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        legal: &legal,
+        to_call: 50,
+        pot: 150,
+        round: 1,
+        table_bb: 100,
+        my_chips: 3000,
+        current_bet: 100,
+        compact_hu_sb_open: true,
+        ..Default::default()
+    })
+    .expect("compact HU SB open 100");
+    let (_, default_open_100) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        legal: &legal,
+        to_call: 50,
+        pot: 150,
+        round: 1,
+        table_bb: 100,
+        my_chips: 3000,
+        current_bet: 100,
+        compact_hu_sb_open: false,
+        ..Default::default()
+    })
+    .expect("default HU SB open 100");
+    assert_eq!(compact_open_100, 220);
+    assert_eq!(default_open_100, 250);
 }
 
 #[test]
@@ -285,6 +315,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         table_bb: 400,
         my_chips: 20000,
         current_bet: 400,
+        ..Default::default()
     })
     .expect("map limp iso");
     assert_eq!(
@@ -303,6 +334,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         table_bb: 400,
         my_chips: 20000,
         current_bet: 1200,
+        ..Default::default()
     })
     .expect("map multiway 3bet");
     assert_eq!(
@@ -321,6 +353,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         table_bb: 100,
         my_chips: 10600,
         current_bet: 1400,
+        ..Default::default()
     })
     .expect("map 4-bet");
     assert_eq!(
@@ -354,6 +387,7 @@ fn test_sb_150_300_allin_never_leaves_one_chip() {
             table_bb: bb,
             my_chips: stack,
             current_bet: bb,
+            ..Default::default()
         })
         .expect("map SB all_in");
         assert_eq!(act, "all_in");
@@ -369,6 +403,7 @@ fn test_sb_150_300_allin_never_leaves_one_chip() {
             table_bb: bb,
             my_chips: stack,
             current_bet: bb,
+            ..Default::default()
         })
         .expect("map SB raise fallback for full stack");
         assert_eq!(raise_act, "raise");

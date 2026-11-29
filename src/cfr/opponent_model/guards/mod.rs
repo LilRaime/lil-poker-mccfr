@@ -20,7 +20,10 @@ use super::tracker::OpponentTracker;
 use crate::game::config::ROUND_TURN;
 pub(super) use context::{GuardContext, GuardInput};
 pub use guard_id::{GuardId, GuardSet, GuardSetIter};
-pub(super) use helpers::{action_idx, first_action_idx, force_action, zero_and_sum};
+pub(super) use helpers::{
+    action_idx, apply_pot_commit_rescue, drain_action_frac, first_action_idx, force_action,
+    zero_and_sum,
+};
 pub(super) use shared_postflop::{
     is_turn_commit_underpair_fold, is_turn_paired_or_flush_underpair_fold,
 };

@@ -11,8 +11,8 @@ use super::shared_postflop::{
     is_turn_overpriced_air,
 };
 use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TWO_PAIR_MIN,
-    BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+    BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN,
+    BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
 };
 use crate::game::config::{
     ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
@@ -264,7 +264,11 @@ impl OpponentTracker {
                     && (ctx.to_call >= ctx.bb * 4 || ctx.pot_odds >= 0.30))
                 || (ctx.to_call >= ctx.bb * 8
                     && ctx.pot >= ctx.bb * 18
-                    && ctx.bucket < BUCKET_TWO_PAIR_MIN))
+                    && ctx.bucket < BUCKET_TWO_PAIR_MIN)
+                || (ctx.to_call > 0
+                    && ctx.pot >= ctx.bb * 22
+                    && (ctx.my_chips == 0 || ctx.my_chips >= ctx.to_call + ctx.bb * 18)
+                    && ctx.bucket < BUCKET_OVERPAIR_MIN))
             && self.is_guard_enabled(GuardId::PostPotControlCap)
         {
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);

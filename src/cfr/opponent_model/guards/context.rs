@@ -24,24 +24,14 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub pot_odds: f64,
     pub is_three_flush: bool,
     pub from_subgame: bool,
+    pub is_hu_srp_ip_cbet: bool,
+    pub is_hu_turn_ip_delayed: bool,
+    pub turn_checked_through: bool,
 }
 
 pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
-    pub legal_actions: &'a [u8],
-    pub bucket: usize,
+    pub input: GuardInput<'a>,
     pub post_bucket: PostflopBucket,
-    pub round: u8,
-    pub to_call: i32,
-    pub pot: i32,
-    pub hole: Option<&'a [Card; 2]>,
-    pub board: Option<&'a [Card]>,
-    pub active_opponents: usize,
-    pub bb: i32,
-    pub my_chips: i32,
-    pub eff_allin_threshold: i32,
-    pub pot_odds: f64,
-    pub is_three_flush: bool,
-    pub from_subgame: bool,
     pub is_preflop: bool,
     pub is_allin_call: bool,
     pub eff_stack_bb: i32,
@@ -53,6 +43,7 @@ pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub is_known_maniac: bool,
     pub is_extreme_shove_bot: bool,
     pub is_hyper_aggressor: bool,
+    pub is_passive_postflop_aggressor: bool,
     pub is_tight_passive_bb: bool,
     pub is_ultra_sticky_bb: bool,
     pub is_tight_passive_postflop: bool,
@@ -68,6 +59,15 @@ pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub allow_pot_commit_rescue: bool,
     pub has_river_nut_blocker: bool,
     pub has_turn_one_card_fd: bool,
+}
+
+impl<'a> std::ops::Deref for GuardContext<'a> {
+    type Target = GuardInput<'a>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.input
+    }
 }
 
 impl<'a> GuardContext<'a> {
@@ -87,6 +87,13 @@ impl<'a> GuardContext<'a> {
                 .any(|&a| (RAISE_MIN..=ALL_IN).contains(&a));
 
         let profile = tracker.tactical_profile();
+        let post_total: u64 = tracker.flop_actions.iter().sum::<u64>()
+            + tracker.turn_actions.iter().sum::<u64>()
+            + tracker.river_actions.iter().sum::<u64>();
+        let is_passive_postflop_aggressor = profile.is_hyper_aggressor
+            && post_total >= 8
+            && tracker.postflop_raise_rate() < 0.24
+            && !profile.is_overbet_bluffer;
 
         let is_paired_board = input
             .board
@@ -145,21 +152,8 @@ impl<'a> GuardContext<'a> {
             });
 
         Self {
-            legal_actions: input.legal_actions,
-            bucket: input.bucket,
+            input,
             post_bucket,
-            round: input.round,
-            to_call: input.to_call,
-            pot: input.pot,
-            hole: input.hole,
-            board: input.board,
-            active_opponents: input.active_opponents,
-            bb: input.bb,
-            my_chips: input.my_chips,
-            eff_allin_threshold: input.eff_allin_threshold,
-            pot_odds: input.pot_odds,
-            is_three_flush: input.is_three_flush,
-            from_subgame: input.from_subgame,
             is_preflop,
             is_allin_call,
             eff_stack_bb,
@@ -171,6 +165,7 @@ impl<'a> GuardContext<'a> {
             is_known_maniac: profile.is_known_maniac,
             is_extreme_shove_bot: profile.is_extreme_shove_bot,
             is_hyper_aggressor: profile.is_hyper_aggressor,
+            is_passive_postflop_aggressor,
             is_tight_passive_bb: profile.is_tight_passive_bb,
             is_ultra_sticky_bb: profile.is_ultra_sticky_bb,
             is_tight_passive_postflop: profile.is_tight_passive_postflop,

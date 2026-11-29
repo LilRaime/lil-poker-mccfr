@@ -8,6 +8,7 @@
  */
 
 use clap::Parser;
+use lil_poker_mccfr::cfr::abstraction::infoset_key_street;
 use lil_poker_mccfr::cfr::holdem_mccfr::HoldemMCCFRSolver;
 use lil_poker_mccfr::game::config::{
     ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
@@ -35,19 +36,6 @@ struct Args {
     /** Maximum number of matching infosets to display when searching */
     #[arg(long, default_value_t = 20)]
     limit: usize,
-}
-
-#[inline(always)]
-fn get_street(key: &str) -> u8 {
-    if key.starts_with("R:B") || key.contains("|R:B") {
-        ROUND_RIVER
-    } else if key.starts_with("T:B") || key.contains("|T:B") {
-        ROUND_TURN
-    } else if key.starts_with("F:B") || key.contains("|F:B") {
-        ROUND_FLOP
-    } else {
-        ROUND_PREFLOP
-    }
 }
 
 fn street_name(street: u8) -> &'static str {
@@ -225,7 +213,7 @@ fn collect_model_stats<'a>(
     let mut matches = Vec::new();
 
     for (key, probs) in strategy {
-        let street = get_street(key);
+        let street = infoset_key_street(key);
         let s_idx = get_stack_idx(key);
         if (ROUND_PREFLOP..=ROUND_RIVER).contains(&street) {
             let bucket_tok = extract_bucket_token(key, street);

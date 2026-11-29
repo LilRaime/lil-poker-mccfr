@@ -3,8 +3,8 @@ use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
 use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_TRIPS_MIN,
-    BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+    BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN,
+    BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
 };
 use crate::game::config::{
     ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
@@ -59,6 +59,21 @@ pub(in crate::cfr::opponent_model) fn zero_and_sum(
         }
     }
     shifted
+}
+
+#[inline]
+pub(in crate::cfr::opponent_model) fn drain_action_frac(
+    probs: &mut [f64],
+    legal: &[u8],
+    action: u8,
+    frac: f64,
+) -> f64 {
+    let Some(idx) = action_idx(legal, action) else {
+        return 0.0;
+    };
+    let shift = probs[idx] * frac;
+    probs[idx] -= shift;
+    shift
 }
 
 #[inline]
@@ -229,19 +244,26 @@ pub(super) fn apply_river_bluff_cap(
 }
 
 #[inline]
-pub(super) fn apply_pot_commit_terminal(
+pub(in crate::cfr::opponent_model) fn apply_pot_commit_rescue(
     tracker: &OpponentTracker,
     probs: &mut [f64],
     ctx: &GuardContext<'_>,
     reasons: &mut GuardSet,
+    guard_id: GuardId,
+    include_draw_15: bool,
 ) {
     if ctx.to_call <= 0
-        || !(ctx.pot_odds <= 0.12 || ctx.never_fold_postflop)
-        || !tracker.is_guard_enabled(GuardId::PotCommitTerminal)
+        || (include_draw_15 && !ctx.allow_pot_commit_rescue)
+        || !(ctx.pot_odds <= 0.12
+            || (include_draw_15
+                && ctx.pot_odds <= 0.15
+                && (ctx.is_preflop || ctx.bucket >= BUCKET_STRONG_DRAW_MIN))
+            || ctx.never_fold_postflop)
+        || !tracker.is_guard_enabled(guard_id)
     {
         return;
     }
     if shift_action_to(probs, ctx.legal_actions, FOLD, &[CALL_CHECK, ALL_IN]) > 0.0 {
-        reasons.insert(GuardId::PotCommitTerminal);
+        reasons.insert(guard_id);
     }
 }

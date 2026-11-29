@@ -536,4 +536,64 @@ fn test_tight_bb_fold_to_steal_opens_sb_and_short_commit_no_flat() {
         act_k7s, CALL_CHECK,
         "Short-stack K7s facing 55%-stack 3-bet must never flat-call"
     );
+
+    /* 3. Hyper-aggressive preflop opener who is passive postflop keeps Tier-6 HU SB opens and invites wheel-Ace 3-bets */
+    let mut loose_pf_passive_post = OpponentTracker::new();
+    for i in 0..16 {
+        loose_pf_passive_post.record_action_street_detailed(
+            if i < 10 { RAISE_MIN } else { CALL_CHECK },
+            1,
+            false,
+            250,
+            150,
+        );
+        loose_pf_passive_post.record_preflop_positional(true, true, i < 10);
+        loose_pf_passive_post.record_preflop_positional(false, true, false);
+        loose_pf_passive_post.record_action_street(
+            if i < 2 {
+                RAISE_MIN
+            } else if i < 6 {
+                FOLD
+            } else {
+                CALL_CHECK
+            },
+            2,
+            (2..6).contains(&i),
+        );
+        loose_pf_passive_post.end_hand();
+    }
+    let raises_t6 = raise_count(
+        &Spot::preflop("9s 8c")
+            .pot(50, 150)
+            .stacks(100, 9000)
+            .sample(
+                &loose_pf_passive_post,
+                &limp_heavy,
+                &LEGAL_FULL,
+                80,
+                &mut rng,
+            )
+            .0,
+    );
+    assert!(
+        raises_t6 >= 45,
+        "HU SB Tier-6 vs passive-postflop hyper-aggressor must keep opening ({raises_t6}/80)"
+    );
+    let wheel_3bets = raise_count(
+        &Spot::preflop("As 4s")
+            .pot(150, 350)
+            .stacks(100, 9000)
+            .sample(
+                &loose_pf_passive_post,
+                &[0.05, 0.85, 0.05, 0.05, 0.0, 0.0],
+                &LEGAL_FULL,
+                80,
+                &mut rng,
+            )
+            .0,
+    );
+    assert!(
+        wheel_3bets >= 20,
+        "HU BB A4s suited wheel blocker vs frequent SB opener must linear 3-bet ({wheel_3bets}/80)"
+    );
 }

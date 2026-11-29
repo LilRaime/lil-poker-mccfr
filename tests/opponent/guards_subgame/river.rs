@@ -5,7 +5,7 @@ use crate::opponent::{
 use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -377,5 +377,55 @@ fn test_subgame_overbet_bluffer_detection_and_river_call() {
     assert!(
         mixed_hyper.raise_ratio() >= 0.45 && mixed_hyper.is_overbet_bluffer(),
         "Hyper-aggressive opponent with 37.5% postflop overbets must trigger is_overbet_bluffer()"
+    );
+}
+
+#[test]
+fn test_river_capped_turn_stab_and_connected_paired_trips_value() {
+    const CHECK_BIASED: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.72, 0.14, 0.14, 0.0, 0.0];
+    const PASSIVE_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.0, 0.10, 0.05, 0.0];
+
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(20_261_129);
+    let mut hist = [RoundHistory::new(); 4];
+    hist[0].push(RAISE_MIN);
+    hist[0].push(CALL_CHECK);
+    hist[1].push(CALL_CHECK);
+    hist[1].push(CALL_CHECK);
+    hist[2].push(CALL_CHECK);
+    hist[2].push(CALL_CHECK);
+
+    /* 1. Zero-SDV air after Turn check-check stabs capped range; K-high showdown value checks back */
+    let s_stab = Spot::post("7c 6h", "9s 3h 4d Jh Kd")
+        .pot(0, 600)
+        .stacks(100, 9000)
+        .hist(1, hist);
+    let (c_stab, r_stab) = s_stab.sample(&neutral, &CHECK_BIASED, &LEGAL_OPEN, 80, &mut rng);
+    let stabs = c_stab[RAISE_MIN as usize] + c_stab[RAISE_THIRD_POT as usize];
+    assert!(
+        stabs >= 38 && r_stab.contains(GuardId::PostCappedRangeStab),
+        "River zero-SDV air after turn x/x must stab capped range (got {stabs}/80)"
+    );
+
+    let s_khigh = Spot::post("Ks 5h", "Td 8c 8h 2d 4h")
+        .pot(0, 600)
+        .stacks(100, 9000)
+        .hist(1, hist);
+    let (act_khigh, _) = s_khigh.once(&neutral, &CHECK_BIASED, &LEGAL_OPEN, &mut rng);
+    assert_eq!(
+        act_khigh, CALL_CHECK,
+        "River K-high showdown value must still check back after turn x/x"
+    );
+
+    /* 2. Connected paired-board River Trips in subgame maintains strong value-betting floor */
+    let s_trips = Spot::post("6h 9h", "Td Js 4d 9c 9s")
+        .pot(0, 1200)
+        .stacks(100, 8000)
+        .subgame();
+    let (c_trips, r_trips) = s_trips.sample(&neutral, &PASSIVE_TRIPS, &LEGAL_OPEN, 80, &mut rng);
+    let trips_bets: usize = c_trips[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        trips_bets >= 45 && r_trips.contains(GuardId::PostNutValueFloor),
+        "Connected paired-river Trips must value-bet frequently (got {trips_bets}/80)"
     );
 }

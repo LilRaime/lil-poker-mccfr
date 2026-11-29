@@ -2,11 +2,10 @@
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, first_action_idx, shift_action_to};
+use super::helpers::{action_idx, apply_pot_commit_rescue, drain_action_frac, first_action_idx};
 use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN,
-    BoardFlushTexture, PostflopBucket, detect_board_texture, nash_open_push_max_bb,
-    preflop_strength_tier,
+    BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_TRIPS_MIN, BoardFlushTexture, PostflopBucket,
+    detect_board_texture, nash_open_push_max_bb, preflop_strength_tier,
 };
 use crate::game::config::{
     ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
@@ -25,33 +24,15 @@ impl OpponentTracker {
             Self::apply_passive_station_boost(probs, ctx);
         }
 
-        self.apply_pot_commit_early(probs, ctx, reasons);
+        apply_pot_commit_rescue(self, probs, ctx, reasons, GuardId::PotCommitEarly, true);
         self.apply_preflop_steal_and_trap(probs, ctx, reasons);
         self.apply_river_nut_blocker_bluff(probs, ctx, reasons);
+        self.apply_capped_range_initiative_stabs(probs, ctx, reasons);
         self.apply_flop_wet_set_value(probs, ctx, reasons);
         self.apply_flop_value_check_raise(probs, ctx, reasons);
         self.apply_polarized_value_and_draw_sizing(probs, ctx, reasons);
         self.apply_river_thin_value_boost(probs, ctx, reasons);
         self.apply_low_spr_strong_hand_value_floor(probs, ctx, reasons);
-    }
-
-    fn apply_pot_commit_early(
-        &self,
-        probs: &mut [f64],
-        ctx: &GuardContext<'_>,
-        reasons: &mut GuardSet,
-    ) {
-        if ctx.to_call > 0
-            && ctx.allow_pot_commit_rescue
-            && (ctx.pot_odds <= 0.12
-                || (ctx.pot_odds <= 0.15
-                    && (ctx.is_preflop || ctx.bucket >= BUCKET_STRONG_DRAW_MIN))
-                || ctx.never_fold_postflop)
-            && self.is_guard_enabled(GuardId::PotCommitEarly)
-            && shift_action_to(probs, ctx.legal_actions, FOLD, &[CALL_CHECK, ALL_IN]) > 0.0
-        {
-            reasons.insert(GuardId::PotCommitEarly);
-        }
     }
 
     fn apply_preflop_steal_and_trap(
@@ -63,7 +44,8 @@ impl OpponentTracker {
         if !ctx.is_preflop {
             return;
         }
-        let max_steal_tier = if ctx.is_hyper_aggressor {
+        let effective_hyper_agg = ctx.is_hyper_aggressor && !ctx.is_passive_postflop_aggressor;
+        let max_steal_tier = if effective_hyper_agg {
             if ctx.active_opponents == 1 { 5 } else { 3 }
         } else if ctx.active_opponents == 1 {
             6
@@ -96,12 +78,12 @@ impl OpponentTracker {
                 }
                 probs[ai_i] += shifted;
             }
-        } else if (25..=40).contains(&ctx.eff_stack_bb)
+        } else if (20..=45).contains(&ctx.eff_stack_bb)
             && ctx.to_call > 0
             && ctx.to_call <= steal_max_call
             && ctx.is_hyper_aggressor
             && pf_tier_now == 1
-            && ctx.bucket <= 1
+            && (ctx.bucket <= 1 || (ctx.bucket == 2 && self.smoothed_pfr() >= 0.45))
             && self.is_guard_enabled(GuardId::PfSbAggressorTrap)
         {
             Self::apply_sb_aggressor_limp_trap(probs, ctx, reasons);
@@ -138,8 +120,12 @@ impl OpponentTracker {
                 && ctx.eff_stack_bb > 20
                 && self.total_hands >= 8
                 && (self.smoothed_pfr() >= 0.42
-                    || (self.sb_total_hands >= 6 && self.sb_pfr_ratio() >= 0.68))
+                    || (self.sb_total_hands >= 5 && self.sb_pfr_ratio() >= 0.58))
+                && (self.faced_3bet_count < 3 || self.fold_to_3bet_ratio() >= 0.30)
                 && (pf_tier_now <= 3
+                    || ((22..=24).contains(&ctx.bucket)
+                        && (self.smoothed_pfr() >= 0.44
+                            || (self.sb_total_hands >= 5 && self.sb_pfr_ratio() >= 0.58)))
                     || (self.sb_total_hands >= 6
                         && self.sb_pfr_ratio() >= 0.68
                         && pf_tier_now == 4
@@ -213,7 +199,7 @@ impl OpponentTracker {
         let is_deep_hu_tier6_sb = ctx.active_opponents == 1
             && pf_tier_now == 6
             && ctx.eff_stack_bb > 15
-            && !ctx.is_hyper_aggressor;
+            && (!ctx.is_hyper_aggressor || ctx.is_passive_postflop_aggressor);
         let force_sb_open_tier = ctx.to_call > 0
             && (pf_tier_now <= 4
                 || (pf_tier_now == 5 && ctx.eff_stack_bb > 15)
@@ -372,18 +358,8 @@ impl OpponentTracker {
             return;
         };
         reasons.insert(GuardId::PfButtonSteal);
-        let mut shifted = 0.0f64;
-        if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-            let s = probs[c_i] * 0.30;
-            probs[c_i] -= s;
-            shifted += s;
-        }
-        if let Some(f_i) = action_idx(ctx.legal_actions, FOLD) {
-            let s = probs[f_i] * 0.25;
-            probs[f_i] -= s;
-            shifted += s;
-        }
-        probs[r_i] += shifted;
+        probs[r_i] += drain_action_frac(probs, ctx.legal_actions, CALL_CHECK, 0.30)
+            + drain_action_frac(probs, ctx.legal_actions, FOLD, 0.25);
     }
 
     fn apply_river_nut_blocker_bluff(
@@ -405,6 +381,75 @@ impl OpponentTracker {
         }
         if let Some(f_i) = action_idx(ctx.legal_actions, FOLD) {
             probs[f_i] *= 0.50;
+        }
+    }
+
+    fn apply_capped_range_initiative_stabs(
+        &self,
+        probs: &mut [f64],
+        ctx: &GuardContext<'_>,
+        reasons: &mut GuardSet,
+    ) {
+        if ctx.is_preflop
+            || ctx.active_opponents != 1
+            || ctx.to_call != 0
+            || ctx.is_passive_station
+            || ctx.is_sticky_caller
+            || ctx.is_four_board_danger
+            || !self.is_guard_enabled(GuardId::PostCappedRangeStab)
+        {
+            return;
+        }
+        let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) else {
+            return;
+        };
+        if ctx.round == ROUND_FLOP
+            && ctx.is_hu_srp_ip_cbet
+            && ctx.pot <= ctx.bb * 6
+            && !ctx.is_three_flush
+            && (self.flop_cbet_faced < 3 || self.smoothed_flop_fold_to_cbet() >= 0.34)
+            && (ctx.bucket >= PostflopBucket::STRONG_OVERCARDS_MIN as usize
+                || (ctx.is_paired_board && ctx.bucket >= 4))
+            && probs[c_i] > 0.40
+            && let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN)
+        {
+            let shift = probs[c_i] * 0.50;
+            probs[c_i] -= shift;
+            probs[m_i] += shift;
+            reasons.insert(GuardId::PostCappedRangeStab);
+        } else if ctx.round == ROUND_TURN
+            && ctx.is_hu_turn_ip_delayed
+            && ctx.pot <= ctx.bb * 6
+            && !ctx.is_three_flush
+            && ctx.bucket >= PostflopBucket::STRONG_OVERCARDS_MIN as usize
+            && (self.total_actions() < 8 || self.smoothed_fold_ratio() >= 0.30)
+            && probs[c_i] > 0.45
+            && let Some(t_i) = first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN])
+        {
+            let shift = probs[c_i] * 0.45;
+            probs[c_i] -= shift;
+            probs[t_i] += shift;
+            reasons.insert(GuardId::PostCappedRangeStab);
+        } else if ctx.round == ROUND_RIVER
+            && ctx.turn_checked_through
+            && ctx.pot <= ctx.bb * 10
+            && !(ctx.is_paired_board && ctx.pot >= ctx.bb * 8)
+            && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot * 2)
+            && ctx.post_bucket.is_pure_rag_air()
+            && (self.total_actions() < 8 || self.smoothed_fold_ratio() >= 0.30)
+            && probs[c_i] > 0.50
+        {
+            let target_idx = if ctx.is_paired_board || ctx.pot < ctx.bb * 8 {
+                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN])
+            } else {
+                first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT])
+            };
+            if let Some(t_i) = target_idx {
+                let shift = probs[c_i] * 0.42;
+                probs[c_i] -= shift;
+                probs[t_i] += shift;
+                reasons.insert(GuardId::PostCappedRangeStab);
+            }
         }
     }
 
@@ -500,6 +545,7 @@ impl OpponentTracker {
             || ctx.is_allin_call
             || ctx.is_three_flush
             || ctx.pot_odds > 0.34
+            || (ctx.pot >= ctx.bb * 22 && ctx.bucket < BUCKET_OVERPAIR_MIN)
             || !eligible_hand
             || !self.is_guard_enabled(GuardId::FlopValueCheckRaise)
         {
@@ -573,7 +619,15 @@ impl OpponentTracker {
         if turn_river_eligible && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT) {
             let mut shifted = 0.0f64;
             if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
-                let s = probs[m_i] * 0.45;
+                let frac = if ctx.round == ROUND_RIVER
+                    && ctx.bucket >= BUCKET_TRIPS_MIN
+                    && !ctx.is_dangerous_board
+                {
+                    0.65
+                } else {
+                    0.45
+                };
+                let s = probs[m_i] * frac;
                 probs[m_i] -= s;
                 shifted += s;
             }

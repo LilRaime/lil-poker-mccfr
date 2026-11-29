@@ -3,7 +3,7 @@ use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{
-    action_idx, apply_overbet_allin_cap, apply_pot_commit_terminal, apply_river_bluff_cap,
+    action_idx, apply_overbet_allin_cap, apply_pot_commit_rescue, apply_river_bluff_cap,
     first_action_idx, force_action, shift_action_to, zero_and_sum,
 };
 use super::shared_postflop::{
@@ -56,7 +56,7 @@ impl OpponentTracker {
         self.apply_subgame_shove_defense(probs, ctx, reasons);
         self.apply_subgame_barrel_fold(probs, ctx, reasons);
         self.apply_subgame_overbet_bluff_catch(probs, ctx, reasons);
-        apply_pot_commit_terminal(self, probs, ctx, reasons);
+        apply_pot_commit_rescue(self, probs, ctx, reasons, GuardId::PotCommitTerminal, false);
     }
 
     fn apply_subgame_air_and_draw_odds_fold(
@@ -264,6 +264,12 @@ impl OpponentTracker {
             && ctx.bucket >= 60
             && ctx.bucket < BUCKET_FLUSH_MIN
             && !(ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN);
+        let is_paired_river_trips_value = ctx.round == ROUND_RIVER
+            && pb.is_trips_or_set()
+            && ctx.is_paired_board
+            && !ctx.is_three_flush
+            && !ctx.is_four_board_danger
+            && ctx.is_dangerous_board;
         if ctx.to_call != 0 || !self.is_guard_enabled(GuardId::PostNutValueFloor) {
             return;
         }
@@ -276,6 +282,25 @@ impl OpponentTracker {
             }
             if let Some(t_i) = first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN]) {
                 let shift = (probs[c_i] - 0.25).max(0.0) * 0.65;
+                if shift > 0.0 {
+                    reasons.insert(GuardId::PostNutValueFloor);
+                    probs[c_i] -= shift;
+                    probs[t_i] += shift;
+                }
+            }
+            return;
+        }
+        if is_paired_river_trips_value {
+            if probs[c_i] <= 0.35 {
+                return;
+            }
+            let targets: &[u8] = if ctx.bucket >= 67 {
+                &[RAISE_HALF_POT, RAISE_THIRD_POT]
+            } else {
+                &[RAISE_THIRD_POT, RAISE_MIN]
+            };
+            if let Some(t_i) = first_action_idx(ctx.legal_actions, targets) {
+                let shift = (probs[c_i] - 0.15).max(0.0) * 0.75;
                 if shift > 0.0 {
                     reasons.insert(GuardId::PostNutValueFloor);
                     probs[c_i] -= shift;
@@ -397,6 +422,12 @@ impl OpponentTracker {
                         && !ctx.is_overbet_bluffer
                         && ctx.to_call >= ctx.bb * 6
                         && ctx.pot_odds >= 0.36)
+                    || (!pb.has_pair_redraw()
+                        && pb.as_u8() <= 36
+                        && !ctx.is_overbet_bluffer
+                        && !ctx.is_known_maniac
+                        && ctx.to_call >= ctx.bb * 20
+                        && ctx.pot_odds >= 0.28)
                     || (pb.is_bare_weak_underpair()
                         && has_three_plus_overcards(ctx.hole, ctx.board)
                         && ctx.my_chips > 0

@@ -7,6 +7,7 @@ use crate::cfr::abstraction::{
 };
 use crate::game::config::{
     ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, ROUND_FLOP,
+    ROUND_RIVER, ROUND_TURN,
 };
 use crate::game::holdem::{Card, RoundHistory};
 use rand::{Rng, RngExt};
@@ -116,6 +117,7 @@ impl OpponentTracker {
             bucket: req.bucket,
             round: req.round,
             to_call: req.to_call,
+            pot: req.pot,
             table_bb: bb,
         });
 
@@ -139,6 +141,13 @@ impl OpponentTracker {
         let mut reasons = GuardSet::EMPTY;
         let is_three_flush = has_three_flush(req.board);
         let eff_my_chips = effective_remaining_chips(req.my_chips, req.opp_chips, req.to_call);
+        let (is_hu_srp_ip_cbet, is_hu_turn_ip_delayed, turn_checked_through) = derive_hu_line_flags(
+            active_opponents,
+            req.round,
+            req.to_call,
+            req.my_player,
+            req.history,
+        );
 
         /* Priority Pipeline (Tier 1 Soft Shifts -> Tier 2 Hard Raise Caps -> Multiway -> Tier 3 Terminal Fold / Pot-Commit) */
         self.apply_preflop_and_postflop_guards(
@@ -158,6 +167,9 @@ impl OpponentTracker {
                 pot_odds,
                 is_three_flush,
                 from_subgame: req.from_subgame,
+                is_hu_srp_ip_cbet,
+                is_hu_turn_ip_delayed,
+                turn_checked_through,
             },
             &mut reasons,
         );
@@ -267,6 +279,42 @@ fn top_legal_action(raw_probs: &[f64], legal_actions: &[u8]) -> u8 {
             pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
         })
         .unwrap_or(CALL_CHECK)
+}
+
+fn derive_hu_line_flags(
+    active_opponents: usize,
+    round: u8,
+    to_call: i32,
+    my_player: Option<usize>,
+    history: Option<&[RoundHistory; 4]>,
+) -> (bool, bool, bool) {
+    if active_opponents != 1 || to_call != 0 {
+        return (false, false, false);
+    }
+    let Some(hist) = history else {
+        return (false, false, false);
+    };
+    let pf_hist = hist[0].as_slice();
+    let flop_hist = hist[1].as_slice();
+    let turn_hist = hist[2].as_slice();
+    let pf_raises = pf_hist.iter().filter(|&&a| a >= RAISE_MIN).count();
+    let is_ip = my_player == Some(0);
+    let is_hu_srp_ip_cbet = round == ROUND_FLOP
+        && is_ip
+        && pf_raises == 1
+        && pf_hist.first().copied().unwrap_or(0) >= RAISE_MIN
+        && flop_hist == [CALL_CHECK];
+    let is_hu_turn_ip_delayed = round == ROUND_TURN
+        && is_ip
+        && flop_hist == [CALL_CHECK, CALL_CHECK]
+        && turn_hist == [CALL_CHECK];
+    let turn_checked_through =
+        round == ROUND_RIVER && turn_hist.len() >= 2 && turn_hist.iter().all(|&a| a == CALL_CHECK);
+    (
+        is_hu_srp_ip_cbet,
+        is_hu_turn_ip_delayed,
+        turn_checked_through,
+    )
 }
 
 fn has_three_flush(board: Option<&[Card]>) -> bool {

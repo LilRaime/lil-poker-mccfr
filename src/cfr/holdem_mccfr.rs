@@ -586,19 +586,24 @@ impl HoldemMCCFRSolver {
         out
     }
 
+    fn create_buffered_writer(
+        path: &str,
+    ) -> Result<std::io::BufWriter<std::fs::File>, Box<dyn std::error::Error>> {
+        if let Some(parent) = std::path::Path::new(path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        Ok(std::io::BufWriter::new(std::fs::File::create(path)?))
+    }
+
     pub fn save_strategy_to_file_filtered(
         &self,
         path: &str,
         prune_river: bool,
         max_turn_actions: usize,
     ) -> Result<usize, Box<dyn std::error::Error>> {
-        if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let mut writer = std::io::BufWriter::new(file);
+        let mut writer = Self::create_buffered_writer(path)?;
         let strategy_f32 = self.export_strategy_filtered_f32(prune_river, max_turn_actions);
         let count = strategy_f32.len();
         let is_bin = !prefers_json_path(path);
@@ -622,13 +627,7 @@ impl HoldemMCCFRSolver {
     }
 
     pub fn save_strategy_to_file(&self, path: &str) -> Result<usize, Box<dyn std::error::Error>> {
-        if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let writer = std::io::BufWriter::new(file);
+        let writer = Self::create_buffered_writer(path)?;
         let is_bin = !prefers_json_path(path);
         let node_count = if is_bin {
             let strategy_f32 = self.export_strategy_f32();
@@ -690,13 +689,7 @@ impl HoldemMCCFRSolver {
 
     /** Save full raw checkpoint (`hashes`, `keys`, `regret_sum`, `strategy_sum`, `global_iterations`) for lossless resume */
     pub fn save_raw_checkpoint(&self, path: &str) -> Result<usize, Box<dyn std::error::Error>> {
-        if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let mut writer = std::io::BufWriter::new(file);
+        let mut writer = Self::create_buffered_writer(path)?;
         let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
         let entries = self.table.collect_raw_entries();
         let count = entries.len();

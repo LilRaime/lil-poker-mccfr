@@ -43,19 +43,6 @@ fn strip_stack_prefix(key: &str) -> &str {
     lil_poker_mccfr::cfr::abstraction::strip_stack_prefix(key).1
 }
 
-fn get_street(key: &str) -> u8 {
-    let key = strip_stack_prefix(key);
-    if key.starts_with("R:B") || key.contains("|R:B") {
-        ROUND_RIVER
-    } else if key.starts_with("T:B") || key.contains("|T:B") {
-        ROUND_TURN
-    } else if key.starts_with("F:B") || key.contains("|F:B") {
-        ROUND_FLOP
-    } else {
-        ROUND_PREFLOP
-    }
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
@@ -91,7 +78,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut river_count = 0usize;
 
     for (k, v) in raw {
-        let street = get_street(&k);
+        let street = lil_poker_mccfr::cfr::abstraction::infoset_key_street(&k);
         match street {
             ROUND_PREFLOP => {
                 /* 1. 100% Preflop (always retained) */

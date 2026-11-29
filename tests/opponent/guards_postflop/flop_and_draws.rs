@@ -1,10 +1,11 @@
 use super::super::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
+    make_passive_station,
 };
 use lil_poker_mccfr::cfr::opponent_model::OpponentTracker;
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -326,5 +327,42 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
     assert_eq!(
         act_k9s, FOLD,
         "3rd-pair K9s on Q-2-9-A facing 25.6 BB turn shove from 14%-PFR 3-bettor must fold"
+    );
+
+    /* 3. Bloated flop raise-war (pot >= 22 BB, >= 18 BB behind) with bare one pair caps 4-bet raises/all-in */
+    let neutral = OpponentTracker::new();
+    let s_war = Spot::post("8h 4h", "5h 6c 8s")
+        .pot(300, 2760)
+        .stacks(100, 3990);
+    let (war_counts, _) = s_war.sample(
+        &neutral,
+        &[0.0, 0.25, 0.0, 0.20, 0.0, 0.55],
+        &LEGAL_FULL,
+        40,
+        &mut rng,
+    );
+    assert_eq!(
+        raises(&war_counts),
+        0,
+        "Bloated flop raise war with bare one pair must cap 4-bet shoves (counts: {war_counts:?})"
+    );
+
+    /* 4. HU SRP IP c-bet range stab with overcards boosts RAISE_MIN vs non-station, suppressed vs station */
+    let mut hist = [RoundHistory::new(); 4];
+    hist[0].push(RAISE_MIN);
+    hist[0].push(CALL_CHECK);
+    hist[1].push(CALL_CHECK);
+    let check_biased = [0.0, 0.70, 0.25, 0.05, 0.0, 0.0];
+    let s_cbet = Spot::post("Ah Qc", "Kd 8c 2h")
+        .pot(0, 500)
+        .stacks(100, 9750)
+        .hist(0, hist);
+    let (cb_neutral, _) = s_cbet.sample(&neutral, &check_biased, &LEGAL_OPEN, 80, &mut rng);
+    let station = make_passive_station();
+    let (cb_station, _) = s_cbet.sample(&station, &check_biased, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        cb_neutral[RAISE_MIN as usize] >= 40
+            && cb_neutral[RAISE_MIN as usize] > cb_station[RAISE_MIN as usize] + 15,
+        "HU SRP IP range c-bet must boost RAISE_MIN vs non-station ({cb_neutral:?} vs {cb_station:?})",
     );
 }

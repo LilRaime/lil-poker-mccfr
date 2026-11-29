@@ -9,6 +9,20 @@ use crate::game::holdem::Card as HCard;
 /** Hold'em strategy: 6 actions [`fold`, `call_check`, `raise_min`, `raise_third_pot`, `raise_half_pot`, `all_in`] */
 pub type HoldemStrategy = HashMap<String, [f64; HOLDEM_NUM_ACTIONS]>;
 
+fn vec_to_holdem_probs(v: &[f64]) -> [f64; HOLDEM_NUM_ACTIONS] {
+    if v.len() >= 6 {
+        [v[0], v[1], v[2], v[3], v[4], v[5]]
+    } else if v.len() == 4 {
+        [v[0], v[1], v[2], 0.0, v[3], 0.0]
+    } else {
+        let mut arr = [0.0; HOLDEM_NUM_ACTIONS];
+        for (i, &val) in v.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
+            arr[i] = val;
+        }
+        arr
+    }
+}
+
 /** Hold'em Strategy Loader (supports both legacy 4-action, modern 6-action JSON, and .bin/.bincode formats) */
 pub fn load_holdem_strategy(path: &str) -> Option<HoldemStrategy> {
     let prefer_json = std::path::Path::new(path)
@@ -41,20 +55,7 @@ pub fn load_holdem_strategy(path: &str) -> Option<HoldemStrategy> {
         if let Ok(raw) = bincode::deserialize_from::<_, HashMap<String, Vec<f64>>>(reader_retry) {
             return Some(
                 raw.into_iter()
-                    .map(|(k, v)| {
-                        let strat = if v.len() >= 6 {
-                            [v[0], v[1], v[2], v[3], v[4], v[5]]
-                        } else if v.len() == 4 {
-                            [v[0], v[1], v[2], 0.0, v[3], 0.0]
-                        } else {
-                            let mut arr = [0.0; HOLDEM_NUM_ACTIONS];
-                            for (i, &val) in v.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
-                                arr[i] = val;
-                            }
-                            arr
-                        };
-                        (k, strat)
-                    })
+                    .map(|(k, v)| (k, vec_to_holdem_probs(&v)))
                     .collect(),
             );
         }
@@ -65,20 +66,7 @@ pub fn load_holdem_strategy(path: &str) -> Option<HoldemStrategy> {
     let raw: HashMap<String, Vec<f64>> = serde_json::from_reader(reader_json).ok()?;
     Some(
         raw.into_iter()
-            .map(|(k, v)| {
-                let strat = if v.len() >= 6 {
-                    [v[0], v[1], v[2], v[3], v[4], v[5]]
-                } else if v.len() == 4 {
-                    [v[0], v[1], v[2], 0.0, v[3], 0.0]
-                } else {
-                    let mut arr = [0.0; HOLDEM_NUM_ACTIONS];
-                    for (i, &val) in v.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
-                        arr[i] = val;
-                    }
-                    arr
-                };
-                (k, strat)
-            })
+            .map(|(k, v)| (k, vec_to_holdem_probs(&v)))
             .collect(),
     )
 }
