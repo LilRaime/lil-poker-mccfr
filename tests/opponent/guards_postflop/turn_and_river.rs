@@ -377,4 +377,25 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
         act_tp, CALL_CHECK,
         "Top Pair must call standard 5 BB half-pot river bet"
     );
+
+    /* Paired river Two Pair facing >= 4 BB bet caps re-raises and all-in shoves in Tier-2B */
+    let s_paired_tp = Spot::post("9s Kc", "9h Td Kh 6c 6d")
+        .pot(1510, 4256)
+        .stacks(150, 8844);
+    let (tp_counts, _) = s_paired_tp.sample(
+        &tracker,
+        &[0.0, 0.25, 0.0, 0.20, 0.0, 0.55],
+        &LEGAL_FULL,
+        40,
+        &mut rng,
+    );
+    let tp_raises: usize = tp_counts[RAISE_MIN as usize..].iter().sum();
+    assert_eq!(
+        tp_raises, 0,
+        "Paired river Two Pair facing 10.1 BB bet must cap re-raises in Tier-2B (counts: {tp_counts:?})"
+    );
+    assert_eq!(
+        tp_counts[CALL_CHECK as usize], 40,
+        "Paired river Two Pair facing 10.1 BB bet must call instead of jamming"
+    );
 }

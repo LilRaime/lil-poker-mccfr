@@ -10,7 +10,7 @@ use lil_poker_mccfr::cfr::opponent_model::{
 };
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+    ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
 };
 use lil_poker_mccfr::live::parse_card_str;
 use rand::rngs::SmallRng;
@@ -69,8 +69,6 @@ pub(crate) struct Spot {
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
     pub from_subgame: bool,
-    pub my_player: Option<usize>,
-    pub history: Option<[RoundHistory; 4]>,
 }
 
 impl Spot {
@@ -89,8 +87,6 @@ impl Spot {
             my_chips: 0,
             opp_chips: None,
             from_subgame: false,
-            my_player: None,
-            history: None,
         }
     }
 
@@ -115,8 +111,6 @@ impl Spot {
             my_chips: 0,
             opp_chips: None,
             from_subgame: false,
-            my_player: None,
-            history: None,
         }
     }
 
@@ -133,8 +127,6 @@ impl Spot {
             my_chips: 0,
             opp_chips: None,
             from_subgame: false,
-            my_player: None,
-            history: None,
         }
     }
 
@@ -165,12 +157,6 @@ impl Spot {
         self
     }
 
-    pub(crate) fn hist(mut self, my_player: usize, history: [RoundHistory; 4]) -> Self {
-        self.my_player = Some(my_player);
-        self.history = Some(history);
-        self
-    }
-
     pub(crate) fn once(
         &self,
         tracker: &OpponentTracker,
@@ -194,8 +180,7 @@ impl Spot {
                 my_chips: self.my_chips,
                 opp_chips: self.opp_chips,
                 from_subgame: self.from_subgame,
-                my_player: self.my_player,
-                history: self.history.as_ref(),
+                ..Default::default()
             },
             rng,
         )

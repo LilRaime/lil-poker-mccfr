@@ -12,7 +12,7 @@ use super::shared_postflop::{
 };
 use crate::cfr::abstraction::{
     BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN,
-    BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+    BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
 };
 use crate::game::config::{
     ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
@@ -407,11 +407,16 @@ impl OpponentTracker {
     fn cap_dangerous_river_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) {
         let is_dangerous =
             ctx.is_dangerous_board || ctx.is_three_flush || ctx.is_three_straight_board;
-        if !is_dangerous {
+        let cap_paired_river_non_trips = ctx.is_paired_board
+            && ctx.bucket < BUCKET_TRIPS_MIN
+            && ctx.to_call >= ctx.bb * 4
+            && ctx.pot_odds >= 0.20;
+        if !is_dangerous && !cap_paired_river_non_trips {
             return;
         }
         if ctx.to_call > 0
-            && (ctx.post_bucket.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
+            && (cap_paired_river_non_trips
+                || ctx.post_bucket.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
                 || ctx.to_call >= ctx.bb * 4)
         {
             let shifted_raise = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
@@ -420,7 +425,7 @@ impl OpponentTracker {
             {
                 probs[c_i] += shifted_raise;
             }
-        } else if ctx.to_call == 0 && ctx.bucket < 67 {
+        } else if is_dangerous && ctx.to_call == 0 && ctx.bucket < 67 {
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
                 a == RAISE_HALF_POT || a == ALL_IN
             });

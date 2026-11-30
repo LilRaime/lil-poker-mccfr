@@ -288,9 +288,18 @@ impl OpponentTracker {
             BUCKET_STRONG_DRAW_MIN
         };
         let min_flop_catch_b = if heavy_flop_shove { 37 } else { 29 };
-        let is_flop_overbet_or_large = (ctx.to_call * 10 > flop_opp_pot * 12
-            && ((min_flop_draw_b..BUCKET_WEAK_PAIR_MIN).contains(&ctx.bucket)
-                || ctx.bucket >= min_flop_catch_b))
+        let is_flop_overbet_float = !heavy_flop_shove
+            && (PostflopBucket::STRONG_ACE_KING_MIN as usize..BUCKET_WEAK_PAIR_MIN)
+                .contains(&ctx.bucket)
+            && ctx.to_call <= ctx.bb * 12
+            && ctx.pot_odds <= 0.40
+            && (ctx.my_chips == 0 || ctx.to_call * 4 < ctx.my_chips)
+            && (ctx.to_call * 10 > flop_opp_pot * 12
+                || (ctx.pot >= ctx.bb * 10 && ctx.to_call * 2 >= flop_opp_pot));
+        let is_flop_overbet_or_large = is_flop_overbet_float
+            || (ctx.to_call * 10 > flop_opp_pot * 12
+                && ((min_flop_draw_b..BUCKET_WEAK_PAIR_MIN).contains(&ctx.bucket)
+                    || ctx.bucket >= min_flop_catch_b))
             || (ctx.to_call * 10 >= flop_opp_pot * 7 && ctx.bucket >= min_flop_catch_b.max(31));
         if ctx.round == ROUND_FLOP
             && ctx.is_overbet_bluffer
@@ -306,7 +315,14 @@ impl OpponentTracker {
             && probs[f_i] > 0.30
         {
             reasons.insert(GuardId::OverbetBluffCatch);
-            let s = probs[f_i] * 0.65;
+            let frac = if !heavy_flop_shove && ctx.bucket >= min_flop_catch_b {
+                0.78
+            } else if is_flop_overbet_float && ctx.bucket < BUCKET_STRONG_DRAW_MIN {
+                0.55
+            } else {
+                0.65
+            };
+            let s = probs[f_i] * frac;
             probs[f_i] -= s;
             probs[c_i] += s;
         }

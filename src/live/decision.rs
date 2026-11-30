@@ -167,13 +167,6 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
     let chosen_idx = chosen_u8 as usize;
 
     let is_wet = has_wet_suits(state.board);
-    let compact_hu_sb_open = state.active_opponents == 1
-        && state.round == ROUND_PREFLOP
-        && state.to_call > 0
-        && state.to_call <= state.bb / 2
-        && state.pot <= state.bb * 2
-        && !tracker.is_passive_station()
-        && (16..=45).contains(&(state.eff_chips / state.bb.max(1)));
     if let Some((act, amt)) = map_action_index(&ActionMapRequest {
         action_idx: chosen_idx,
         legal: state.legal,
@@ -184,7 +177,6 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
         table_bb: state.bb,
         my_chips: state.my_chips,
         current_bet: state.current_bet,
-        compact_hu_sb_open,
     }) {
         return (act, amt, trace);
     }

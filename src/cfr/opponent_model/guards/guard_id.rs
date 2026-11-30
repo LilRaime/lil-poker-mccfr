@@ -96,7 +96,6 @@ define_guard_ids!(
     (37, ShortStackBb3BetShove, "SHORT_STACK_BB_3BET_SHOVE"),
     (38, ShortStackBbFlatCall, "SHORT_STACK_BB_FLAT_CALL"),
     (39, ShortStackPricedInCall, "SHORT_STACK_PRICED_IN_CALL"),
-    (40, PostCappedRangeStab, "POST_CAPPED_RANGE_STAB"),
 );
 
 const _: () = assert!(GuardId::COUNT <= 64);

@@ -195,7 +195,6 @@ fn test_dynamic_bet_sizing_against_leaks() {
         round: 3,
         to_call: 400,
         table_bb: 100,
-        ..Default::default()
     });
     assert!(
         adj_maniac[CALL_CHECK as usize] > bp[CALL_CHECK as usize]

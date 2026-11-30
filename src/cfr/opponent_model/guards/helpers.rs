@@ -267,3 +267,17 @@ pub(in crate::cfr::opponent_model) fn apply_pot_commit_rescue(
         reasons.insert(guard_id);
     }
 }
+
+/** Whether an opponent is either a showdown-confirmed bluffer or an extreme postflop overbet
+ * spammer facing a non-massive (`< 45 BB`) river bet where sub-top-pair bluff-catching is valid. */
+#[inline]
+pub(super) fn allow_sub_tp_river_overbet_catch(
+    tracker: &OpponentTracker,
+    ctx: &GuardContext<'_>,
+) -> bool {
+    ctx.is_overbet_bluffer
+        && ((tracker.postflop_overbet_ratio() >= 0.55
+            && tracker.smoothed_raise_ratio() >= 0.42
+            && ctx.to_call < ctx.bb * 45)
+            || (tracker.showdown_bluff_count >= 2 && tracker.showdown_bluff_rate() >= 0.35))
+}

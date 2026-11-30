@@ -5,7 +5,7 @@ use crate::opponent::{
 use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -409,28 +409,25 @@ fn test_subgame_turn_draw_and_overbet_bluffer_defense() {
         "Heavy >= 20 BB turn barrel vs bare mid pair (bucket {heavy_turn_bucket}) must fold in Tier-3"
     );
 
-    /* 5. HU Turn IP delayed c-bet after flop check-check boosts bets with overcards */
-    let mut delayed_hist = [RoundHistory::new(); 4];
-    delayed_hist[0].push(RAISE_MIN);
-    delayed_hist[0].push(CALL_CHECK);
-    delayed_hist[1].push(CALL_CHECK);
-    delayed_hist[1].push(CALL_CHECK);
-    delayed_hist[2].push(CALL_CHECK);
-    let s_delayed = Spot::post("Ah Qc", "Kd 8s 4c 2h")
-        .pot(0, 500)
-        .stacks(100, 9750)
-        .hist(0, delayed_hist);
-    let (delayed_counts, delayed_reasons) = s_delayed.sample(
-        &neutral,
-        &[0.0, 0.70, 0.15, 0.15, 0.0, 0.0],
-        &LEGAL_OPEN,
-        80,
-        &mut rng,
-    );
-    let delayed_bets =
-        delayed_counts[RAISE_MIN as usize] + delayed_counts[RAISE_THIRD_POT as usize];
+    /* 5. Non-extreme early overbettor firing 2.0x pot Turn overbet (>= 8 BB, pot_odds >= 0.38) folds bare 3rd pair */
+    let mut partial_ob = OpponentTracker::new();
+    for i in 0..4 {
+        let act = if i < 3 { RAISE_HALF_POT } else { RAISE_MIN };
+        let bet = if i < 3 { 1500 } else { 300 };
+        partial_ob.record_action_street_detailed(act, 2, false, bet, 1000);
+        partial_ob.record_action_street_detailed(CALL_CHECK, 2, false, 0, 1000);
+        partial_ob.record_action_street_detailed(CALL_CHECK, 3, false, 0, 1000);
+        partial_ob.end_hand();
+    }
+    assert!(partial_ob.is_overbet_bluffer());
+    let (act_turn_3rd, tr_turn_3rd) = Spot::post("8s Jh", "8h 7s Qc 9s")
+        .pot(1000, 1500)
+        .stacks(100, 9250)
+        .subgame()
+        .once(&partial_ob, &DRAW_CALL_PROBS, &LEGAL_FULL, &mut rng);
     assert!(
-        delayed_bets >= 40 && delayed_reasons.contains(GuardId::PostCappedRangeStab),
-        "HU Turn IP delayed c-bet after flop x/x must fire frequently (got {delayed_bets}/80)"
+        act_turn_3rd == FOLD && tr_turn_3rd.guard_reasons.contains(GuardId::PostBarrelFold),
+        "Bare 3rd pair facing 2x pot Turn overbet from non-extreme overbettor must fold (act={act_turn_3rd}, reasons={:?})",
+        tr_turn_3rd.guard_reasons
     );
 }

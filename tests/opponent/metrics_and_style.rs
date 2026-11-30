@@ -256,7 +256,6 @@ fn test_showdown_trap_false_positive_filtering_and_exploit() {
         round: 4,
         to_call: 0,
         table_bb: 1000,
-        ..Default::default()
     });
     assert!(
         adj[CALL_CHECK as usize] > base[CALL_CHECK as usize]

@@ -1,11 +1,10 @@
 use super::super::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
-    make_passive_station,
 };
-use lil_poker_mccfr::cfr::opponent_model::OpponentTracker;
+use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -257,6 +256,24 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         qq_cbets >= 45,
         "3-bet pot Flop Overpair must bet frequently instead of checking back (got {qq_cbets}/80)"
     );
+
+    /* 9. Strong Ace-high / gutshots vs overbet spammer rescue flop float calls */
+    let (c_ak, r_ak) = Spot::post("Kh Ad", "9s 3c 5c")
+        .pot(1400, 4200)
+        .stacks(150, 11000)
+        .sample(&overbet, &fold_heavy, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_ak.contains(GuardId::OverbetBluffCatch) && c_ak[CALL_CHECK as usize] >= 25,
+        "3-bet pot AKo facing 50% flop c-bet vs overbet spammer must rescue calls ({c_ak:?}, {r_ak:?})"
+    );
+    let (c_gs, r_gs) = Spot::post("8d 6h", "5c Th 4s")
+        .pot(600, 1000)
+        .stacks(100, 9000)
+        .sample(&overbet, &fold_heavy, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_gs.contains(GuardId::OverbetBluffCatch) && c_gs[CALL_CHECK as usize] >= 25,
+        "Flop gutshot facing 1.5x overbet vs overbet spammer must rescue calls ({c_gs:?}, {r_gs:?})"
+    );
 }
 
 #[test]
@@ -345,24 +362,5 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
         raises(&war_counts),
         0,
         "Bloated flop raise war with bare one pair must cap 4-bet shoves (counts: {war_counts:?})"
-    );
-
-    /* 4. HU SRP IP c-bet range stab with overcards boosts RAISE_MIN vs non-station, suppressed vs station */
-    let mut hist = [RoundHistory::new(); 4];
-    hist[0].push(RAISE_MIN);
-    hist[0].push(CALL_CHECK);
-    hist[1].push(CALL_CHECK);
-    let check_biased = [0.0, 0.70, 0.25, 0.05, 0.0, 0.0];
-    let s_cbet = Spot::post("Ah Qc", "Kd 8c 2h")
-        .pot(0, 500)
-        .stacks(100, 9750)
-        .hist(0, hist);
-    let (cb_neutral, _) = s_cbet.sample(&neutral, &check_biased, &LEGAL_OPEN, 80, &mut rng);
-    let station = make_passive_station();
-    let (cb_station, _) = s_cbet.sample(&station, &check_biased, &LEGAL_OPEN, 80, &mut rng);
-    assert!(
-        cb_neutral[RAISE_MIN as usize] >= 40
-            && cb_neutral[RAISE_MIN as usize] > cb_station[RAISE_MIN as usize] + 15,
-        "HU SRP IP range c-bet must boost RAISE_MIN vs non-station ({cb_neutral:?} vs {cb_station:?})",
     );
 }

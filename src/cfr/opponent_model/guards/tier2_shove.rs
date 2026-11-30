@@ -2,7 +2,9 @@
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, first_action_idx, force_action};
+use super::helpers::{
+    action_idx, allow_sub_tp_river_overbet_catch, first_action_idx, force_action,
+};
 use crate::cfr::abstraction::{
     BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
     BUCKET_TRIPS_MIN, PostflopBucket, calculate_range_equity, nash_call_shove_max_bb,
@@ -80,7 +82,7 @@ impl OpponentTracker {
         let mut is_trash = if ctx.is_preflop {
             Self::is_preflop_shove_trash(ctx)
         } else if ctx.round == ROUND_RIVER {
-            Self::is_river_shove_trash(ctx)
+            self.is_river_shove_trash(ctx)
         } else {
             Self::is_turn_flop_shove_trash(ctx, is_stack_commit_draw_bet)
         };
@@ -194,7 +196,7 @@ impl OpponentTracker {
         }
     }
 
-    fn is_river_shove_trash(ctx: &GuardContext<'_>) -> bool {
+    fn is_river_shove_trash(&self, ctx: &GuardContext<'_>) -> bool {
         let pre_pot = (ctx.pot - ctx.to_call).max(1);
         let is_dry_short_spr_river_bet = ctx.to_call < ctx.bb * 10
             && ctx.pot_odds <= 0.33
@@ -204,7 +206,12 @@ impl OpponentTracker {
             && !ctx.is_dangerous_board
             && !ctx.is_four_board_danger;
         let min_river_shove_bucket = if ctx.is_overbet_bluffer {
-            if ctx.pot_odds <= 0.26 {
+            if ctx.to_call >= ctx.bb * 25
+                && ctx.pot_odds >= 0.32
+                && !allow_sub_tp_river_overbet_catch(self, ctx)
+            {
+                BUCKET_TOP_PAIR_MIN
+            } else if ctx.pot_odds <= 0.26 {
                 PostflopBucket::THREE_FLUSH_BOTTOM_PAIR as usize
             } else {
                 34

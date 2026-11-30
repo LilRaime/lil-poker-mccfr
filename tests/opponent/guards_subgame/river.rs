@@ -5,7 +5,7 @@ use crate::opponent::{
 use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
 use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
 use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -381,43 +381,66 @@ fn test_subgame_overbet_bluffer_detection_and_river_call() {
 }
 
 #[test]
-fn test_river_capped_turn_stab_and_connected_paired_trips_value() {
-    const CHECK_BIASED: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.72, 0.14, 0.14, 0.0, 0.0];
+fn test_river_paired_two_pair_reraise_cap_and_heavy_overbet_mid_pair_fold() {
     const PASSIVE_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.0, 0.10, 0.05, 0.0];
+    const RERAISE_JAM: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.25, 0.0, 0.20, 0.0, 0.55];
+    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
 
     let neutral = OpponentTracker::new();
+    let overbet = make_overbet_bluffer();
     let mut rng = SmallRng::seed_from_u64(20_261_129);
-    let mut hist = [RoundHistory::new(); 4];
-    hist[0].push(RAISE_MIN);
-    hist[0].push(CALL_CHECK);
-    hist[1].push(CALL_CHECK);
-    hist[1].push(CALL_CHECK);
-    hist[2].push(CALL_CHECK);
-    hist[2].push(CALL_CHECK);
 
-    /* 1. Zero-SDV air after Turn check-check stabs capped range; K-high showdown value checks back */
-    let s_stab = Spot::post("7c 6h", "9s 3h 4d Jh Kd")
-        .pot(0, 600)
-        .stacks(100, 9000)
-        .hist(1, hist);
-    let (c_stab, r_stab) = s_stab.sample(&neutral, &CHECK_BIASED, &LEGAL_OPEN, 80, &mut rng);
-    let stabs = c_stab[RAISE_MIN as usize] + c_stab[RAISE_THIRD_POT as usize];
+    /* 1. Subgame paired-river Two Pair facing >= 4 BB bet caps raises/all-in to CALL_CHECK */
+    let s_paired_tp = Spot::post("9s Kc", "9h Td Kh 6c 6d")
+        .pot(1510, 4256)
+        .stacks(150, 8844)
+        .subgame();
+    let (tp_counts, tp_reasons) =
+        s_paired_tp.sample(&neutral, &RERAISE_JAM, &LEGAL_FULL, 40, &mut rng);
+    let tp_raises: usize = tp_counts[RAISE_MIN as usize..].iter().sum();
     assert!(
-        stabs >= 38 && r_stab.contains(GuardId::PostCappedRangeStab),
-        "River zero-SDV air after turn x/x must stab capped range (got {stabs}/80)"
+        tp_raises == 0
+            && tp_counts[CALL_CHECK as usize] == 40
+            && tp_reasons.contains(GuardId::PostSubgameReraiseCap),
+        "Subgame paired-river Two Pair facing 10.1 BB bet must cap re-raises (counts: {tp_counts:?}, reasons: {tp_reasons:?})"
     );
 
-    let s_khigh = Spot::post("Ks 5h", "Td 8c 8h 2d 4h")
-        .pot(0, 600)
-        .stacks(100, 9000)
-        .hist(1, hist);
-    let (act_khigh, _) = s_khigh.once(&neutral, &CHECK_BIASED, &LEGAL_OPEN, &mut rng);
+    /* 2. Massive (>= 25 BB, pot_odds >= 0.34) river all-in overbet vs unconfirmed overbet bluffer folds middle pair */
+    let s_heavy_mid = Spot::post("8c 9s", "6h 9c Qs 4c 5d")
+        .pot(7377, 11871)
+        .stacks(100, 7377)
+        .opp(Some(0))
+        .subgame();
+    let (act_mid, tr_mid) = s_heavy_mid.once(&overbet, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_mid == FOLD && tr_mid.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Middle pair facing 73.8 BB river overbet shove vs unconfirmed overbet bluffer must fold (act={act_mid}, reasons={:?})",
+        tr_mid.guard_reasons
+    );
+
+    /* 3. Non-extreme early overbettor firing 1.0x pot (25 BB, pot_odds=0.333) folds 4th pair */
+    let mut partial_ob = OpponentTracker::new();
+    for i in 0..4 {
+        let act = if i < 3 { RAISE_HALF_POT } else { RAISE_MIN };
+        let bet = if i < 3 { 1500 } else { 300 };
+        partial_ob.record_action_street_detailed(act, 2, false, bet, 1000);
+        partial_ob.record_action_street_detailed(CALL_CHECK, 2, false, 0, 1000);
+        partial_ob.record_action_street_detailed(CALL_CHECK, 3, false, 0, 1000);
+        partial_ob.end_hand();
+    }
+    assert!(partial_ob.is_overbet_bluffer());
+    let s_river_4th = Spot::post("8s Jh", "8h 7s Qc 9s Ac")
+        .pot(2500, 5000)
+        .stacks(100, 6750)
+        .subgame();
+    let (act_4th, tr_4th) = s_river_4th.once(&partial_ob, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
     assert_eq!(
-        act_khigh, CALL_CHECK,
-        "River K-high showdown value must still check back after turn x/x"
+        act_4th, FOLD,
+        "Bare 4th pair facing 25 BB 1.0x pot River bet from non-extreme overbettor must fold (reasons: {:?})",
+        tr_4th.guard_reasons
     );
 
-    /* 2. Connected paired-board River Trips in subgame maintains strong value-betting floor */
+    /* 4. Connected paired-board River Trips in subgame maintains strong value-betting floor */
     let s_trips = Spot::post("6h 9h", "Td Js 4d 9c 9s")
         .pot(0, 1200)
         .stacks(100, 8000)
