@@ -1,9 +1,9 @@
 use super::{board, card, combo_weight, hole, remaining_deck_excluding};
-use lil_poker_mccfr::cfr::subgame::{
-    NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index,
-};
-use lil_poker_mccfr::game::holdem::{
-    ALL_52_CARDS, CALL_CHECK, Card, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, Rank, RoundHistory,
+use lil_poker_mccfr::{
+    cfr::subgame::{NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index},
+    game::holdem::{
+        ALL_52_CARDS, CALL_CHECK, Card, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, Rank, RoundHistory,
+    },
 };
 use rand::SeedableRng;
 use std::collections::HashMap;

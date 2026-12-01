@@ -2,15 +2,19 @@
 use super::super::policy::PolicyRequest;
 use super::super::tracker::OpponentTracker;
 use super::guard_id::{GuardId, GuardSet};
-use crate::cfr::abstraction::{
-    BUCKET_OVERPAIR_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN,
-    BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_OVERPAIR_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN,
+        BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
+    },
+    game::{
+        config::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP,
+            ROUND_RIVER, ROUND_TURN,
+        },
+        holdem::RoundHistory,
+    },
 };
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-    ROUND_TURN,
-};
-use crate::game::holdem::RoundHistory;
 
 impl OpponentTracker {
     /** Applies street-history, SPR, and pot-commitment guardrails on the sampled discrete action
@@ -37,12 +41,15 @@ impl OpponentTracker {
         chosen: &mut u8,
         reasons: &mut GuardSet,
     ) {
-        if req.round == ROUND_RIVER
+        if req.active_opponents == 1
+            && !(req.from_subgame && req.round >= ROUND_TURN)
+            && req.round == ROUND_RIVER
             && req.to_call == 0
             && req.bucket < BUCKET_TWO_PAIR_MIN
             && (my_player == 1 || req.bucket < BUCKET_TOP_PAIR_MIN)
             && *chosen >= RAISE_MIN
             && req.legal_actions.contains(&CALL_CHECK)
+            && self.is_guard_enabled(GuardId::RiverCheckToTurnAggressor)
         {
             let turn_hist = history[2].as_slice();
             let turn_raises = turn_hist.iter().filter(|&&a| a >= RAISE_MIN).count();
@@ -62,7 +69,8 @@ impl OpponentTracker {
             }
         }
         let pb = PostflopBucket::from_usize(req.bucket);
-        if req.round == ROUND_FLOP
+        if req.active_opponents == 1
+            && req.round == ROUND_FLOP
             && req.to_call == 0
             && my_player == 1
             && *chosen >= RAISE_MIN
@@ -91,7 +99,11 @@ impl OpponentTracker {
         chosen: &mut u8,
         reasons: &mut GuardSet,
     ) {
-        if req.to_call > 0 && *chosen == FOLD && req.legal_actions.contains(&CALL_CHECK) {
+        if req.to_call > 0
+            && *chosen == FOLD
+            && req.legal_actions.contains(&CALL_CHECK)
+            && self.is_guard_enabled(GuardId::PotCommitDecisionRescue)
+        {
             let new_pot = (req.pot + req.to_call).max(1);
             let is_postflop_micro_commit = req.round >= ROUND_FLOP
                 && (req.to_call * 8 <= new_pot
@@ -105,11 +117,16 @@ impl OpponentTracker {
                 reasons.insert(GuardId::PotCommitDecisionRescue);
             }
         }
+        if req.from_subgame && req.round >= ROUND_TURN {
+            return;
+        }
         let pb = if req.round == ROUND_PREFLOP {
             PostflopBucket(0)
         } else {
             PostflopBucket::from_usize(req.bucket)
         };
+        let low_spr_pot_cap =
+            (f64::from(req.pot) * (self.guard_tuning.low_spr_bluff_suppress_ratio / 0.325)) as i32;
         if req.round >= ROUND_FLOP && eff_chips > 0 {
             let is_four_board_pair = req.round >= ROUND_TURN
                 && matches!(
@@ -120,7 +137,8 @@ impl OpponentTracker {
                         | BUCKET_TWO_PAIR_MIN
                 );
             let is_bloated_flop_weak = req.round == ROUND_FLOP
-                && ((pb.is_air_or_weak_draw() && (eff_chips <= req.pot * 2 || req.pot >= bb * 8))
+                && ((pb.is_air_or_weak_draw()
+                    && (eff_chips <= low_spr_pot_cap || req.pot >= bb * 8))
                     || (pb.in_range(
                         BUCKET_WEAK_PAIR_MIN as u8,
                         PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX,
@@ -159,11 +177,13 @@ impl OpponentTracker {
             if req.to_call == 0
                 && *chosen >= RAISE_MIN
                 && req.legal_actions.contains(&CALL_CHECK)
+                && !reasons.contains(GuardId::RiverNutBlockerBluff)
+                && self.is_guard_enabled(GuardId::LowSprBluffSuppress)
                 && (is_four_board_pair
                     || is_bloated_flop_weak
                     || (pb.is_high_card()
                         && *chosen >= RAISE_THIRD_POT
-                        && (eff_chips <= req.pot * 2 || req.pot >= bb * 8)))
+                        && (eff_chips <= low_spr_pot_cap || req.pot >= bb * 8)))
             {
                 if allow_hu_3bet_cbet {
                     if *chosen > RAISE_THIRD_POT && req.legal_actions.contains(&RAISE_THIRD_POT) {
@@ -178,6 +198,7 @@ impl OpponentTracker {
                 && (pb.is_air_or_weak_draw() || pb.is_crushed_pair())
                 && *chosen == CALL_CHECK
                 && req.legal_actions.contains(&FOLD)
+                && self.is_guard_enabled(GuardId::LowSprAirCallFold)
             {
                 let remaining = eff_chips - req.to_call;
                 let new_pot = (req.pot + req.to_call).max(1);

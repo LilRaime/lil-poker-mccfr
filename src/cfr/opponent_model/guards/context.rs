@@ -1,13 +1,19 @@
 /*! Precomputed Tactical Guard Input & Context */
+use super::super::classifier::TacticalProfile;
 use super::super::tracker::OpponentTracker;
-use super::helpers::{is_three_straight_board, river_nut_blocker_allowed};
-use crate::cfr::abstraction::{
-    BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
-    PostflopBucket, detect_board_texture, detect_river_nut_blocker, is_dangerous_board,
-    is_four_flush_board, is_four_straight_board, preflop_strength_tier,
+use super::helpers::river_nut_blocker_allowed;
+use super::tuning::GuardTuning;
+use crate::{
+    cfr::abstraction::{
+        BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket, compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
+        preflop_strength_tier,
+    },
+    game::{
+        config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
+        holdem::{Card, Rank},
+    },
 };
-use crate::game::config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN};
-use crate::game::holdem::{Card, Rank};
 
 pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub legal_actions: &'a [u8],
@@ -18,6 +24,7 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub hole: Option<&'a [Card; 2]>,
     pub board: Option<&'a [Card]>,
     pub active_opponents: usize,
+    pub seat_position: Option<u8>,
     pub bb: i32,
     pub my_chips: i32,
     pub eff_allin_threshold: i32,
@@ -28,24 +35,15 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
 
 pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub input: GuardInput<'a>,
+    pub tuning: GuardTuning,
     pub post_bucket: PostflopBucket,
     pub is_preflop: bool,
     pub is_allin_call: bool,
     pub eff_stack_bb: i32,
     pub is_short_stack: bool,
     pub can_raise: bool,
-    pub is_passive_station: bool,
-    pub is_sticky_caller: bool,
-    pub is_overbet_bluffer: bool,
-    pub is_known_maniac: bool,
-    pub is_extreme_shove_bot: bool,
-    pub is_hyper_aggressor: bool,
+    pub profile: TacticalProfile,
     pub is_passive_postflop_aggressor: bool,
-    pub is_tight_passive_bb: bool,
-    pub is_ultra_sticky_bb: bool,
-    pub is_tight_passive_postflop: bool,
-    pub is_low_pfr_aggressor: bool,
-    pub is_frequent_sb_limper: bool,
     pub is_paired_board: bool,
     pub is_four_flush_board: bool,
     pub is_four_straight_board: bool,
@@ -55,7 +53,10 @@ pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub never_fold_postflop: bool,
     pub allow_pot_commit_rescue: bool,
     pub has_river_nut_blocker: bool,
-    pub has_turn_one_card_fd: bool,
+    pub has_priced_turn_one_card_fd: bool,
+    pub effective_nash_call_bb: i32,
+    pub is_preflop_commit_call: bool,
+    pub is_dry_short_spr_river_bet: bool,
 }
 
 impl<'a> std::ops::Deref for GuardContext<'a> {
@@ -76,7 +77,8 @@ impl<'a> GuardContext<'a> {
         } else {
             100
         };
-        let is_short_stack = input.my_chips > 0 && eff_stack_bb <= 25;
+        let tuning = tracker.guard_tuning;
+        let is_short_stack = input.my_chips > 0 && eff_stack_bb <= tuning.short_stack_max_bb;
         let can_raise = !is_allin_call
             && input
                 .legal_actions
@@ -84,22 +86,24 @@ impl<'a> GuardContext<'a> {
                 .any(|&a| (RAISE_MIN..=ALL_IN).contains(&a));
 
         let profile = tracker.tactical_profile();
-        let post_total: u64 = tracker.flop_actions.iter().sum::<u64>()
-            + tracker.turn_actions.iter().sum::<u64>()
-            + tracker.river_actions.iter().sum::<u64>();
+        let post_total = tracker.postflop_total_actions();
         let is_passive_postflop_aggressor = profile.is_hyper_aggressor
             && post_total >= 8
-            && tracker.postflop_raise_rate() < 0.24
+            && tracker.postflop_raise_rate() < tuning.passive_postflop_raise_rate_max
             && !profile.is_overbet_bluffer;
 
-        let is_paired_board = input
-            .board
-            .is_some_and(|b| detect_board_texture(b).is_paired);
-        let is_four_flush = input.board.is_some_and(is_four_flush_board);
-        let is_four_straight = input.board.is_some_and(is_four_straight_board);
+        let board_summary = input.board.map(compute_board_summary);
+        let (is_paired_board, is_four_flush, is_four_straight, is_dangerous, is_three_straight) =
+            board_summary.map_or((false, false, false, false, false), |s| {
+                (
+                    s.is_paired,
+                    s.is_four_fl,
+                    s.is_four_st,
+                    s.is_dangerous,
+                    s.is_three_in_four,
+                )
+            });
         let is_four_board_danger = is_four_straight || is_four_flush;
-        let is_dangerous = input.board.is_some_and(is_dangerous_board);
-        let is_three_straight = input.board.is_some_and(is_three_straight_board);
 
         let post_bucket = if is_preflop {
             PostflopBucket(0)
@@ -147,27 +151,53 @@ impl<'a> GuardContext<'a> {
                         })
                     })
             });
+        let has_priced_turn_one_card_fd = has_turn_one_card_fd
+            && (input.pot_odds <= 0.28 || (profile.is_overbet_bluffer && input.pot_odds <= 0.34));
+
+        let effective_nash_call_bb = if is_preflop {
+            let is_multiway =
+                input.active_opponents >= 2 && input.pot > input.to_call + input.bb * 3;
+            let raw_nash = nash_call_shove_max_bb(
+                input.bucket,
+                input.active_opponents,
+                profile.is_known_maniac || profile.is_extreme_shove_bot,
+            );
+            if is_multiway {
+                (raw_nash * 2) / 3
+            } else {
+                raw_nash
+            }
+        } else {
+            0
+        };
+        let rem_pf = input.my_chips.saturating_sub(input.to_call);
+        let new_pot_pf = input.pot + input.to_call;
+        let is_preflop_commit_call = is_preflop
+            && !is_allin_call
+            && input.my_chips > input.to_call
+            && (rem_pf * 20 < new_pot_pf * 11
+                || (eff_stack_bb <= 25 && input.to_call * 5 >= input.my_chips * 2));
+        let pre_pot = (input.pot - input.to_call).max(1);
+        let is_dry_short_spr_river_bet = input.round == ROUND_RIVER
+            && input.to_call < input.bb * 10
+            && input.pot_odds <= 0.33
+            && input.to_call <= pre_pot
+            && !is_paired_board
+            && !input.is_three_flush
+            && !is_dangerous
+            && !is_four_board_danger;
 
         Self {
             input,
+            tuning,
             post_bucket,
             is_preflop,
             is_allin_call,
             eff_stack_bb,
             is_short_stack,
             can_raise,
-            is_passive_station: profile.is_passive_station,
-            is_sticky_caller: profile.is_sticky_caller,
-            is_overbet_bluffer: profile.is_overbet_bluffer,
-            is_known_maniac: profile.is_known_maniac,
-            is_extreme_shove_bot: profile.is_extreme_shove_bot,
-            is_hyper_aggressor: profile.is_hyper_aggressor,
+            profile,
             is_passive_postflop_aggressor,
-            is_tight_passive_bb: profile.is_tight_passive_bb,
-            is_ultra_sticky_bb: profile.is_ultra_sticky_bb,
-            is_tight_passive_postflop: profile.is_tight_passive_postflop,
-            is_low_pfr_aggressor: profile.is_low_pfr_aggressor,
-            is_frequent_sb_limper: profile.is_frequent_sb_limper,
             is_paired_board,
             is_four_flush_board: is_four_flush,
             is_four_straight_board: is_four_straight,
@@ -177,7 +207,10 @@ impl<'a> GuardContext<'a> {
             never_fold_postflop,
             allow_pot_commit_rescue,
             has_river_nut_blocker,
-            has_turn_one_card_fd,
+            has_priced_turn_one_card_fd,
+            effective_nash_call_bb,
+            is_preflop_commit_call,
+            is_dry_short_spr_river_bet,
         }
     }
 }

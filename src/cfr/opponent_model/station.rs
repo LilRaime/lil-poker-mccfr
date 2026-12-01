@@ -1,17 +1,19 @@
 /*! Anti-Passive / Calling-Station Value-Extraction Boost & Postflop Barrel Defense */
 use super::guards::{
     GuardContext, GuardId, GuardSet, action_idx, apply_pot_commit_rescue, drain_action_frac,
-    first_action_idx, force_action, is_turn_commit_underpair_fold,
-    is_turn_paired_or_flush_underpair_fold,
+    drain_where_frac, first_action_idx, force_action, is_turn_commit_underpair_fold,
+    is_turn_heavy_mid_pair_fold, is_turn_paired_or_flush_underpair_fold,
 };
 use super::tracker::OpponentTracker;
-use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN,
-    PostflopBucket, preflop_strength_tier,
-};
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
-    ROUND_TURN,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket, preflop_strength_tier,
+    },
+    game::config::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
+        ROUND_RIVER, ROUND_TURN,
+    },
 };
 
 impl OpponentTracker {
@@ -23,9 +25,7 @@ impl OpponentTracker {
         let overall_station = self.total_actions() >= 8
             && self.raise_ratio() < 0.12
             && (self.call_ratio() > 0.50 || self.fold_ratio() < 0.22);
-        let post_total: u64 = self.flop_actions.iter().sum::<u64>()
-            + self.turn_actions.iter().sum::<u64>()
-            + self.river_actions.iter().sum::<u64>();
+        let post_total = self.postflop_total_actions();
         let postflop_station = self.total_hands >= 8
             && post_total >= 10
             && self.vpip_ratio() >= 0.65
@@ -52,22 +52,17 @@ impl OpponentTracker {
                 ctx.legal_actions,
                 &[RAISE_HALF_POT, RAISE_THIRD_POT, RAISE_MIN],
             ) {
-                let mut shifted = 0.0f64;
-                for (i, &a) in ctx.legal_actions.iter().enumerate() {
+                let shifted = drain_where_frac(probs, ctx.legal_actions, |i, a, _| {
                     if a == CALL_CHECK {
-                        let s = probs[i] * 0.98;
-                        probs[i] -= s;
-                        shifted += s;
+                        0.98
                     } else if a == RAISE_MIN && i != t_i {
-                        let s = probs[i] * 0.90;
-                        probs[i] -= s;
-                        shifted += s;
+                        0.90
                     } else if a == RAISE_THIRD_POT && i != t_i {
-                        let s = probs[i] * 0.50;
-                        probs[i] -= s;
-                        shifted += s;
+                        0.50
+                    } else {
+                        0.0
                     }
-                }
+                });
                 probs[t_i] = (probs[t_i] + shifted).max(0.80);
             }
         } else if pf_tier <= 5
@@ -92,14 +87,9 @@ impl OpponentTracker {
         let pb = ctx.post_bucket;
         if pb.is_air_or_weak_draw() {
             /* Pure air against a station who never folds: stop burning chips on air bluffs! */
-            let mut shifted = 0.0f64;
-            for (i, &a) in ctx.legal_actions.iter().enumerate() {
-                if a >= RAISE_MIN {
-                    let s = probs[i] * 0.90;
-                    probs[i] -= s;
-                    shifted += s;
-                }
-            }
+            let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
+                if a >= RAISE_MIN { 0.90 } else { 0.0 }
+            });
             if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
                 probs[c_i] += shifted;
             }
@@ -130,22 +120,17 @@ impl OpponentTracker {
         let hp_idx = action_idx(ctx.legal_actions, RAISE_HALF_POT);
         let ai_idx = action_idx(ctx.legal_actions, ALL_IN);
         let tp_idx = action_idx(ctx.legal_actions, RAISE_THIRD_POT);
-        let mut shifted = 0.0f64;
-        for (i, &a) in ctx.legal_actions.iter().enumerate() {
+        let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
             if a == CALL_CHECK {
-                let s = probs[i] * 0.98;
-                probs[i] -= s;
-                shifted += s;
+                0.98
             } else if a == RAISE_MIN {
-                let s = probs[i] * 0.95;
-                probs[i] -= s;
-                shifted += s;
+                0.95
             } else if a == RAISE_THIRD_POT && (hp_idx.is_some() || ai_idx.is_some()) {
-                let s = probs[i] * 0.65;
-                probs[i] -= s;
-                shifted += s;
+                0.65
+            } else {
+                0.0
             }
-        }
+        });
         if let Some(hp_i) = hp_idx {
             if let Some(ai_i) = ai_idx {
                 probs[hp_i] = (probs[hp_i] + shifted * 0.70).max(0.65);
@@ -167,22 +152,17 @@ impl OpponentTracker {
                 first_action_idx(ctx.legal_actions, &[RAISE_HALF_POT, RAISE_THIRD_POT])
             };
         if let Some(t_i) = target_idx {
-            let mut shifted = 0.0f64;
-            for (i, &a) in ctx.legal_actions.iter().enumerate() {
+            let shifted = drain_where_frac(probs, ctx.legal_actions, |i, a, _| {
                 if a == CALL_CHECK {
-                    let s = probs[i] * 0.98;
-                    probs[i] -= s;
-                    shifted += s;
+                    0.98
                 } else if a == RAISE_MIN && i != t_i {
-                    let s = probs[i] * 0.90;
-                    probs[i] -= s;
-                    shifted += s;
+                    0.90
                 } else if a == RAISE_THIRD_POT && i != t_i {
-                    let s = probs[i] * 0.55;
-                    probs[i] -= s;
-                    shifted += s;
+                    0.55
+                } else {
+                    0.0
                 }
-            }
+            });
             probs[t_i] = (probs[t_i] + shifted).max(0.80);
         }
     }
@@ -236,13 +216,12 @@ impl OpponentTracker {
                 && ctx.to_call >= ctx.bb
                 && ctx.pot_odds >= 0.18
                 && ctx.bucket <= 18
-                && !(ctx.has_turn_one_card_fd
-                    && (ctx.pot_odds <= 0.28 || (ctx.is_overbet_bluffer && ctx.pot_odds <= 0.34)));
+                && !ctx.has_priced_turn_one_card_fd;
             if fold_three_flush_air && force_action(probs, ctx.legal_actions, FOLD) {
                 reasons.insert(GuardId::PostBarrelFold);
             }
             let fold_flop_weak_pair = ctx.round == ROUND_FLOP
-                && !ctx.is_overbet_bluffer
+                && !ctx.profile.is_overbet_bluffer
                 && ctx.pot_odds >= 0.28
                 && ((ctx.to_call >= ctx.bb * 4 && pb.is_weak_bottom_pair())
                     || (ctx.pot >= ctx.bb * 10 && ctx.to_call >= ctx.bb * 6 && is_weak_underpair));
@@ -257,22 +236,17 @@ impl OpponentTracker {
             if is_turn_commit_underpair_fold(ctx) && force_action(probs, ctx.legal_actions, FOLD) {
                 reasons.insert(GuardId::PostBarrelFold);
             }
+            if is_turn_heavy_mid_pair_fold(ctx) && force_action(probs, ctx.legal_actions, FOLD) {
+                reasons.insert(GuardId::PostBarrelFold);
+            }
             if ctx.round >= ROUND_TURN && ctx.to_call >= ctx.bb * 5 {
-                let should_fold_weak_pair =
-                    pb.is_weak_bottom_pair() && !ctx.is_overbet_bluffer && ctx.pot_odds >= 0.33;
+                let should_fold_weak_pair = pb.is_weak_bottom_pair()
+                    && !ctx.profile.is_overbet_bluffer
+                    && ctx.pot_odds >= 0.33;
                 let should_fold_three_flush_tp = ctx.is_three_flush
                     && pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, 42)
                     && ctx.pot_odds >= 0.28;
-                let should_fold_heavy_turn_mid_pair = ctx.round == ROUND_TURN
-                    && ctx.to_call >= ctx.bb * 20
-                    && ctx.pot_odds >= 0.28
-                    && pb.as_u8() <= 36
-                    && !pb.has_pair_redraw()
-                    && !ctx.is_overbet_bluffer
-                    && !ctx.is_known_maniac;
-                if (should_fold_weak_pair
-                    || should_fold_three_flush_tp
-                    || should_fold_heavy_turn_mid_pair)
+                if (should_fold_weak_pair || should_fold_three_flush_tp)
                     && force_action(probs, ctx.legal_actions, FOLD)
                 {
                     reasons.insert(GuardId::PostBarrelFold);
@@ -302,7 +276,7 @@ impl OpponentTracker {
                     || ctx.bucket >= min_flop_catch_b))
             || (ctx.to_call * 10 >= flop_opp_pot * 7 && ctx.bucket >= min_flop_catch_b.max(31));
         if ctx.round == ROUND_FLOP
-            && ctx.is_overbet_bluffer
+            && ctx.profile.is_overbet_bluffer
             && ctx.to_call > 0
             && !ctx.is_three_flush
             && !ctx.is_four_board_danger

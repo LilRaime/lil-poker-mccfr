@@ -1,9 +1,11 @@
 use super::{
     LEGAL_FULL, LEGAL_OPEN, make_aggro_maniac, make_calling_station, make_passive_station,
 };
-use lil_poker_mccfr::cfr::opponent_model::{ExploitRequest, OpponentTracker, PolicyRequest};
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+use lil_poker_mccfr::{
+    cfr::{ExploitRequest, OpponentTracker, PolicyRequest},
+    game::holdem::{
+        ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+    },
 };
 use rand::SeedableRng;
 
@@ -257,4 +259,33 @@ fn test_passive_station_value_extraction_boost() {
         pf_act, RAISE_HALF_POT,
         "Against passive station preflop with Tier 1-3 hand, bot must size up to RAISE_HALF_POT"
     );
+}
+
+#[test]
+fn test_exploit_to_call_zero_and_short_probs_slice() {
+    let station = make_passive_station();
+    let short_bp = [0.20, 0.80];
+    let adj = station.adjust_strategy(&ExploitRequest {
+        blueprint_probs: &short_bp,
+        legal_actions: &[FOLD, CALL_CHECK],
+        bucket: 48,
+        round: 3,
+        to_call: 0,
+        ..Default::default()
+    });
+    assert_eq!(adj.len(), 2);
+    assert!(adj.iter().all(|x| x.is_finite() && *x >= 0.0));
+    assert!((adj.iter().sum::<f64>() - 1.0).abs() < 1e-6);
+
+    let stack_adj = station.adjust_strategy(&ExploitRequest {
+        blueprint_probs: &short_bp,
+        legal_actions: &[FOLD, CALL_CHECK],
+        bucket: 10,
+        round: 4,
+        to_call: 0,
+        ..Default::default()
+    });
+    assert_eq!(stack_adj.len(), 2);
+    assert!(stack_adj.iter().all(|x| x.is_finite() && *x >= 0.0));
+    assert!((stack_adj.iter().sum::<f64>() - 1.0).abs() < 1e-6);
 }

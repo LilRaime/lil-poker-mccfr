@@ -1,10 +1,11 @@
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
-    calculate_geometric_bet_size,
-};
-use lil_poker_mccfr::live::protocol::{
-    ActionMapRequest, map_action_index, parse_card_str, parse_json_i32,
-    pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights, pseudo_harmonic_prob,
+use lil_poker_mccfr::{
+    game::holdem::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+    },
+    live::{
+        ActionMapRequest, map_action_index, parse_card_str, parse_json_i32,
+        pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights, pseudo_harmonic_prob,
+    },
 };
 use rand::SeedableRng;
 use serde_json::json;
@@ -240,23 +241,14 @@ fn test_live_map_action_index_round() {
 }
 
 #[test]
-fn test_pseudo_harmonic_and_geometric_sizing() {
-    /* 1. Geometric bet sizing commits stack smoothly */
-    let pot = 1000;
-    let stack = 4000;
-    let bet_2streets = calculate_geometric_bet_size(pot, stack, 2);
-    assert!(
-        bet_2streets > 500 && bet_2streets < stack,
-        "Geometric sizing should be reasonable fraction of pot, got {bet_2streets}"
-    );
-
-    /* 2. Pseudo-Harmonic probability boundary conditions */
+fn test_pseudo_harmonic_mapping_bounds() {
+    /* 1. Pseudo-Harmonic probability boundary conditions */
     assert_eq!(pseudo_harmonic_prob(100, 100, 300, 1000), 1.0);
     assert_eq!(pseudo_harmonic_prob(300, 100, 300, 1000), 0.0);
     let p_mid = pseudo_harmonic_prob(200, 100, 300, 1000);
     assert!(p_mid > 0.0 && p_mid < 1.0);
 
-    /* 3. Action mapping preserves bounds */
+    /* 2. Action mapping preserves bounds */
     let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
     let act_min = pseudo_harmonic_action_mapping(100, 1000, 8000, &mut rng);
     assert_eq!(act_min, RAISE_MIN, "Small bet must map to min-raise");

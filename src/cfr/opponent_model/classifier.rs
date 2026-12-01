@@ -53,7 +53,7 @@ impl OpponentTracker {
         let is_sticky_caller = is_passive_station
             || (self.flop_cbet_faced >= 4 && self.smoothed_flop_fold_to_cbet() < 0.28)
             || (self.turn_cbet_faced + self.river_bet_faced >= 4
-                && self.turn_fold_to_cbet_ratio() < 0.30)
+                && self.late_street_fold_to_bet_ratio() < 0.30)
             || (self.total_actions() >= 15 && sm_fold < 0.14 && sm_raise <= 0.22);
         let is_overbet_bluffer = self.is_overbet_bluffer();
         let is_known_maniac = self.total_actions() >= 10
@@ -62,10 +62,8 @@ impl OpponentTracker {
                 || (sm_vpip > 0.65 && sm_raise > 0.38)
                 || (sm_pfr > 0.48 && sm_raise > 0.32)
                 || (sm_vpip > 0.80 && sm_raise > 0.28));
-        let is_extreme_shove_bot = self.total_hands >= 8
-            && (self.total_hands < 6 || sm_pfr >= 0.26)
-            && sm_raise > 0.42
-            && sm_vpip > 0.68;
+        let is_extreme_shove_bot =
+            self.total_hands >= 8 && sm_pfr >= 0.26 && sm_raise > 0.42 && sm_vpip > 0.68;
         let is_hyper_aggressor = self.total_hands >= 12
             && (self.bb_total_hands < 5 || self.bb_vpip_ratio() >= 0.45)
             && ((self.raise_ratio() > 0.48 && self.vpip_ratio() >= 0.50)

@@ -4,29 +4,37 @@ use std::time::Duration;
 
 use rand::rngs::SmallRng;
 
-use super::strategy::{HoldemStrategy, find_strategy_or_fallback};
-use crate::cfr::abstraction::{postflop_equity_bucket, preflop_bucket};
-use crate::cfr::fallback::{FallbackRequest, StrategyLookupIndex, get_holdem_fallback_strategy};
-use crate::cfr::opponent_model::{
-    DecisionTrace, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
+use super::strategy::find_strategy_or_fallback_source;
+use crate::{
+    cfr::{
+        DecisionTrace, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
+        StrategyLookupIndex, StrategySource, SubgameRequest, SubgameSolver,
+        abstraction::{postflop_equity_bucket, preflop_bucket},
+        fallback::{
+            FallbackRequest, get_holdem_fallback_strategy,
+            lookup_strategy_hierarchical_owned_with_stack,
+        },
+    },
+    game::{
+        config::{
+            BIG_BLIND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
+            SUBGAME_FLOP_TRIGGER_POT,
+        },
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+            TexasHoldemGame,
+        },
+    },
+    sim::{OpponentArchetype, sample_opponent_action},
 };
-use crate::cfr::subgame::{SubgameRequest, SubgameSolver};
-use crate::game::config::{
-    BIG_BLIND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
-    SUBGAME_FLOP_TRIGGER_POT,
-};
-use crate::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, TexasHoldemGame,
-};
-use crate::sim::opponents::{OpponentArchetype, sample_opponent_action};
 
 #[derive(Clone, Copy)]
 pub struct SimHandConfig<'a> {
     pub my_player: usize,
-    pub strategy: Option<&'a HoldemStrategy>,
+    pub strategy: Option<&'a dyn StrategySource>,
     pub strategy_index: Option<&'a StrategyLookupIndex>,
     pub opp_archetype: OpponentArchetype,
-    pub opp_strategy: Option<&'a HoldemStrategy>,
+    pub opp_strategy: Option<&'a dyn StrategySource>,
     pub subgame_solver: Option<&'a SubgameSolver>,
     pub enable_subgame_search: bool,
     pub delay_ms: u64,
@@ -75,7 +83,11 @@ pub fn simulate_holdem_hand_traced(
     let hole = game.hole[cfg.my_player];
     let mut state = SimLoopState {
         initial_chips: game.stack_size,
-        hole_str: format!("[{}, {}]", hole[0], hole[1]),
+        hole_str: if cfg.show_logs {
+            format!("[{}, {}]", hole[0], hole[1])
+        } else {
+            String::new()
+        },
         step_count: 0,
         cumulative_reward: 0.0f64,
         prev_my_contrib: game.contributions[cfg.my_player],
@@ -174,8 +186,6 @@ fn step_bot_turn(
     rng: &mut SmallRng,
 ) {
     state.step_count += 1;
-    let phase_str = phase_name(game.round);
-    let board_str = format_board_str(&game.board);
     let legal = game.legal_actions();
     let opp = 1 - cfg.my_player;
     let to_call = (game.contributions[opp] - game.contributions[cfg.my_player]).max(0);
@@ -201,7 +211,21 @@ fn step_bot_turn(
         select_bot_sim_action(game, cfg.my_player, &raw_probs, &turn, opp_tracker, rng);
     state.hand_guard_reasons |= trace.guard_reasons;
 
-    let act_name = sim_action_name(act);
+    let phase_str = if cfg.show_logs {
+        phase_name(game.round)
+    } else {
+        ""
+    };
+    let board_str = if cfg.show_logs {
+        format_board_str(&game.board)
+    } else {
+        String::new()
+    };
+    let act_name = if cfg.show_logs {
+        sim_action_name(act)
+    } else {
+        ""
+    };
     *game = game.apply_action(act);
 
     let post_pot = game.contributions[0] + game.contributions[1];
@@ -279,27 +303,29 @@ fn compute_bot_raw_probs(
             default_solver = SubgameSolver::default();
             &default_solver
         };
-        subgame_solver.solve_with_strategy(
-            &SubgameRequest {
-                hole: game.hole[cfg.my_player],
-                board: &game.board,
-                round: game.round,
-                my_player: cfg.my_player,
-                contributions: subgame_contribs,
-                raises_this_round: game.raises_this_round,
-                opp_vpip: obs_vpip,
-                opp_pfr: obs_pfr,
-                opp_aggression: opp_tracker.subgame_bluff_multiplier(),
-                opp_profile: opp_tracker.subgame_street_profile(),
-            },
-            &game.history,
-            cfg.strategy,
-            Some(subgame_ctx),
-        )
+        subgame_solver
+            .solve_with_source_arr(
+                &SubgameRequest {
+                    hole: game.hole[cfg.my_player],
+                    board: &game.board,
+                    round: game.round,
+                    my_player: cfg.my_player,
+                    contributions: subgame_contribs,
+                    raises_this_round: game.raises_this_round,
+                    opp_vpip: obs_vpip,
+                    opp_pfr: obs_pfr,
+                    opp_aggression: opp_tracker.subgame_bluff_multiplier(),
+                    opp_profile: opp_tracker.subgame_street_profile(),
+                },
+                &game.history,
+                cfg.strategy,
+                Some(subgame_ctx),
+            )
+            .to_vec()
     } else if let Some(strat) = cfg.strategy {
         let eff_stack_bb = (initial_chips / BIG_BLIND.max(1)).max(1);
-        if let Some(s) = crate::cfr::fallback::lookup_strategy_hierarchical_with_stack(
-            |k| strat.get(k),
+        if let Some(s) = lookup_strategy_hierarchical_owned_with_stack(
+            |k| strat.lookup_key(k),
             &game.hole[cfg.my_player],
             &game.board,
             game.round,
@@ -318,7 +344,7 @@ fn compute_bot_raw_probs(
                 ..Default::default()
             })
         } else {
-            find_strategy_or_fallback(
+            find_strategy_or_fallback_source(
                 strat,
                 &game.hole[cfg.my_player],
                 &game.board,
@@ -370,7 +396,7 @@ fn select_bot_sim_action(
     if let Some((short_act, short_reason)) = short_choice {
         let total_p = (turn.pot + turn.to_call).max(1);
         let po_bps =
-            ((turn.to_call as f64 / total_p as f64).clamp(0.0, 1.0) * 1000.0).round() as u16;
+            ((turn.to_call as f64 / total_p as f64).clamp(0.0, 1.0) * 10_000.0).round() as u16;
         (
             short_act,
             DecisionTrace {

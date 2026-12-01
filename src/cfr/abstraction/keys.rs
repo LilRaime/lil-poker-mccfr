@@ -4,8 +4,13 @@
 
 use super::postflop::postflop_equity_bucket;
 use super::preflop::{preflop_bucket, preflop_bucket_from_name};
-use crate::game::config::{ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN};
-use crate::game::holdem::{Card, RoundHistory};
+use crate::game::{
+    config::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
+        ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+    },
+    holdem::{Card, RoundHistory},
+};
 use std::fmt::Write;
 
 pub trait HistoryActions: Sync {
@@ -116,12 +121,12 @@ pub fn append_texture_to_key(key: &str, tex: char) -> String {
 #[inline(always)]
 pub fn action_to_char(a: u8) -> char {
     match a {
-        0 => 'f',
-        1 => 'c',
-        2 => 'r',
-        3 => 't',
-        4 => 'h',
-        5 => 'a',
+        FOLD => 'f',
+        CALL_CHECK => 'c',
+        RAISE_MIN => 'r',
+        RAISE_THIRD_POT => 't',
+        RAISE_HALF_POT => 'h',
+        ALL_IN => 'a',
         _ => 'x',
     }
 }
@@ -194,6 +199,15 @@ fn format_compact_with_bucket(
     }
 }
 
+#[inline(always)]
+fn round_postflop_bucket(hole: &[Card; 2], board: &[Card], round: u8) -> u8 {
+    if round == ROUND_PREFLOP {
+        0
+    } else {
+        postflop_equity_bucket(hole, board) as u8
+    }
+}
+
 /** Fast zero-allocation infoset key formatting into a reusable String buffer */
 #[inline]
 pub fn format_holdem_infoset_key_slice(
@@ -203,11 +217,7 @@ pub fn format_holdem_infoset_key_slice(
     round_history: &[u8],
     out: &mut String,
 ) {
-    let bucket = if round == ROUND_PREFLOP {
-        0
-    } else {
-        postflop_equity_bucket(hole, board) as u8
-    };
+    let bucket = round_postflop_bucket(hole, board, round);
     format_compact_with_bucket(hole, bucket, round, round_history, out);
 }
 
@@ -314,11 +324,7 @@ pub fn format_holdem_infoset_key_rich<H: HistoryActions + ?Sized>(
     history: &H,
     out: &mut String,
 ) {
-    let bucket = if round == ROUND_PREFLOP {
-        0
-    } else {
-        postflop_equity_bucket(hole, board) as u8
-    };
+    let bucket = round_postflop_bucket(hole, board, round);
     format_rich_with_bucket(hole, bucket, round, history, out);
 }
 
@@ -382,8 +388,8 @@ fn hash_coarse_prefix(mut h: u64, tag: u8, actions: &[u8]) -> u64 {
         h = fnv1a_combine(h, tag);
         for &a in actions {
             let byte = match a {
-                0 => b'f',
-                1 => b'c',
+                FOLD => b'f',
+                CALL_CHECK => b'c',
                 _ => b'r',
             };
             h = fnv1a_combine(h, byte);
@@ -400,11 +406,7 @@ pub fn hash_holdem_infoset_key_slice(
     round: u8,
     round_history: &[u8],
 ) -> u64 {
-    let bucket = if round == ROUND_PREFLOP {
-        0
-    } else {
-        postflop_equity_bucket(hole, board) as u8
-    };
+    let bucket = round_postflop_bucket(hole, board, round);
     hash_compact_with_bucket(hole, bucket, round, round_history)
 }
 
@@ -426,8 +428,12 @@ pub fn hash_holdem_infoset_key_with_bucket<H: HistoryActions + ?Sized>(
     round: u8,
     history: &H,
 ) -> u64 {
-    let r_idx = (round.saturating_sub(1)) as usize;
-    hash_compact_with_bucket(hole, bucket, round, history.actions_in_round(r_idx))
+    let b = if round == ROUND_PREFLOP {
+        preflop_bucket(hole[0], hole[1]).0 as u8
+    } else {
+        bucket
+    };
+    hash_holdem_infoset_key_fast(b, round, history)
 }
 
 #[inline]
@@ -437,11 +443,7 @@ pub fn hash_holdem_infoset_key_rich<H: HistoryActions + ?Sized>(
     round: u8,
     history: &H,
 ) -> u64 {
-    let bucket = if round == ROUND_PREFLOP {
-        0
-    } else {
-        postflop_equity_bucket(hole, board) as u8
-    };
+    let bucket = round_postflop_bucket(hole, board, round);
     hash_holdem_infoset_key_rich_with_bucket(hole, bucket, round, history)
 }
 
@@ -452,40 +454,12 @@ pub fn hash_holdem_infoset_key_rich_with_bucket<H: HistoryActions + ?Sized>(
     round: u8,
     history: &H,
 ) -> u64 {
-    let mut h = FNV_OFFSET_BASIS;
-    if round == ROUND_PREFLOP {
-        h = fnv1a_combine(h, ROUND_PREFLOP);
-        h = fnv1a_combine(h, b':');
-        let (idx, _) = preflop_bucket(hole[0], hole[1]);
-        h = fnv1a_combine(h, (idx & 0xff) as u8);
-        h = fnv1a_combine(h, ((idx >> 8) & 0xff) as u8);
-        h = fnv1a_combine(h, b'/');
-        for &a in history.actions_in_round(0) {
-            h = fnv1a_combine(h, a);
-        }
-    } else if round == ROUND_RIVER {
-        h = fnv1a_combine(h, ROUND_RIVER);
-        h = fnv1a_combine(h, b':');
-        h = fnv1a_combine(h, bucket);
-        h = fnv1a_combine(h, b'/');
-        for &a in history.actions_in_round(3) {
-            h = fnv1a_combine(h, a);
-        }
+    let b = if round == ROUND_PREFLOP {
+        preflop_bucket(hole[0], hole[1]).0 as u8
     } else {
-        h = hash_coarse_prefix(h, b'P', history.actions_in_round(0));
-        if round >= ROUND_TURN {
-            h = hash_coarse_prefix(h, b'F', history.actions_in_round(1));
-        }
-        h = fnv1a_combine(h, round);
-        h = fnv1a_combine(h, b':');
-        h = fnv1a_combine(h, bucket);
-        h = fnv1a_combine(h, b'/');
-        let r_idx = (round.saturating_sub(1)) as usize;
-        for &a in history.actions_in_round(r_idx) {
-            h = fnv1a_combine(h, a);
-        }
-    }
-    h
+        bucket
+    };
+    hash_holdem_infoset_key_rich_fast(b, round, history)
 }
 
 /** Ultra-fast precomputed-bucket FNV-1a hashes (where round 1 `bucket` is already `preflop_bucket.0 as u8`). */
@@ -556,12 +530,12 @@ pub fn hash_holdem_infoset_key_rich_fast<H: HistoryActions + ?Sized>(
 #[inline(always)]
 pub fn char_to_action(c: u8) -> Option<u8> {
     match c {
-        b'f' => Some(0),
-        b'c' => Some(1),
-        b'r' => Some(2),
-        b't' => Some(3),
-        b'h' => Some(4),
-        b'a' => Some(5),
+        b'f' => Some(FOLD),
+        b'c' => Some(CALL_CHECK),
+        b'r' => Some(RAISE_MIN),
+        b't' => Some(RAISE_THIRD_POT),
+        b'h' => Some(RAISE_HALF_POT),
+        b'a' => Some(ALL_IN),
         _ => None,
     }
 }
@@ -573,31 +547,32 @@ pub fn hash_from_infoset_key_str(key: &str) -> u64 {
     let (stack_prefix, rest) = strip_stack_prefix(key);
 
     let mut h = FNV_OFFSET_BASIS;
-    let parts: Vec<&str> = rest.split('|').collect();
-    let main_part = match parts.last() {
-        Some(&s) => s,
-        None => return mix_stack_prefix_hash(h, stack_prefix),
+    let (prefix_str, main_part) = match rest.rsplit_once('|') {
+        Some((p, m)) => (p, m),
+        None => ("", rest),
     };
 
-    for &prefix in &parts[..parts.len().saturating_sub(1)] {
-        if let Some(pf_acts) = prefix.strip_prefix("P:") {
-            h = fnv1a_combine(h, b'P');
-            for &b in pf_acts.as_bytes() {
-                h = fnv1a_combine(h, b);
+    if !prefix_str.is_empty() {
+        for prefix in prefix_str.split('|') {
+            if let Some(pf_acts) = prefix.strip_prefix("P:") {
+                h = fnv1a_combine(h, b'P');
+                for &b in pf_acts.as_bytes() {
+                    h = fnv1a_combine(h, b);
+                }
+                h = fnv1a_combine(h, b'|');
+            } else if let Some(f_acts) = prefix.strip_prefix("F:") {
+                h = fnv1a_combine(h, b'F');
+                for &b in f_acts.as_bytes() {
+                    h = fnv1a_combine(h, b);
+                }
+                h = fnv1a_combine(h, b'|');
             }
-            h = fnv1a_combine(h, b'|');
-        } else if let Some(f_acts) = prefix.strip_prefix("F:") {
-            h = fnv1a_combine(h, b'F');
-            for &b in f_acts.as_bytes() {
-                h = fnv1a_combine(h, b);
-            }
-            h = fnv1a_combine(h, b'|');
         }
     }
 
     let (head, acts_str) = match main_part.split_once('/') {
         Some(pair) => pair,
-        None => return h,
+        None => return mix_stack_prefix_hash(h, stack_prefix),
     };
 
     let mut tex_char: Option<char> = None;

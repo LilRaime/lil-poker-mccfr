@@ -1,0 +1,252 @@
+/*! Subgame Root Initialization, Blueprint Priors, and Safe Resolving Blending */
+
+use super::reach::{OpponentReachDistribution, ReachRequest};
+use super::solver::{SubgameContext, SubgameIterContext, SubgameRequest};
+use crate::{
+    cfr::{
+        InfosetNode, StrategySource,
+        abstraction::{
+            BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, HistoryActions, PostflopBucket,
+            postflop_equity_bucket,
+        },
+    },
+    game::{
+        config::{ALL_IN, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP},
+        holdem::{ALL_52_CARDS, Card, RoundHistory, fill_legal_actions_buf},
+    },
+};
+
+pub(super) fn compute_opp_prior_bias(
+    opp_vpip: Option<f64>,
+    opp_pfr: Option<f64>,
+) -> Option<(f64, f64)> {
+    /* Lightweight node-locking bias (fold_mult, raise_mult) for Opponent child priors */
+    match (opp_vpip, opp_pfr) {
+        (Some(_v), Some(p)) if p > 0.45 => Some((0.75, 1.45)), /* Maniac: folds less, raises more */
+        (Some(v), Some(p)) if v > 0.68 && p < 0.22 => Some((0.65, 0.70)), /* Station: calls more */
+        (Some(v), _) if v < 0.25 => Some((1.40, 0.85)),        /* Nit/Rock: folds more */
+        _ => None,
+    }
+}
+
+pub(super) fn make_warm_root(bp_probs: &[f64]) -> InfosetNode {
+    let root_node = InfosetNode::new(HOLDEM_NUM_ACTIONS);
+    root_node.accumulate_strategy(bp_probs, 2.0);
+    let mut init_regrets = [0.0f64; HOLDEM_NUM_ACTIONS];
+    for (dst, &p) in init_regrets.iter_mut().zip(bp_probs.iter()) {
+        *dst = p * 25.0;
+    }
+    root_node.update_regrets_cfr_plus(&init_regrets);
+    root_node
+}
+
+pub(super) fn build_root_legal_actions(
+    contributions: [i32; 2],
+    my_player: usize,
+    round: u8,
+    eff_stack: i32,
+    raises_this_round: u8,
+) -> (i32, i32, [u8; HOLDEM_NUM_ACTIONS], usize) {
+    let opp = 1 - my_player;
+    let to_call = (contributions[opp] - contributions[my_player]).max(0);
+    let pot = contributions[0] + contributions[1];
+    let mut buf = [0u8; HOLDEM_NUM_ACTIONS];
+    let len = fill_legal_actions_buf(
+        contributions,
+        my_player,
+        round.max(ROUND_FLOP),
+        raises_this_round,
+        eff_stack,
+        &mut buf,
+    );
+    (to_call, pot, buf, len)
+}
+
+fn apply_safe_resolving(
+    mut solved: [f64; HOLDEM_NUM_ACTIONS],
+    fallback: &[f64; HOLDEM_NUM_ACTIONS],
+    hole: [Card; 2],
+    board: &[Card],
+    to_call: i32,
+    legal: &[u8],
+    is_exact_river: bool,
+) -> [f64; HOLDEM_NUM_ACTIONS] {
+    /* Safe Resolving (Burch et al. 2014): blend solved policy with robust GTO fallback bounds */
+    let current_bucket = postflop_equity_bucket(&hole, board);
+    let is_air_or_board_pair = current_bucket < BUCKET_STRONG_DRAW_MIN
+        || current_bucket == BUCKET_WEAK_PAIR_MIN
+        || current_bucket == PostflopBucket::THREE_FLUSH_BOTTOM_PAIR as usize;
+    if is_air_or_board_pair {
+        solved[ALL_IN as usize] = 0.0;
+        if to_call > 0
+            && (current_bucket < BUCKET_STRONG_DRAW_MIN || current_bucket == BUCKET_WEAK_PAIR_MIN)
+        {
+            for r_act in RAISE_MIN..=ALL_IN {
+                solved[r_act as usize] = 0.0;
+            }
+        }
+    }
+    let (solved_w, fb_w) = if is_exact_river {
+        if is_air_or_board_pair {
+            if to_call == 0 {
+                (0.85, 0.15)
+            } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
+                (0.96, 0.04)
+            } else {
+                (0.75, 0.25)
+            }
+        } else {
+            (0.95, 0.05)
+        }
+    } else if is_air_or_board_pair {
+        if to_call == 0 {
+            (0.65, 0.35)
+        } else {
+            (0.40, 0.60)
+        }
+    } else {
+        (0.88, 0.12)
+    };
+    let mut resolved = [0.0f64; HOLDEM_NUM_ACTIONS];
+    let mut sum = 0.0f64;
+    for &a in legal {
+        let idx = a as usize;
+        let val = (solved_w * solved[idx] + fb_w * fallback[idx]).max(0.0);
+        resolved[idx] = val;
+        sum += val;
+    }
+    if sum > 1e-9 {
+        let inv = 1.0 / sum;
+        for &a in legal {
+            resolved[a as usize] *= inv;
+        }
+    }
+    resolved
+}
+
+pub(super) fn lookup_blueprint_root<H: HistoryActions + ?Sized, S: StrategySource + ?Sized>(
+    strategy_source: Option<&S>,
+    hole: [Card; 2],
+    board: &[Card],
+    round: u8,
+    history: &H,
+    eff_stack_bb: i32,
+) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+    let src = strategy_source?;
+    crate::cfr::fallback::lookup_strategy_hierarchical_owned_with_stack(
+        |k| src.lookup_key(k),
+        &hole,
+        board,
+        round,
+        history,
+        eff_stack_bb,
+    )
+}
+
+pub(super) fn finalize_root_strategy(
+    solved_strategy: Option<[f64; HOLDEM_NUM_ACTIONS]>,
+    blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
+    iter_ctx: &SubgameIterContext<'_>,
+    to_call: i32,
+    pot: i32,
+    legal: &[u8],
+    is_exact_river: bool,
+) -> [f64; HOLDEM_NUM_ACTIONS] {
+    let fallback = if let Some(bp) = blueprint_root_opt {
+        *bp
+    } else {
+        crate::cfr::fallback::get_holdem_fallback_strategy(&crate::cfr::fallback::FallbackRequest {
+            hole: *iter_ctx.hole,
+            board: iter_ctx.board,
+            round: iter_ctx.round,
+            to_call,
+            pot,
+            legal,
+            ..Default::default()
+        })
+    };
+
+    if let Some(solved) = solved_strategy {
+        apply_safe_resolving(
+            solved,
+            &fallback,
+            *iter_ctx.hole,
+            iter_ctx.board,
+            to_call,
+            legal,
+            is_exact_river,
+        )
+    } else {
+        fallback
+    }
+}
+
+pub(super) fn build_subgame_decks(hole: [Card; 2], board: &[Card]) -> (Vec<Card>, Vec<Card>) {
+    let remaining_deck = ALL_52_CARDS
+        .iter()
+        .copied()
+        .filter(|c| !hole.contains(c) && !board.contains(c))
+        .collect();
+    let board_only_deck = ALL_52_CARDS
+        .iter()
+        .copied()
+        .filter(|c| !board.contains(c))
+        .collect();
+    (remaining_deck, board_only_deck)
+}
+
+pub(super) fn build_reach_ranges<H, S>(
+    req: &SubgameRequest<'_>,
+    history: &H,
+    strategy_source: Option<&S>,
+    remaining_deck: &[Card],
+    board_only_deck: &[Card],
+    ctx: &SubgameContext,
+) -> (OpponentReachDistribution, OpponentReachDistribution)
+where
+    H: HistoryActions + ?Sized,
+    S: StrategySource + ?Sized,
+{
+    let reach_dist = OpponentReachDistribution::build_with_source_prior(
+        &ReachRequest {
+            remaining_deck,
+            board: req.board,
+            round: req.round,
+            target_player: Some(1 - req.my_player),
+            active_player: Some(req.my_player),
+            opp_vpip: req.opp_vpip,
+            opp_pfr: req.opp_pfr,
+            opp_aggression: req.opp_aggression,
+        },
+        history,
+        strategy_source,
+        ctx.last_opp_reach.as_ref(),
+    );
+    let hero_reach = OpponentReachDistribution::build_with_source_prior(
+        &ReachRequest {
+            remaining_deck: board_only_deck,
+            board: req.board,
+            round: req.round,
+            target_player: Some(req.my_player),
+            active_player: Some(req.my_player),
+            opp_vpip: None,
+            opp_pfr: None,
+            opp_aggression: None,
+        },
+        history,
+        strategy_source,
+        ctx.last_hero_reach.as_ref(),
+    );
+    (reach_dist, hero_reach)
+}
+
+pub(super) fn extract_hist_rounds<H: HistoryActions + ?Sized>(
+    history: &H,
+) -> [RoundHistory; NUM_ROUNDS] {
+    [
+        RoundHistory::from_slice(history.actions_in_round(0)),
+        RoundHistory::from_slice(history.actions_in_round(1)),
+        RoundHistory::from_slice(history.actions_in_round(2)),
+        RoundHistory::from_slice(history.actions_in_round(3)),
+    ]
+}

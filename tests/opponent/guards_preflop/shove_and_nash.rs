@@ -2,9 +2,13 @@ use super::{assert_short_stack, pf_bucket, raise_count};
 use crate::opponent::{
     LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac,
 };
-use lil_poker_mccfr::cfr::opponent_model::{OpponentTracker, ShortStackRequest};
-use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
-use lil_poker_mccfr::game::holdem::{ALL_IN, CALL_CHECK, FOLD};
+use lil_poker_mccfr::{
+    cfr::{OpponentTracker, ShortStackRequest},
+    game::{
+        config::HOLDEM_NUM_ACTIONS,
+        holdem::{ALL_IN, CALL_CHECK, FOLD},
+    },
+};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 

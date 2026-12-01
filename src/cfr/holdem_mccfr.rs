@@ -3,63 +3,25 @@
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use crate::cfr::abstraction::hash_from_infoset_key_str;
-use crate::cfr::flat_table::FlatInfosetTable;
-use crate::cfr::node::InfosetNode;
-use crate::cfr::train_state::{EpisodeCtx, deal_9_cards};
-use crate::game::config::{
-    BIG_BLIND, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, STACK_SIZE,
+use crate::{
+    cfr::{
+        flat_table::{FastU64BuildHasher, FlatInfosetTable, NodeRef},
+        node::SCALE_F64,
+        train_state::{EpisodeCtx, deal_9_cards},
+    },
+    game::config::{
+        BIG_BLIND, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, STACK_SIZE,
+    },
 };
 
 pub use crate::cfr::train_state::{StepResult, TrainState};
 pub use crate::game::config::HOLDEM_NUM_ACTIONS;
 
 const PARALLEL_CHUNK_ITERS: u64 = 2048;
-
-fn has_ext_ignore_case(path: &str, ext: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-}
-
-fn prefers_json_path(path: &str) -> bool {
-    has_ext_ignore_case(path, "json") || path.contains(".json.") || path.contains(".tmp.json")
-}
-
-/** Fast 64-bit SplitMix mixer for pre-hashed FNV-1a `u64` keys (avoids 20-cycle SipHash-1-3 on every lookup). */
-#[derive(Default)]
-pub struct FastU64Hasher(u64);
-
-impl Hasher for FastU64Hasher {
-    #[inline(always)]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline(always)]
-    fn write(&mut self, bytes: &[u8]) {
-        let mut h = self.0;
-        for &b in bytes {
-            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-        self.0 = h;
-    }
-
-    #[inline(always)]
-    fn write_u64(&mut self, i: u64) {
-        let mut x = i;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x ^= x >> 27;
-        self.0 = x;
-    }
-}
-
-pub type FastU64BuildHasher = BuildHasherDefault<FastU64Hasher>;
+const RBP_POT_REGRET_MULT_SCALED: i64 = (SCALE_F64 * 3.5) as i64;
 
 #[derive(Clone, Copy)]
 struct TraversalParams {
@@ -68,16 +30,82 @@ struct TraversalParams {
     allow_prune: bool,
 }
 
-pub struct InfosetEntry {
-    pub key: String,
-    pub node: Box<InfosetNode>,
+const PREFLOP_BATCH_FLUSH_INTERVAL: u64 = 64;
+
+/** Thread-local preflop delta accumulator reducing shared atomic cache-line bouncing under high thread counts. */
+struct PreflopBatchBuffer {
+    entries: std::collections::HashMap<
+        u64,
+        ([i64; HOLDEM_NUM_ACTIONS], [i64; HOLDEM_NUM_ACTIONS]),
+        FastU64BuildHasher,
+    >,
+}
+
+impl PreflopBatchBuffer {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            entries: std::collections::HashMap::with_capacity_and_hasher(
+                cap,
+                FastU64BuildHasher::default(),
+            ),
+        }
+    }
+
+    #[inline]
+    fn record_regret(
+        &mut self,
+        slot_idx: usize,
+        actions: &[u8],
+        explored: [bool; HOLDEM_NUM_ACTIONS],
+        action_utils: &[f64; HOLDEM_NUM_ACTIONS],
+        node_util: f64,
+    ) {
+        let entry = self
+            .entries
+            .entry(slot_idx as u64)
+            .or_insert(([0; HOLDEM_NUM_ACTIONS], [0; HOLDEM_NUM_ACTIONS]));
+        for (i, &act) in actions.iter().enumerate() {
+            if explored[i] {
+                let delta = ((action_utils[i] - node_util) * SCALE_F64) as i64;
+                entry.0[act as usize] += delta;
+            }
+        }
+    }
+
+    #[inline]
+    fn record_strategy(
+        &mut self,
+        slot_idx: usize,
+        actions: &[u8],
+        legal_probs: &[f64; HOLDEM_NUM_ACTIONS],
+        weight: f64,
+    ) {
+        let entry = self
+            .entries
+            .entry(slot_idx as u64)
+            .or_insert(([0; HOLDEM_NUM_ACTIONS], [0; HOLDEM_NUM_ACTIONS]));
+        let scale_w = weight * SCALE_F64;
+        for (i, &act) in actions.iter().enumerate() {
+            let delta = (legal_probs[i] * scale_w) as i64;
+            entry.1[act as usize] += delta;
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self, table: &FlatInfosetTable) {
+        for (slot, (r_delta, s_delta)) in self.entries.drain() {
+            table.add_batched_deltas(slot as usize, &r_delta, &s_delta);
+        }
+    }
 }
 
 pub struct HoldemMCCFRSolver {
-    table: Arc<FlatInfosetTable>,
+    pub(super) table: Arc<FlatInfosetTable>,
     pub rich_history: bool,
     pub pruning: bool,
     pub dcfr: bool,
+    pub dcfr_neg_floor: f64,
+    pub strategy_delay_frac: f64,
     pub stack_size: i32,
     pub multi_stack: bool,
     pub short_stacks_only: bool,
@@ -113,6 +141,8 @@ impl HoldemMCCFRSolver {
             rich_history,
             pruning,
             dcfr,
+            dcfr_neg_floor: 0.0,
+            strategy_delay_frac: 0.0,
             stack_size: STACK_SIZE,
             multi_stack: false,
             short_stacks_only: false,
@@ -120,6 +150,21 @@ impl HoldemMCCFRSolver {
             extended_abstraction: false,
             global_iterations: AtomicU64::new(0),
         }
+    }
+
+    pub fn with_dcfr_neg_floor(mut self, floor: f64) -> Self {
+        self.dcfr_neg_floor = floor.clamp(0.0, 1.0);
+        self
+    }
+
+    /** Delays strategy-sum accumulation for the initial fraction (`0.0..=0.5`) of total iterations. */
+    pub fn with_strategy_delay_frac(mut self, frac: f64) -> Self {
+        self.strategy_delay_frac = if frac.is_finite() {
+            frac.clamp(0.0, 0.5)
+        } else {
+            0.0
+        };
+        self
     }
 
     pub fn with_stack_size(mut self, stack_size: i32) -> Self {
@@ -190,7 +235,6 @@ impl HoldemMCCFRSolver {
             (l, c) => l.min(c).min(dcfr_epoch),
         }
         .max(1);
-        let width = iterations.to_string().len();
         let mut done = 0u64;
         let mut last_checkpoint = 0u64;
         let mut last_log = 0u64;
@@ -198,6 +242,7 @@ impl HoldemMCCFRSolver {
         let train_start = std::time::Instant::now();
         let warmup = (total_target / 20).clamp(1_000, 500_000);
         let train_iters_after_warmup = (total_target.saturating_sub(warmup).max(1)) as f64;
+        let strategy_delay_end = ((total_target as f64) * self.strategy_delay_frac).round() as u64;
         let run_seed_base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0xcafe_babe_dead_beef, |d| d.as_nanos() as u64);
@@ -217,6 +262,8 @@ impl HoldemMCCFRSolver {
                     ^ start_global.wrapping_mul(0x9e37_79b9_7f4a_7c15)
                     ^ sub_idx.wrapping_mul(0xbf58_476d_1ce4_e5b9);
                 let mut rng = SmallRng::seed_from_u64(rng_seed);
+                let mut pf_batch = PreflopBatchBuffer::with_capacity(256);
+                let mut local_eps = 0u64;
 
                 let mut g_idx = start_global;
                 while g_idx < end_global {
@@ -263,8 +310,13 @@ impl HoldemMCCFRSolver {
                     if (g_idx & 1) == 0 && g_idx + 1 < end_global {
                         for p in 0..2usize {
                             let cur_g = g_idx + p as u64;
-                            let weight =
-                                Self::iter_weight(is_dcfr, cur_g, warmup, train_iters_after_warmup);
+                            let weight = Self::iter_weight(
+                                is_dcfr,
+                                cur_g,
+                                warmup,
+                                train_iters_after_warmup,
+                                strategy_delay_end,
+                            );
                             let allow_prune =
                                 self.pruning && cur_g >= warmup && rng.random::<f64>() < 0.95;
                             let params = TraversalParams {
@@ -272,13 +324,19 @@ impl HoldemMCCFRSolver {
                                 weight,
                                 allow_prune,
                             };
-                            self.traverse_fast(&root, &ep, params, &mut rng);
+                            self.traverse_fast(&root, &ep, params, &mut pf_batch, &mut rng);
                         }
                         g_idx += 2;
+                        local_eps += 2;
                     } else {
                         let p = (g_idx & 1) as usize;
-                        let weight =
-                            Self::iter_weight(is_dcfr, g_idx, warmup, train_iters_after_warmup);
+                        let weight = Self::iter_weight(
+                            is_dcfr,
+                            g_idx,
+                            warmup,
+                            train_iters_after_warmup,
+                            strategy_delay_end,
+                        );
                         let allow_prune =
                             self.pruning && g_idx >= warmup && rng.random::<f64>() < 0.95;
                         let params = TraversalParams {
@@ -286,9 +344,16 @@ impl HoldemMCCFRSolver {
                             weight,
                             allow_prune,
                         };
-                        self.traverse_fast(&root, &ep, params, &mut rng);
+                        self.traverse_fast(&root, &ep, params, &mut pf_batch, &mut rng);
                         g_idx += 1;
+                        local_eps += 1;
                     }
+                    if is_dcfr && (local_eps & (PREFLOP_BATCH_FLUSH_INTERVAL - 1)) == 0 {
+                        pf_batch.flush(&self.table);
+                    }
+                }
+                if is_dcfr {
+                    pf_batch.flush(&self.table);
                 }
             });
 
@@ -301,7 +366,7 @@ impl HoldemMCCFRSolver {
                 let epoch = ((base_iters + done) / dcfr_epoch.max(1)).max(1) as f64;
                 let e_alpha = epoch.powf(1.5);
                 let pos_disc = e_alpha / (e_alpha + 1.0);
-                let neg_disc = (epoch / (epoch + 1.0)).max(0.75);
+                let neg_disc = (epoch / (epoch + 1.0)).max(self.dcfr_neg_floor);
                 let strat_disc = (epoch / (epoch + 1.0)).powi(2);
                 self.table
                     .discount_all(pos_disc, neg_disc, strat_disc, repair_short_only);
@@ -327,16 +392,15 @@ impl HoldemMCCFRSolver {
                     }
                 };
 
-                eprintln!(
-                    "  [{:>width$}/{} | {:5.1}%]  infosets={:>7}  speed={:.0}k/s  elapsed={}  eta={}",
-                    done,
-                    iterations,
-                    pct,
-                    self.table.len(),
-                    iter_per_s / 1000.0,
-                    fmt_secs(elapsed),
-                    fmt_secs(eta_secs),
-                    width = width,
+                tracing::info!(
+                    done = done,
+                    total = iterations,
+                    pct = format_args!("{pct:.1}"),
+                    infosets = self.table.len(),
+                    k_iters_per_s = format_args!("{:.0}", iter_per_s / 1000.0),
+                    elapsed = %fmt_secs(elapsed),
+                    eta = %fmt_secs(eta_secs),
+                    "MCCFR training progress"
                 );
             }
 
@@ -348,13 +412,20 @@ impl HoldemMCCFRSolver {
                 on_checkpoint(done, self);
             }
         }
-
-        eprintln!();
     }
 
+    /** Computes the strategy-accumulation weight for iteration `global_idx`. */
     #[inline(always)]
-    fn iter_weight(is_dcfr: bool, global_idx: u64, warmup: u64, after_warmup: f64) -> f64 {
-        if is_dcfr {
+    pub fn iter_weight(
+        is_dcfr: bool,
+        global_idx: u64,
+        warmup: u64,
+        after_warmup: f64,
+        strategy_delay_end: u64,
+    ) -> f64 {
+        if global_idx < strategy_delay_end {
+            0.0
+        } else if is_dcfr {
             1.0
         } else if global_idx < warmup {
             (global_idx + 1) as f64 / (warmup as f64 * 100.0)
@@ -369,10 +440,11 @@ impl HoldemMCCFRSolver {
         step_res: StepResult,
         ep: &EpisodeCtx,
         params: TraversalParams,
+        pf_batch: &mut PreflopBatchBuffer,
         rng: &mut SmallRng,
     ) -> f64 {
         match step_res {
-            StepResult::Continue(child) => self.traverse_fast(&child, ep, params, rng),
+            StepResult::Continue(child) => self.traverse_fast(&child, ep, params, pf_batch, rng),
             StepResult::FoldWin {
                 loser_contrib,
                 loser,
@@ -411,6 +483,7 @@ impl HoldemMCCFRSolver {
         state: &TrainState,
         ep: &EpisodeCtx,
         params: TraversalParams,
+        pf_batch: &mut PreflopBatchBuffer,
         rng: &mut SmallRng,
     ) -> f64 {
         let mut actions = [0u8; HOLDEM_NUM_ACTIONS];
@@ -471,7 +544,8 @@ impl HoldemMCCFRSolver {
             let mut node_util = 0.0f64;
             let mut explored = [true; HOLDEM_NUM_ACTIONS];
 
-            let pot_scaled = i64::from(state.contributions[0] + state.contributions[1]) * 3_500_000;
+            let pot_scaled = i64::from(state.contributions[0] + state.contributions[1])
+                * RBP_POT_REGRET_MULT_SCALED;
             let r_thresh_scaled = -pot_scaled.max(ep.stack_floor_scaled);
             let opp_all_in = state.contributions[1 - curr_player] >= ep.stack_size;
             let can_prune_node = params.allow_prune && self.dcfr && state.round < ROUND_RIVER;
@@ -489,263 +563,55 @@ impl HoldemMCCFRSolver {
                 }
 
                 let step_res = state.step(act, ep.stack_size, ep.is_wet_flop, rich_hist);
-                let u = self.eval_step(step_res, ep, params, rng);
+                let u = self.eval_step(step_res, ep, params, pf_batch, rng);
                 action_utils[i] = u;
                 node_util += legal_probs[i] * u;
             }
 
-            self.table.update_regrets_explored(
-                &node,
-                &actions[..n],
-                explored,
-                &action_utils,
-                node_util,
-                self.dcfr,
-            );
+            if self.dcfr
+                && state.round == ROUND_PREFLOP
+                && let NodeRef::Flat(slot_idx) = node
+            {
+                pf_batch.record_regret(slot_idx, &actions[..n], explored, &action_utils, node_util);
+            } else {
+                self.table.update_regrets_explored(
+                    &node,
+                    &actions[..n],
+                    explored,
+                    &action_utils,
+                    node_util,
+                    self.dcfr,
+                );
+            }
             node_util
         } else {
             let chosen_idx = sample_action_buf(&legal_probs[..n], rng);
             let chosen_act = actions[chosen_idx];
 
             if params.weight > 0.0 {
-                self.table.accumulate_legal_strategy(
-                    &node,
-                    &actions[..n],
-                    &legal_probs,
-                    params.weight,
-                );
+                if self.dcfr
+                    && state.round == ROUND_PREFLOP
+                    && let NodeRef::Flat(slot_idx) = node
+                {
+                    pf_batch.record_strategy(slot_idx, &actions[..n], &legal_probs, params.weight);
+                } else {
+                    self.table.accumulate_legal_strategy(
+                        &node,
+                        &actions[..n],
+                        &legal_probs,
+                        params.weight,
+                    );
+                }
             }
 
             let step_res = state.step(chosen_act, ep.stack_size, ep.is_wet_flop, rich_hist);
-            self.eval_step(step_res, ep, params, rng)
+            self.eval_step(step_res, ep, params, pf_batch, rng)
         }
-    }
-
-    pub fn export_strategy(&self) -> std::collections::HashMap<String, Vec<f64>> {
-        let mut out = std::collections::HashMap::with_capacity(self.table.len());
-        self.table.for_each_average(|key, avg| {
-            out.insert(key.to_string(), avg.to_vec());
-        });
-        out
-    }
-
-    /** Fast f32-quantized fixed-array strategy export */
-    pub fn export_strategy_f32(
-        &self,
-    ) -> std::collections::HashMap<String, [f32; HOLDEM_NUM_ACTIONS]> {
-        self.export_strategy_filtered_f32(false, 0)
-    }
-
-    /** Strategy export with optional river pruning and turn action pruning */
-    pub fn export_strategy_filtered_f32(
-        &self,
-        prune_river: bool,
-        max_turn_actions: usize,
-    ) -> std::collections::HashMap<String, [f32; HOLDEM_NUM_ACTIONS]> {
-        let mut out = std::collections::HashMap::with_capacity(self.table.len());
-        self.table.for_each_average(|key, avg| {
-            if prune_river || max_turn_actions > 0 {
-                let street = if key.starts_with("P:") && !key.contains('|') {
-                    ROUND_PREFLOP
-                } else if key.contains("F:B") {
-                    ROUND_FLOP
-                } else if key.contains("T:B") {
-                    ROUND_TURN
-                } else if key.contains("R:B") {
-                    ROUND_RIVER
-                } else {
-                    0
-                };
-
-                match street {
-                    ROUND_PREFLOP | ROUND_FLOP => {}
-                    ROUND_TURN => {
-                        if max_turn_actions > 0
-                            && let Some(pos) = key.find("T:B")
-                        {
-                            let after = &key[pos..];
-                            if let Some(slash) = after.find('/') {
-                                let turn_act_len = after[slash + 1..].len();
-                                if turn_act_len > max_turn_actions {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                    ROUND_RIVER if prune_river => return,
-                    _ => {}
-                }
-            }
-
-            let mut f32_arr = [0.0f32; HOLDEM_NUM_ACTIONS];
-            for i in 0..HOLDEM_NUM_ACTIONS {
-                f32_arr[i] = avg[i] as f32;
-            }
-            out.insert(key.to_string(), f32_arr);
-        });
-        out
-    }
-
-    fn create_buffered_writer(
-        path: &str,
-    ) -> Result<std::io::BufWriter<std::fs::File>, Box<dyn std::error::Error>> {
-        if let Some(parent) = std::path::Path::new(path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        Ok(std::io::BufWriter::new(std::fs::File::create(path)?))
-    }
-
-    pub fn save_strategy_to_file_filtered(
-        &self,
-        path: &str,
-        prune_river: bool,
-        max_turn_actions: usize,
-    ) -> Result<usize, Box<dyn std::error::Error>> {
-        let mut writer = Self::create_buffered_writer(path)?;
-        let strategy_f32 = self.export_strategy_filtered_f32(prune_river, max_turn_actions);
-        let count = strategy_f32.len();
-        let is_bin = !prefers_json_path(path);
-        if is_bin {
-            bincode::serialize_into(&mut writer, &strategy_f32)?;
-        } else {
-            let rounded: std::collections::HashMap<String, Vec<f64>> = strategy_f32
-                .into_iter()
-                .map(|(k, v)| {
-                    let r: Vec<f64> = v
-                        .iter()
-                        .map(|&x| ((x as f64) * 10000.0).round() / 10000.0)
-                        .collect();
-                    (k, r)
-                })
-                .collect();
-            serde_json::to_writer_pretty(&mut writer, &rounded)?;
-        }
-        writer.flush()?;
-        Ok(count)
-    }
-
-    pub fn save_strategy_to_file(&self, path: &str) -> Result<usize, Box<dyn std::error::Error>> {
-        let writer = Self::create_buffered_writer(path)?;
-        let is_bin = !prefers_json_path(path);
-        let node_count = if is_bin {
-            let strategy_f32 = self.export_strategy_f32();
-            let count = strategy_f32.len();
-            bincode::serialize_into(writer, &strategy_f32)?;
-            count
-        } else {
-            let strategy = self.export_strategy();
-            let count = strategy.len();
-            let rounded: std::collections::HashMap<String, Vec<f64>> = strategy
-                .into_iter()
-                .map(|(k, v)| {
-                    let r: Vec<f64> = v.iter().map(|x| (x * 10000.0).round() / 10000.0).collect();
-                    (k, r)
-                })
-                .collect();
-            serde_json::to_writer_pretty(writer, &rounded)?;
-            count
-        };
-        Ok(node_count)
-    }
-
-    pub fn load_strategy_from_file(
-        path: &str,
-    ) -> Result<std::collections::HashMap<String, Vec<f64>>, Box<dyn std::error::Error>> {
-        let prefer_json = prefers_json_path(path);
-
-        if !prefer_json {
-            let file_bincode = std::fs::File::open(path)?;
-            let mut reader = std::io::BufReader::new(file_bincode);
-            if let Ok(raw_f32) = bincode::deserialize_from::<
-                _,
-                std::collections::HashMap<String, [f32; HOLDEM_NUM_ACTIONS]>,
-            >(&mut reader)
-            {
-                let map = raw_f32
-                    .into_iter()
-                    .map(|(k, v)| (k, v.iter().map(|&x| x as f64).collect()))
-                    .collect();
-                return Ok(map);
-            }
-            let file_retry = std::fs::File::open(path)?;
-            let reader_retry = std::io::BufReader::new(file_retry);
-            if let Ok(strat) = bincode::deserialize_from::<
-                _,
-                std::collections::HashMap<String, Vec<f64>>,
-            >(reader_retry)
-            {
-                return Ok(strat);
-            }
-        }
-
-        let file_json = std::fs::File::open(path)?;
-        let reader_json = std::io::BufReader::new(file_json);
-        let strat: std::collections::HashMap<String, Vec<f64>> =
-            serde_json::from_reader(reader_json)?;
-        Ok(strat)
-    }
-
-    /** Save full raw checkpoint (`hashes`, `keys`, `regret_sum`, `strategy_sum`, `global_iterations`) for lossless resume */
-    pub fn save_raw_checkpoint(&self, path: &str) -> Result<usize, Box<dyn std::error::Error>> {
-        let mut writer = Self::create_buffered_writer(path)?;
-        let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
-        let entries = self.table.collect_raw_entries();
-        let count = entries.len();
-        bincode::serialize_into(&mut writer, &(global_iters, entries))?;
-        writer.flush()?;
-        Ok(count)
-    }
-
-    /** Warm-start solver nodes from a raw checkpoint or strategy file (for resuming/extending training) */
-    pub fn warm_start_from_file(&self, path: &str) -> Result<usize, Box<dyn std::error::Error>> {
-        type RawCkpt = (
-            u64,
-            Vec<(
-                u64,
-                String,
-                [i64; HOLDEM_NUM_ACTIONS],
-                [i64; HOLDEM_NUM_ACTIONS],
-            )>,
-        );
-        let raw_ckpt_path = format!("{path}.ckpt");
-        let try_raw_path = if std::path::Path::new(&raw_ckpt_path).exists() {
-            Some(raw_ckpt_path.as_str())
-        } else if has_ext_ignore_case(path, "ckpt") {
-            Some(path)
-        } else {
-            None
-        };
-
-        if let Some(rp) = try_raw_path
-            && let Ok(file) = std::fs::File::open(rp)
-        {
-            let mut reader = std::io::BufReader::new(file);
-            if let Ok((saved_iters, entries)) = bincode::deserialize_from::<_, RawCkpt>(&mut reader)
-            {
-                let count = entries.len();
-                self.global_iterations
-                    .store(saved_iters, AtomicOrdering::Relaxed);
-                for (h, key, r, s) in entries {
-                    self.table.insert_raw_state(h, key, &r, &s);
-                }
-                return Ok(count);
-            }
-        }
-
-        let strat_map = Self::load_strategy_from_file(path)?;
-        let count = strat_map.len();
-        for (key, probs) in strat_map {
-            let h = hash_from_infoset_key_str(&key);
-            self.table.insert_warm_probs(h, key, &probs);
-        }
-        Ok(count)
     }
 }
 
 #[inline(always)]
-fn sample_action_buf(probs: &[f64], rng: &mut SmallRng) -> usize {
+pub(crate) fn sample_action_buf(probs: &[f64], rng: &mut SmallRng) -> usize {
     let r: f64 = rng.random();
     let mut cumulative = 0.0;
     for (i, &p) in probs.iter().enumerate() {

@@ -3,22 +3,26 @@ use std::collections::HashMap;
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
+use super::super::compact::CompactStrategy;
 use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
-use super::super::strategy::{HoldemStrategy, load_holdem_strategy};
 use super::telemetry::{
     print_guard_telemetry, print_opponent_tracker_summary, print_positional_breakdown,
     record_guard_reasons,
 };
 use super::{HoldemBenchmarkResult, deal_cards_prefix};
-use crate::cfr::fallback::StrategyLookupIndex;
-use crate::cfr::opponent_model::{GuardId, GuardSet, OpponentTracker};
-use crate::cfr::subgame::SubgameSolver;
-use crate::game::config::{
-    BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS, STACK_SIZE,
+use crate::{
+    cfr::{
+        GuardId, GuardSet, GuardTuning, OpponentTracker, StrategyLookupIndex, StrategySource,
+        SubgameSolver,
+    },
+    game::{
+        config::{
+            BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS, STACK_SIZE,
+        },
+        holdem::TexasHoldemGame,
+    },
+    sim::{OpponentArchetype, SimStats},
 };
-use crate::game::holdem::TexasHoldemGame;
-use crate::sim::opponents::OpponentArchetype;
-use crate::sim::stats::SimStats;
 
 const CARDS_PER_DEAL: usize = NUM_PLAYERS * NUM_HOLE_CARDS + NUM_COMMUNITY_CARDS;
 
@@ -36,6 +40,7 @@ pub struct HoldemBenchmarkConfig<'a> {
     pub quiet: bool,
     pub seed: Option<u64>,
     pub disabled_guards: GuardSet,
+    pub guard_tuning: GuardTuning,
     pub stack_size: i32,
 }
 
@@ -54,6 +59,7 @@ impl Default for HoldemBenchmarkConfig<'_> {
             quiet: false,
             seed: None,
             disabled_guards: GuardSet::EMPTY,
+            guard_tuning: GuardTuning::default(),
             stack_size: STACK_SIZE,
         }
     }
@@ -62,11 +68,19 @@ impl Default for HoldemBenchmarkConfig<'_> {
 fn load_strategies_and_log(
     cfg: &HoldemBenchmarkConfig<'_>,
     stack_size: i32,
-) -> (Option<HoldemStrategy>, Option<HoldemStrategy>) {
-    let strategy = load_holdem_strategy(cfg.strategy_path);
+) -> (
+    Option<(CompactStrategy, StrategyLookupIndex)>,
+    Option<CompactStrategy>,
+) {
+    let loaded_pair = CompactStrategy::load_any_if_exists(cfg.strategy_path);
     if !cfg.quiet {
-        if strategy.is_some() {
-            println!("[holdem] Loaded bot strategy from '{}'", cfg.strategy_path);
+        if let Some((ref s, _)) = loaded_pair {
+            println!(
+                "[holdem] Loaded bot strategy from '{}' ({} infosets, mmap={})",
+                cfg.strategy_path,
+                s.len(),
+                s.is_mmap()
+            );
         } else {
             println!(
                 "[holdem] WARNING: strategy file '{}' not found — bot plays using fallback.",
@@ -76,13 +90,13 @@ fn load_strategies_and_log(
     }
 
     let opp_strategy = if let Some(path) = cfg.opp_strategy_path {
-        let loaded = load_holdem_strategy(path);
+        let loaded = CompactStrategy::load_any_if_exists(path).map(|(s, _)| s);
         if !cfg.quiet {
             if loaded.is_some() {
                 println!("[holdem] Loaded opponent strategy from '{path}'");
             } else {
                 eprintln!(
-                    "[holdem] WARNING: Strategy file '{}' not found or invalid JSON — opponent falls back to '{}' archetype.",
+                    "[holdem] WARNING: Strategy file '{}' not found or invalid — opponent falls back to '{}' archetype.",
                     path,
                     cfg.opp_archetype.banner_name()
                 );
@@ -90,7 +104,7 @@ fn load_strategies_and_log(
         }
         loaded
     } else if cfg.opp_archetype.is_self_play() {
-        strategy.clone()
+        loaded_pair.as_ref().map(|(s, _)| s.clone())
     } else {
         None
     };
@@ -122,13 +136,13 @@ fn load_strategies_and_log(
             println!("[subgame] Real-Time Search (Subgame Solving) enabled on Turn & River.");
         }
     }
-    (strategy, opp_strategy)
+    (loaded_pair, opp_strategy)
 }
 
 fn summarize_duplicate_result(
     duplicate_stats: &SimStats,
     total_stats: &SimStats,
-    opp_strategy: &Option<HoldemStrategy>,
+    has_opp_strategy: bool,
     opp_strategy_path: Option<&str>,
     opp_archetype: OpponentArchetype,
     quiet: bool,
@@ -136,8 +150,8 @@ fn summarize_duplicate_result(
     let bb_val = BIG_BLIND_F64;
     let edge_per_hand = duplicate_stats.avg_chips() / 2.0;
     let se_per_hand = duplicate_stats.se_chips() / 2.0;
-    let win_rate_bb100 = (edge_per_hand / bb_val) * 100.0;
-    let se_bb100 = (se_per_hand / bb_val) * 100.0;
+    let win_rate_bb100 = duplicate_stats.bb_per_100(bb_val) / 2.0;
+    let se_bb100 = duplicate_stats.se_bb_per_100(bb_val) / 2.0;
     let ci_low = win_rate_bb100 - 1.96 * se_bb100;
     let ci_high = win_rate_bb100 + 1.96 * se_bb100;
     let win_rate_mbb = (edge_per_hand / bb_val) * 1000.0;
@@ -147,7 +161,7 @@ fn summarize_duplicate_result(
         println!("\n============================================================");
         println!("        ♠️  Texas Hold'em: Duplicate Poker Benchmark  ♥️      ");
         println!("============================================================");
-        if let (Some(_), Some(opp_path)) = (opp_strategy, opp_strategy_path) {
+        if let (true, Some(opp_path)) = (has_opp_strategy, opp_strategy_path) {
             println!("A/B Matchup           : Bot vs '{opp_path}'");
         } else if opp_archetype.is_self_play() {
             println!("A/B Matchup           : Self-Play (Bot vs Self)");
@@ -364,12 +378,12 @@ fn run_standard_episodes(
     }
 }
 
-/** Run benchmark reusing preloaded strategy maps (avoids repeated disk deserialization in Elo sweeps). */
-pub fn run_holdem_benchmark_preloaded(
+/** Run benchmark reusing any preloaded `StrategySource` (avoids repeated disk deserialization in Elo sweeps). */
+pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
     cfg: &HoldemBenchmarkConfig<'_>,
-    strategy: Option<&HoldemStrategy>,
+    strategy: Option<&S>,
     strategy_index: Option<&StrategyLookupIndex>,
-    opp_strategy: Option<&HoldemStrategy>,
+    opp_strategy: Option<&S>,
 ) -> HoldemBenchmarkResult {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
     let mut rng = match cfg.seed {
@@ -379,14 +393,17 @@ pub fn run_holdem_benchmark_preloaded(
     let mut opp_tracker = OpponentTracker::new();
     opp_tracker.set_exploit_factor(cfg.exploit_factor);
     opp_tracker.set_disabled_guard_set(cfg.disabled_guards);
+    opp_tracker.set_guard_tuning(cfg.guard_tuning);
     let subgame_solver = SubgameSolver::default();
 
+    let dyn_strategy = strategy.map(|s| s as &dyn StrategySource);
+    let dyn_opp = opp_strategy.map(|s| s as &dyn StrategySource);
     let base_hand_cfg = SimHandConfig {
         my_player: 0,
-        strategy,
+        strategy: dyn_strategy,
         strategy_index,
         opp_archetype: cfg.opp_archetype,
-        opp_strategy,
+        opp_strategy: dyn_opp,
         subgame_solver: Some(&subgame_solver),
         enable_subgame_search: cfg.enable_subgame_search,
         delay_ms: cfg.delay_ms,
@@ -417,12 +434,11 @@ pub fn run_holdem_benchmark_preloaded(
         print_opponent_tracker_summary(&opp_tracker);
     }
 
-    let opp_strat_owned = opp_strategy.cloned();
     let mut res = if cfg.duplicate_mode {
         summarize_duplicate_result(
             &duplicate_stats,
             &total_stats,
-            &opp_strat_owned,
+            opp_strategy.is_some(),
             cfg.opp_strategy_path,
             cfg.opp_archetype,
             cfg.quiet,
@@ -432,10 +448,10 @@ pub fn run_holdem_benchmark_preloaded(
     };
 
     if pos_stats[0].hands > 0 {
-        res.sb_win_rate_bb100 = (pos_stats[0].avg_chips() / BIG_BLIND_F64) * 100.0;
+        res.sb_win_rate_bb100 = pos_stats[0].bb_per_100(BIG_BLIND_F64);
     }
     if pos_stats[1].hands > 0 {
-        res.bb_win_rate_bb100 = (pos_stats[1].avg_chips() / BIG_BLIND_F64) * 100.0;
+        res.bb_win_rate_bb100 = pos_stats[1].bb_per_100(BIG_BLIND_F64);
     }
 
     if !cfg.quiet {
@@ -452,12 +468,8 @@ pub fn run_holdem_benchmark_preloaded(
 /** Full 52-Card Texas Hold'em Benchmark and A/B Evaluation Suite */
 pub fn run_holdem_benchmark(cfg: &HoldemBenchmarkConfig<'_>) -> HoldemBenchmarkResult {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
-    let (strategy, opp_strategy) = load_strategies_and_log(cfg, stack_size);
-    let strategy_index = strategy.as_ref().map(StrategyLookupIndex::build_from_map);
-    run_holdem_benchmark_preloaded(
-        cfg,
-        strategy.as_ref(),
-        strategy_index.as_ref(),
-        opp_strategy.as_ref(),
-    )
+    let (loaded_pair, opp_strategy) = load_strategies_and_log(cfg, stack_size);
+    let strategy = loaded_pair.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded_pair.as_ref().map(|(_, idx)| idx);
+    run_holdem_benchmark_preloaded(cfg, strategy, strategy_index, opp_strategy.as_ref())
 }

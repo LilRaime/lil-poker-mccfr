@@ -1,5 +1,9 @@
 use clap::Parser;
-use lil_poker_mccfr::cfr::holdem_mccfr::HoldemMCCFRSolver;
+use lil_poker_mccfr::{
+    cfr::HoldemMCCFRSolver,
+    game::config::BIG_BLIND,
+    logging::{LogFormat, init_logging},
+};
 
 #[derive(Parser, Debug)]
 #[command(about = "Train Parallel Card-Abstracted MCCFR for 52-Card Texas Hold'em")]
@@ -75,6 +79,18 @@ struct Args {
     /** Enable extended abstraction (112 O(1) blocker/potential buckets, Flop+Turn texture, 15/25/45/100 BB) */
     #[arg(long, default_value_t = false)]
     extended: bool,
+
+    /** Save directly in compact quantized `LPCM0002` `.cbin` format (auto-enabled for `.cbin` output paths) */
+    #[arg(long, default_value_t = false)]
+    compact: bool,
+
+    /** Lower bound floor for DCFR negative-regret discount factor (`0.0..=1.0`, default: `0.0`) */
+    #[arg(long, default_value_t = 0.0)]
+    dcfr_neg_floor: f64,
+
+    /** Initial fraction (`0.0..=0.5`) of iterations to skip strategy-sum accumulation (default: `0.0`) */
+    #[arg(long, default_value_t = 0.0)]
+    strategy_delay_frac: f64,
 }
 
 fn get_checkpoint_path(save_path: &str, done: u64) -> String {
@@ -105,8 +121,15 @@ fn save_atomic(
     target_path: &str,
     prune_river: bool,
     max_turn_actions: usize,
+    compact: bool,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    let ext = if std::path::Path::new(target_path)
+    let use_compact = compact
+        || std::path::Path::new(target_path)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cbin"));
+    let ext = if use_compact {
+        "tmp.cbin"
+    } else if std::path::Path::new(target_path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"))
     {
@@ -115,7 +138,9 @@ fn save_atomic(
         "tmp.bin"
     };
     let tmp_path = format!("{}.{}.{}", target_path, std::process::id(), ext);
-    let count = if prune_river || max_turn_actions > 0 {
+    let count = if use_compact {
+        solver.save_compact_strategy_to_file(&tmp_path, prune_river, max_turn_actions)?
+    } else if prune_river || max_turn_actions > 0 {
         solver.save_strategy_to_file_filtered(&tmp_path, prune_river, max_turn_actions)?
     } else {
         solver.save_strategy_to_file(&tmp_path)?
@@ -125,6 +150,7 @@ fn save_atomic(
 }
 
 fn main() {
+    init_logging(tracing::Level::INFO, LogFormat::Pretty);
     let args = Args::parse();
 
     println!("=== lil-poker-mccfr: Parallel Card-Abstracted Hold'em MCCFR ===");
@@ -134,6 +160,8 @@ fn main() {
     println!("Rich history:     {}", args.rich_history);
     println!("Pruning:          {}", args.pruning);
     println!("DCFR:             {}", args.dcfr);
+    println!("DCFR neg floor:   {:.2}", args.dcfr_neg_floor);
+    println!("Strategy delay:   {:.2}", args.strategy_delay_frac);
     println!("Save path:        {}", args.save_path);
     if args.checkpoint_every > 0 {
         println!(
@@ -150,7 +178,7 @@ fn main() {
         2_097_152
     };
     let shards = if args.threads >= 8 { 16384 } else { 2048 };
-    let stack_chips = (args.stack_bb.max(2) as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
+    let stack_chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
     let effective_multi_stack = args.multi_stack || args.extended;
     let effective_board_texture = args.board_texture || args.extended;
     if args.extended {
@@ -172,7 +200,7 @@ fn main() {
         );
     }
     println!("Board texture:    {effective_board_texture}");
-    let solver = HoldemMCCFRSolver::with_options(
+    let mut solver = HoldemMCCFRSolver::with_options(
         args.rich_history,
         args.pruning,
         args.dcfr,
@@ -183,17 +211,23 @@ fn main() {
     .with_multi_stack(effective_multi_stack)
     .with_short_stacks_only(args.short_stacks_only)
     .with_board_texture(effective_board_texture)
-    .with_extended_abstraction(args.extended);
+    .with_extended_abstraction(args.extended)
+    .with_dcfr_neg_floor(args.dcfr_neg_floor)
+    .with_strategy_delay_frac(args.strategy_delay_frac);
     if let Some(ref resume_path) = args.resume {
         match solver.warm_start_from_file(resume_path) {
             Ok(loaded) => println!("Warm-started solver from {resume_path} ({loaded} infosets)."),
-            Err(e) => eprintln!("WARNING: Failed to warm-start from {resume_path}: {e}"),
+            Err(e) => {
+                eprintln!("Error: Failed to warm-start from '{resume_path}': {e}");
+                std::process::exit(1);
+            }
         }
     }
     let start = std::time::Instant::now();
 
     let save_path = args.save_path.clone();
     let keep_checkpoints = args.keep_checkpoints;
+    let compact_export = args.compact;
 
     solver.train_with_checkpoint(
         args.iterations,
@@ -208,7 +242,13 @@ fn main() {
                 save_path.clone()
             };
 
-            match save_atomic(s, &ckpt_path, args.prune_river, args.max_turn_actions) {
+            match save_atomic(
+                s,
+                &ckpt_path,
+                args.prune_river,
+                args.max_turn_actions,
+                compact_export,
+            ) {
                 Ok(count) => {
                     if keep_checkpoints && ckpt_path != save_path {
                         let _ = std::fs::copy(&ckpt_path, &save_path);
@@ -245,6 +285,7 @@ fn main() {
         &args.save_path,
         args.prune_river,
         args.max_turn_actions,
+        args.compact,
     )
     .expect("Failed to save strategy file");
 

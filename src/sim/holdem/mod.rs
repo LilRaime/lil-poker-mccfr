@@ -1,14 +1,26 @@
 /*! 52-Card Texas Hold'em Simulation Module */
 pub mod benchmark;
+pub mod compact;
 pub mod engine;
 pub mod strategy;
 
 pub use benchmark::{
     BlindScheduleConfig, BlindScheduleLevel, DEFAULT_BLIND_SCHEDULE, EloEntry, EloTournamentConfig,
-    GauntletConfig, HoldemBenchmarkConfig, HoldemBenchmarkResult, MultiwayBenchmarkConfig,
+    GauntletConfig, GuardTunerConfig, GuardTunerResult, HoldemBenchmarkConfig,
+    HoldemBenchmarkResult, MultiwayBenchmarkConfig, run_guard_tuning_optimizer,
     run_holdem_ablation_benchmark, run_holdem_benchmark, run_holdem_benchmark_preloaded,
-    run_holdem_blind_schedule_benchmark, run_holdem_elo_tournament, run_holdem_gauntlet_benchmark,
-    run_holdem_multiway_benchmark,
+    run_holdem_blind_schedule_benchmark, run_holdem_blind_schedule_benchmark_preloaded,
+    run_holdem_elo_tournament, run_holdem_gauntlet_benchmark,
+    run_holdem_gauntlet_benchmark_preloaded, run_holdem_multiway_benchmark,
+};
+pub use compact::{
+    COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, QUANT_MAX, dequantize_probs, quantize_probs,
 };
 pub use engine::{SimHandConfig, simulate_holdem_hand, simulate_holdem_hand_traced};
-pub use strategy::{HoldemStrategy, find_strategy_or_fallback, load_holdem_strategy};
+pub use strategy::{
+    HoldemStrategy, STRATEGY_BIN_MAGIC, estimate_strategy_ram_mb, find_strategy_or_fallback,
+    find_strategy_or_fallback_source, load_holdem_strategy, load_holdem_strategy_f32,
+    read_strategy_bin_f32, resolve_holdem_strategy_path, try_load_holdem_strategy,
+    try_load_holdem_strategy_f32, write_strategy_bin_entry, write_strategy_bin_header,
+    write_strategy_bin_map,
+};

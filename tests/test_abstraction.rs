@@ -1,8 +1,10 @@
-use lil_poker_mccfr::cfr::abstraction::{
-    get_holdem_infoset_key, get_holdem_infoset_key_rich, hash_holdem_infoset_key,
-    hash_holdem_infoset_key_rich,
+use lil_poker_mccfr::{
+    cfr::abstraction::{
+        board_texture_code, get_holdem_infoset_key, get_holdem_infoset_key_rich,
+        hash_holdem_infoset_key, hash_holdem_infoset_key_rich,
+    },
+    game::holdem::{Card, Rank, Suit},
 };
-use lil_poker_mccfr::game::holdem::{Card, Rank, Suit};
 
 #[test]
 fn test_rich_infoset_key_generation() {
@@ -56,7 +58,6 @@ fn test_rich_infoset_key_generation() {
 
 #[test]
 fn test_board_texture_codes() {
-    use lil_poker_mccfr::cfr::abstraction::board_texture_code;
     let card = |rank, suit| Card { rank, suit };
 
     /* Rainbow Unpaired: A-7-2 rainbow */
@@ -94,10 +95,6 @@ fn test_board_texture_codes() {
 
 #[test]
 fn test_multi_street_rich_history_generation() {
-    use lil_poker_mccfr::cfr::abstraction::{
-        get_holdem_infoset_key_rich, hash_holdem_infoset_key_rich,
-    };
-    use lil_poker_mccfr::game::holdem::{Card, Rank, Suit};
     let card = |rank, suit| Card { rank, suit };
     let hole = [
         card(Rank::Ace, Suit::Spades),

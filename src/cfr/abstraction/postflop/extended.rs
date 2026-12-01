@@ -4,8 +4,10 @@
  * potential-aware splits while preserving `0..=87` backward compatibility.
  */
 
-use crate::game::config::{NUM_HOLE_CARDS, NUM_SUITS};
-use crate::game::holdem::{Card, evaluate_7cards};
+use crate::game::{
+    config::{NUM_HOLE_CARDS, NUM_SUITS},
+    holdem::{Card, evaluate_7cards},
+};
 
 use super::super::draws::{detect_draws_detailed, is_double_gutshot};
 use super::super::texture::{FastBoardSummary, compute_board_summary};
@@ -154,9 +156,6 @@ fn bucket_extended_river(
             return BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_AIR;
         }
     }
-    if category == 4 && summary.is_three_fl && (75..=78).contains(&b0) {
-        return BUCKET_THREE_FLUSH_STRAIGHT;
-    }
     b0
 }
 
@@ -169,10 +168,6 @@ fn bucket_extended_flop_turn(
     board: &[Card],
     summary: FastBoardSummary,
 ) -> usize {
-    if category == 4 && summary.is_three_fl && (75..=78).contains(&b0) {
-        return BUCKET_THREE_FLUSH_STRAIGHT;
-    }
-
     let draws = detect_draws_detailed(&hole, board);
     if b0 == 49 && draws.is_nut_flush_draw {
         return BUCKET_TOP_PAIR_NUT_FD;
@@ -242,6 +237,17 @@ pub fn postflop_extended_bucket_with_score(
     score: u64,
 ) -> usize {
     let b0 = postflop_equity_bucket_with_score(hole, board, score);
+    postflop_extended_bucket_from_base(b0, hole, board, score)
+}
+
+/** Computes extended postflop bucket (`0..=111`) reusing an already-computed base bucket `b0`. */
+#[inline]
+pub fn postflop_extended_bucket_from_base(
+    b0: usize,
+    hole: &[Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    score: u64,
+) -> usize {
     let category = score >> 32;
     let summary = compute_board_summary(board);
 
@@ -269,10 +275,20 @@ pub fn postflop_extended_bucket_with_score(
     if category == 2 && (61..=63).contains(&b0) && is_strict_top_two_pair(*hole, board) {
         return BUCKET_STRICT_TOP_TWO_PAIR;
     }
-
+    let is_three_fl_straight = category == 4 && summary.is_three_fl && (75..=78).contains(&b0);
     if board.len() >= 5 {
-        bucket_extended_river(category, b0, *hole, board, summary)
-    } else {
-        bucket_extended_flop_turn(category, score, b0, *hole, board, summary)
+        let ext = bucket_extended_river(category, b0, *hole, board, summary);
+        if ext != b0 {
+            return ext;
+        }
+        return if is_three_fl_straight {
+            BUCKET_THREE_FLUSH_STRAIGHT
+        } else {
+            b0
+        };
     }
+    if is_three_fl_straight {
+        return BUCKET_THREE_FLUSH_STRAIGHT;
+    }
+    bucket_extended_flop_turn(category, score, b0, *hole, board, summary)
 }

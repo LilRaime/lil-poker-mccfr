@@ -2,14 +2,16 @@
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
-use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN,
-    BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN,
+        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+    },
+    game::config::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER,
+        ROUND_TURN,
+    },
 };
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
-};
-use crate::game::holdem::Card;
 
 #[inline]
 pub(in crate::cfr::opponent_model) fn action_idx(legal: &[u8], action: u8) -> Option<usize> {
@@ -77,6 +79,24 @@ pub(in crate::cfr::opponent_model) fn drain_action_frac(
 }
 
 #[inline]
+pub(in crate::cfr::opponent_model) fn drain_where_frac(
+    probs: &mut [f64],
+    legal: &[u8],
+    mut frac_for: impl FnMut(usize, u8, f64) -> f64,
+) -> f64 {
+    let mut shifted = 0.0f64;
+    for (i, &a) in legal.iter().enumerate() {
+        let frac = frac_for(i, a, probs[i]);
+        if frac > 0.0 {
+            let shift = probs[i] * frac;
+            probs[i] -= shift;
+            shifted += shift;
+        }
+    }
+    shifted
+}
+
+#[inline]
 pub(super) fn shift_action_to(probs: &mut [f64], legal: &[u8], from: u8, targets: &[u8]) -> f64 {
     let Some(f_i) = action_idx(legal, from) else {
         return 0.0;
@@ -92,18 +112,54 @@ pub(super) fn shift_action_to(probs: &mut [f64], legal: &[u8], from: u8, targets
     removed
 }
 
+/** Splits `mass` between `first` (`first_frac`) and `second` (`1 - first_frac`), or puts all on whichever exists. */
 #[inline]
-pub(super) fn river_nut_blocker_allowed(pot: i32, bb: i32, my_chips: i32) -> bool {
-    pot <= bb * 12 || (my_chips > 0 && my_chips * 4 <= pot * 3)
+pub(super) fn split_mass_between(
+    probs: &mut [f64],
+    legal: &[u8],
+    mass: f64,
+    first: u8,
+    second: u8,
+    first_frac: f64,
+) {
+    if mass <= 0.0 {
+        return;
+    }
+    match (action_idx(legal, first), action_idx(legal, second)) {
+        (Some(i1), Some(i2)) => {
+            probs[i1] += mass * first_frac;
+            probs[i2] += mass * (1.0 - first_frac);
+        }
+        (Some(i1), None) => probs[i1] += mass,
+        (None, Some(i2)) => probs[i2] += mass,
+        (None, None) => {}
+    }
+}
+
+/** Ensures `FOLD` has probability at least `min_fold` while keeping any excess mass shifted into fold. */
+#[inline]
+pub(super) fn force_fold_min(
+    probs: &mut [f64],
+    legal: &[u8],
+    mut shifted: f64,
+    min_fold: f64,
+) -> bool {
+    let Some(f_i) = action_idx(legal, FOLD) else {
+        return false;
+    };
+    let prev_f = probs[f_i];
+    if let Some(c_i) = action_idx(legal, CALL_CHECK) {
+        shifted += probs[c_i];
+        probs[c_i] = 0.0;
+    }
+    let next_f = (prev_f + shifted).max(min_fold);
+    probs[f_i] = next_f;
+    next_f > prev_f || shifted > 0.0
 }
 
 #[inline]
-pub(super) fn is_three_straight_board(board: &[Card]) -> bool {
-    let mut ranks = [false; 13];
-    for c in board {
-        ranks[c.rank as usize] = true;
-    }
-    (0..=9).any(|s| (s..s + 4).filter(|&r| ranks[r]).count() >= 3)
+pub(super) fn river_nut_blocker_allowed(pot: i32, bb: i32, my_chips: i32) -> bool {
+    pot <= bb * 12 || (my_chips > 0 && my_chips * 4 <= pot * 3)
 }
 
 /** Cap extreme > 3x pot `ALL_IN` shoves for ALL hands when effective stack is known */
@@ -121,7 +177,8 @@ pub(super) fn apply_overbet_allin_cap(
     }
     let rem_after_call = (ctx.my_chips - ctx.to_call).max(0);
     let pot_after_call = (ctx.pot + ctx.to_call).max(1);
-    let is_extreme_overbet = rem_after_call > pot_after_call * 3;
+    let is_extreme_overbet =
+        rem_after_call > pot_after_call * ctx.tuning.overbet_allin_cap_pot_mult;
     let is_deep_one_pair_jam_vs_bet = ctx.round <= ROUND_TURN
         && ctx.to_call > 0
         && ctx.bucket < BUCKET_TWO_PAIR_MIN
@@ -212,7 +269,14 @@ pub(super) fn apply_river_bluff_cap(
     } else if pb.in_range(
         BUCKET_WEAK_PAIR_MIN as u8,
         PostflopBucket::DRY_WEAK_TOP_PAIR,
-    ) || (pb.in_range(PostflopBucket::STRONG_DRY_TOP_PAIR_MIN, 66)
+    ) || (!(ctx.profile.is_passive_station
+        && !ctx.is_paired_board
+        && !ctx.is_three_flush
+        && !ctx.is_four_board_danger)
+        && pb.in_range(
+            PostflopBucket::STRONG_DRY_TOP_PAIR_MIN,
+            PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX,
+        )
         && (ctx.is_paired_board
             || ctx.is_dangerous_board
             || ctx.is_three_flush
@@ -223,22 +287,18 @@ pub(super) fn apply_river_bluff_cap(
         });
         if shifted > 0.0 {
             reasons.insert(GuardId::PostRiverBluffCap);
-            let c_idx = action_idx(ctx.legal_actions, CALL_CHECK);
-            let tp_idx = action_idx(ctx.legal_actions, RAISE_THIRD_POT);
             let favor_thin_value = !strip_half_and_allin_for_air
                 && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN
                 && !ctx.is_four_board_danger;
-            let (call_share, bet_share) = if favor_thin_value {
-                (0.30, 0.70)
-            } else {
-                (0.70, 0.30)
-            };
-            if let (Some(c_i), Some(tp_i)) = (c_idx, tp_idx) {
-                probs[c_i] += shifted * call_share;
-                probs[tp_i] += shifted * bet_share;
-            } else if let Some(c_i) = c_idx {
-                probs[c_i] += shifted;
-            }
+            let call_share = if favor_thin_value { 0.30 } else { 0.70 };
+            split_mass_between(
+                probs,
+                ctx.legal_actions,
+                shifted,
+                CALL_CHECK,
+                RAISE_THIRD_POT,
+                call_share,
+            );
         }
     }
 }
@@ -254,9 +314,9 @@ pub(in crate::cfr::opponent_model) fn apply_pot_commit_rescue(
 ) {
     if ctx.to_call <= 0
         || (include_draw_15 && !ctx.allow_pot_commit_rescue)
-        || !(ctx.pot_odds <= 0.12
+        || !(ctx.pot_odds <= ctx.tuning.pot_commit_early_odds
             || (include_draw_15
-                && ctx.pot_odds <= 0.15
+                && ctx.pot_odds <= ctx.tuning.pot_commit_draw_odds
                 && (ctx.is_preflop || ctx.bucket >= BUCKET_STRONG_DRAW_MIN))
             || ctx.never_fold_postflop)
         || !tracker.is_guard_enabled(guard_id)
@@ -275,7 +335,7 @@ pub(super) fn allow_sub_tp_river_overbet_catch(
     tracker: &OpponentTracker,
     ctx: &GuardContext<'_>,
 ) -> bool {
-    ctx.is_overbet_bluffer
+    ctx.profile.is_overbet_bluffer
         && ((tracker.postflop_overbet_ratio() >= 0.55
             && tracker.smoothed_raise_ratio() >= 0.42
             && ctx.to_call < ctx.bb * 45)

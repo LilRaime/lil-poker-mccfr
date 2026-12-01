@@ -8,11 +8,23 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY Cargo.toml Cargo.lock ./
-COPY src ./src
 
-RUN cargo build --release --bin play_live
+RUN mkdir -p src/bin benches && \
+    printf 'pub fn _dummy() {}\n' > src/lib.rs && \
+    printf 'fn main() {}\n' > src/bin/play_live.rs && \
+    printf 'fn main() {}\n' > benches/hot_paths.rs && \
+    cargo build --release --bin play_live && \
+    rm -rf src benches
+
+COPY src ./src
+COPY benches ./benches
+RUN touch src/lib.rs src/bin/play_live.rs && \
+    cargo build --release --bin play_live
+
 COPY models /app/models
-RUN chmod -R 777 /app/models
+RUN chmod -R u=rwX,go=rX /app/models && \
+    chmod a+w /app/models && \
+    if [ -f /app/models/opponent_profiles.json ]; then chmod a+w /app/models/opponent_profiles.json; fi
 
 FROM gcr.io/distroless/cc-debian12
 

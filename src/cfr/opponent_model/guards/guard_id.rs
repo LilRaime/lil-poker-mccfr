@@ -11,12 +11,12 @@ macro_rules! count_guard_variant {
 }
 
 macro_rules! define_guard_ids {
-    ($(($disc:expr, $variant:ident, $label:expr)),+ $(,)?) => {
+    ($(($variant:ident, $label:expr)),+ $(,)?) => {
         /** Unique typed identifier for every tactical policy and execution guard rule */
         #[repr(u8)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum GuardId {
-            $($variant = $disc,)+
+            $($variant,)+
         }
 
         impl GuardId {
@@ -48,54 +48,46 @@ macro_rules! define_guard_ids {
 }
 
 define_guard_ids!(
-    (0, PfDisciplineGuard, "PF_DISCIPLINE_GUARD"),
-    (1, PfButtonSteal, "PF_BUTTON_STEAL"),
-    (2, PfSbAggressorTrap, "PF_SB_AGGRESSOR_TRAP"),
-    (3, PassiveStationBoost, "PASSIVE_STATION_BOOST"),
-    (4, PotCommitEarly, "POT_COMMIT_EARLY"),
-    (5, PostNutValueFloor, "POST_NUT_VALUE_FLOOR"),
-    (6, RiverNutBlockerBluff, "RIVER_NUT_BLOCKER_BLUFF"),
-    (7, FlopWetSetValue, "FLOP_WET_SET_VALUE"),
-    (8, FlopValueCheckRaise, "FLOP_VALUE_CHECK_RAISE"),
-    (9, PostPolarizedValueSizing, "POST_POLARIZED_VALUE_SIZING"),
-    (10, RiverThinValueBet, "RIVER_THIN_VALUE_BET"),
-    (11, PostAllinBluffCap, "POST_ALLIN_BLUFF_CAP"),
-    (12, PostAirGutshotGuard, "POST_AIR_GUTSHOT_GUARD"),
-    (13, ShoveDefenseFold, "SHOVE_DEFENSE_FOLD"),
-    (14, RangeEquityShoveFold, "RANGE_EQUITY_SHOVE_FOLD"),
-    (15, PostSubgameReraiseCap, "POST_SUBGAME_RERAISE_CAP"),
-    (16, PostOverbetAllinCap, "POST_OVERBET_ALLIN_CAP"),
-    (17, PostRiverBluffCap, "POST_RIVER_BLUFF_CAP"),
-    (18, PostRiverOverbetCap, "POST_RIVER_OVERBET_CAP"),
-    (19, PotCommitTerminal, "POT_COMMIT_TERMINAL"),
-    (20, TurnDrawOddsFold, "TURN_DRAW_ODDS_FOLD"),
-    (21, FlopDrawOddsFold, "FLOP_DRAW_ODDS_FOLD"),
-    (22, PostPotControlCap, "POST_POT_CONTROL_CAP"),
-    (
-        23,
-        PostPairedFlushStraightCap,
-        "POST_PAIRED_FLUSH_STRAIGHT_CAP"
-    ),
-    (24, ThreeFlushNoRaise, "THREE_FLUSH_NO_RAISE"),
-    (25, MultiwayAdapt, "MULTIWAY_ADAPT"),
-    (26, PostBarrelFold, "POST_BARREL_FOLD"),
-    (27, OverbetBluffCatch, "OVERBET_BLUFF_CATCH"),
-    (
-        28,
-        RiverCheckToTurnAggressor,
-        "RIVER_CHECK_TO_TURN_AGGRESSOR"
-    ),
-    (29, FlopOopMicroDonkSuppress, "FLOP_OOP_MICRO_DONK_SUPPRESS"),
-    (30, PotCommitDecisionRescue, "POT_COMMIT_DECISION_RESCUE"),
-    (31, LowSprBluffSuppress, "LOW_SPR_BLUFF_SUPPRESS"),
-    (32, LowSprAirCallFold, "LOW_SPR_AIR_CALL_FOLD"),
-    (33, ShortStackNashPush, "SHORT_STACK_NASH_PUSH"),
-    (34, ShortStackBbIsoPush, "SHORT_STACK_BB_ISO_PUSH"),
-    (35, ShortStackBbFreeCheck, "SHORT_STACK_BB_FREE_CHECK"),
-    (36, ShortStackFold, "SHORT_STACK_FOLD"),
-    (37, ShortStackBb3BetShove, "SHORT_STACK_BB_3BET_SHOVE"),
-    (38, ShortStackBbFlatCall, "SHORT_STACK_BB_FLAT_CALL"),
-    (39, ShortStackPricedInCall, "SHORT_STACK_PRICED_IN_CALL"),
+    (PfDisciplineGuard, "PF_DISCIPLINE_GUARD"),
+    (PfButtonSteal, "PF_BUTTON_STEAL"),
+    (PfSbAggressorTrap, "PF_SB_AGGRESSOR_TRAP"),
+    (PassiveStationBoost, "PASSIVE_STATION_BOOST"),
+    (PotCommitEarly, "POT_COMMIT_EARLY"),
+    (PostNutValueFloor, "POST_NUT_VALUE_FLOOR"),
+    (RiverNutBlockerBluff, "RIVER_NUT_BLOCKER_BLUFF"),
+    (FlopWetSetValue, "FLOP_WET_SET_VALUE"),
+    (FlopValueCheckRaise, "FLOP_VALUE_CHECK_RAISE"),
+    (PostPolarizedValueSizing, "POST_POLARIZED_VALUE_SIZING"),
+    (RiverThinValueBet, "RIVER_THIN_VALUE_BET"),
+    (PostAllinBluffCap, "POST_ALLIN_BLUFF_CAP"),
+    (PostAirGutshotGuard, "POST_AIR_GUTSHOT_GUARD"),
+    (ShoveDefenseFold, "SHOVE_DEFENSE_FOLD"),
+    (RangeEquityShoveFold, "RANGE_EQUITY_SHOVE_FOLD"),
+    (PostSubgameReraiseCap, "POST_SUBGAME_RERAISE_CAP"),
+    (PostOverbetAllinCap, "POST_OVERBET_ALLIN_CAP"),
+    (PostRiverBluffCap, "POST_RIVER_BLUFF_CAP"),
+    (PostRiverOverbetCap, "POST_RIVER_OVERBET_CAP"),
+    (PotCommitTerminal, "POT_COMMIT_TERMINAL"),
+    (TurnDrawOddsFold, "TURN_DRAW_ODDS_FOLD"),
+    (FlopDrawOddsFold, "FLOP_DRAW_ODDS_FOLD"),
+    (PostPotControlCap, "POST_POT_CONTROL_CAP"),
+    (PostPairedFlushStraightCap, "POST_PAIRED_FLUSH_STRAIGHT_CAP"),
+    (ThreeFlushNoRaise, "THREE_FLUSH_NO_RAISE"),
+    (MultiwayAdapt, "MULTIWAY_ADAPT"),
+    (PostBarrelFold, "POST_BARREL_FOLD"),
+    (OverbetBluffCatch, "OVERBET_BLUFF_CATCH"),
+    (RiverCheckToTurnAggressor, "RIVER_CHECK_TO_TURN_AGGRESSOR"),
+    (FlopOopMicroDonkSuppress, "FLOP_OOP_MICRO_DONK_SUPPRESS"),
+    (PotCommitDecisionRescue, "POT_COMMIT_DECISION_RESCUE"),
+    (LowSprBluffSuppress, "LOW_SPR_BLUFF_SUPPRESS"),
+    (LowSprAirCallFold, "LOW_SPR_AIR_CALL_FOLD"),
+    (ShortStackNashPush, "SHORT_STACK_NASH_PUSH"),
+    (ShortStackBbIsoPush, "SHORT_STACK_BB_ISO_PUSH"),
+    (ShortStackBbFreeCheck, "SHORT_STACK_BB_FREE_CHECK"),
+    (ShortStackFold, "SHORT_STACK_FOLD"),
+    (ShortStackBb3BetShove, "SHORT_STACK_BB_3BET_SHOVE"),
+    (ShortStackBbFlatCall, "SHORT_STACK_BB_FLAT_CALL"),
+    (ShortStackPricedInCall, "SHORT_STACK_PRICED_IN_CALL"),
 );
 
 const _: () = assert!(GuardId::COUNT <= 64);
@@ -169,18 +161,27 @@ impl GuardSet {
         (self.0 & other.0) != 0
     }
 
+    /** Insert a single guard token (`"ALL"` sets all bits) into this `GuardSet`. */
+    pub fn insert_spec_token(&mut self, tok: &str) -> Result<bool, String> {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if trimmed.eq_ignore_ascii_case("ALL") {
+            *self = Self::ALL;
+            return Ok(true);
+        }
+        self.insert(GuardId::from_str(trimmed)?);
+        Ok(false)
+    }
+
     /** Parse a comma-separated list of guard reason codes (`"ALL"` enables all bits) */
     pub fn from_disable_spec(raw: &str) -> Result<Self, String> {
         let mut set = Self::EMPTY;
         for tok in raw.split(',') {
-            let trimmed = tok.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.eq_ignore_ascii_case("ALL") {
+            if set.insert_spec_token(tok)? {
                 return Ok(Self::ALL);
             }
-            set.insert(GuardId::from_str(trimmed)?);
         }
         Ok(set)
     }

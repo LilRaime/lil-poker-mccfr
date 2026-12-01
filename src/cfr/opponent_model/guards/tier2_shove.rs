@@ -5,13 +5,13 @@ use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{
     action_idx, allow_sub_tp_river_overbet_catch, first_action_idx, force_action,
 };
-use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
-    BUCKET_TRIPS_MIN, PostflopBucket, calculate_range_equity, nash_call_shove_max_bb,
-    preflop_strength_tier,
-};
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN,
+        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, PostflopBucket, calculate_range_equity,
+        preflop_strength_tier,
+    },
+    game::config::{ALL_IN, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
 };
 
 impl OpponentTracker {
@@ -44,9 +44,7 @@ impl OpponentTracker {
                 && ctx.to_call >= ctx.bb * 5
                 && (ctx.pot_odds >= 0.28 || (ctx.round >= ROUND_TURN && ctx.pot_odds >= 0.22)))
                 || (is_stack_commit_draw_bet
-                    && ctx
-                        .post_bucket
-                        .in_range(crate::cfr::abstraction::BUCKET_STRONG_DRAW_MIN as u8, 23))
+                    && ctx.post_bucket.in_range(BUCKET_STRONG_DRAW_MIN as u8, 23))
                 || (is_substantial_bet
                     && (ctx.to_call >= ctx.eff_allin_threshold
                         || (!ctx.can_raise && ctx.to_call >= ctx.bb * 5 && ctx.pot_odds >= 0.28)
@@ -62,7 +60,6 @@ impl OpponentTracker {
                             && ctx.is_paired_board
                             && (ctx.post_bucket.is_unpaired()
                                 || ctx.post_bucket.is_bare_weak_underpair())
-                            && ctx.to_call * 2 >= ctx.bb * 7
                             && ctx.pot_odds >= 0.24)
                         || (ctx.round == ROUND_FLOP && ctx.to_call >= ctx.bb * 20))));
         (is_shove_faced, is_stack_commit_draw_bet)
@@ -97,18 +94,8 @@ impl OpponentTracker {
     }
 
     fn apply_preflop_shove_rescue(probs: &mut [f64], ctx: &GuardContext<'_>) {
-        let is_multiway = ctx.active_opponents >= 2 && ctx.pot > ctx.to_call + ctx.bb * 3;
         let pf_tier = preflop_strength_tier(ctx.bucket);
-        let raw_max_nash_bb = nash_call_shove_max_bb(
-            ctx.bucket,
-            ctx.active_opponents,
-            ctx.is_known_maniac || ctx.is_extreme_shove_bot,
-        );
-        let max_nash_bb = if is_multiway {
-            (raw_max_nash_bb * 2) / 3
-        } else {
-            raw_max_nash_bb
-        };
+        let max_nash_bb = ctx.effective_nash_call_bb;
         let is_genuine_shove_or_short = ctx.is_allin_call
             || !ctx.can_raise
             || ctx.eff_stack_bb <= 18
@@ -117,15 +104,17 @@ impl OpponentTracker {
             && ctx.to_call < ctx.bb * 40
             && (pf_tier <= 3
                 || (is_genuine_shove_or_short
-                    && (pf_tier <= 5 || ctx.is_known_maniac || ctx.is_extreme_shove_bot)));
+                    && (pf_tier <= 5
+                        || ctx.profile.is_known_maniac
+                        || ctx.profile.is_extreme_shove_bot)));
 
         let should_rescue = if ctx.to_call >= ctx.bb * 40 {
-            ctx.bucket <= 1 || (ctx.is_known_maniac && pf_tier <= 2)
+            ctx.bucket <= 1 || (ctx.profile.is_known_maniac && pf_tier <= 2)
         } else {
             (pf_tier <= 1
                 || within_nash_rescue
                 || (is_genuine_shove_or_short
-                    && ctx.is_extreme_shove_bot
+                    && ctx.profile.is_extreme_shove_bot
                     && pf_tier <= 6
                     && ctx.pot_odds <= 0.46
                     && ctx.to_call < ctx.bb * 15))
@@ -134,13 +123,7 @@ impl OpponentTracker {
         if should_rescue && let Some(f_i) = action_idx(ctx.legal_actions, FOLD) {
             let f_w = probs[f_i];
             probs[f_i] = 0.0;
-            let rem = ctx.my_chips.saturating_sub(ctx.to_call);
-            let new_pot = ctx.pot + ctx.to_call;
-            let prefers_shove = !ctx.is_allin_call
-                && ctx.can_raise
-                && ctx.my_chips > ctx.to_call
-                && (rem * 20 < new_pot * 11
-                    || (ctx.eff_stack_bb <= 25 && ctx.to_call * 5 >= ctx.my_chips * 2));
+            let prefers_shove = ctx.is_preflop_commit_call && ctx.can_raise;
             let order: &[u8] = if prefers_shove {
                 &[ALL_IN, CALL_CHECK]
             } else {
@@ -153,22 +136,12 @@ impl OpponentTracker {
     }
 
     fn is_preflop_shove_trash(ctx: &GuardContext<'_>) -> bool {
-        let is_multiway = ctx.active_opponents >= 2 && ctx.pot > ctx.to_call + ctx.bb * 3;
         let pf_tier = preflop_strength_tier(ctx.bucket);
-        let raw_max_call_bb = nash_call_shove_max_bb(
-            ctx.bucket,
-            ctx.active_opponents,
-            ctx.is_known_maniac || ctx.is_extreme_shove_bot,
-        );
-        let max_call_bb = if is_multiway {
-            (raw_max_call_bb * 2) / 3
-        } else {
-            raw_max_call_bb
-        };
+        let max_call_bb = ctx.effective_nash_call_bb;
         if ctx.pot_odds <= 0.22 || (ctx.pot_odds <= 0.26 && pf_tier <= 7) {
             false
         } else if ctx.to_call >= ctx.bb * 40 {
-            if ctx.is_known_maniac {
+            if ctx.profile.is_known_maniac {
                 pf_tier > 2
             } else if ctx.active_opponents >= 2 {
                 ctx.bucket > 1
@@ -176,7 +149,7 @@ impl OpponentTracker {
                 !(ctx.bucket <= 2 || ctx.bucket == 13)
             }
         } else if ctx.to_call >= ctx.eff_allin_threshold {
-            if ctx.is_known_maniac {
+            if ctx.profile.is_known_maniac {
                 pf_tier > 2
             } else if ctx.active_opponents == 1 {
                 pf_tier > 1 && ctx.bucket != 3 && ctx.bucket != 14
@@ -187,9 +160,9 @@ impl OpponentTracker {
             ctx.to_call > max_call_bb * ctx.bb
         } else if ctx.to_call <= max_call_bb * ctx.bb && pf_tier <= 5 {
             false
-        } else if ctx.is_extreme_shove_bot && ctx.pot_odds <= 0.46 {
+        } else if ctx.profile.is_extreme_shove_bot && ctx.pot_odds <= 0.46 {
             pf_tier > 6
-        } else if ctx.is_known_maniac {
+        } else if ctx.profile.is_known_maniac {
             pf_tier > 5
         } else {
             pf_tier >= 5
@@ -197,15 +170,7 @@ impl OpponentTracker {
     }
 
     fn is_river_shove_trash(&self, ctx: &GuardContext<'_>) -> bool {
-        let pre_pot = (ctx.pot - ctx.to_call).max(1);
-        let is_dry_short_spr_river_bet = ctx.to_call < ctx.bb * 10
-            && ctx.pot_odds <= 0.33
-            && ctx.to_call <= pre_pot
-            && !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_dangerous_board
-            && !ctx.is_four_board_danger;
-        let min_river_shove_bucket = if ctx.is_overbet_bluffer {
+        let min_river_shove_bucket = if ctx.profile.is_overbet_bluffer {
             if ctx.to_call >= ctx.bb * 25
                 && ctx.pot_odds >= 0.32
                 && !allow_sub_tp_river_overbet_catch(self, ctx)
@@ -216,10 +181,10 @@ impl OpponentTracker {
             } else {
                 34
             }
-        } else if ctx.is_known_maniac {
+        } else if ctx.profile.is_known_maniac {
             BUCKET_TOP_PAIR_MIN
         } else if ctx.hole.is_some() && ctx.board.is_some() {
-            if is_dry_short_spr_river_bet {
+            if ctx.is_dry_short_spr_river_bet {
                 PostflopBucket::CLEAN_MID_PAIR_MIN as usize
             } else {
                 PostflopBucket::DRY_WEAK_TOP_PAIR as usize
@@ -230,10 +195,10 @@ impl OpponentTracker {
         ctx.bucket < min_river_shove_bucket
             || (ctx.to_call >= ctx.bb * 25
                 && ctx.pot_odds >= 0.35
-                && !ctx.is_known_maniac
-                && !ctx.is_overbet_bluffer
+                && !ctx.profile.is_known_maniac
+                && !ctx.profile.is_overbet_bluffer
                 && (ctx.is_paired_board || ctx.is_three_flush)
-                && ctx.bucket <= 66)
+                && ctx.post_bucket.as_u8() <= PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX)
             || (ctx.is_four_flush_board && ctx.bucket <= BUCKET_FLUSH_MIN)
             || (ctx.is_four_straight_board && ctx.bucket < BUCKET_STRAIGHT_MIN)
     }
@@ -260,8 +225,10 @@ impl OpponentTracker {
 
         if draw_can_call_shove {
             false
-        } else if (ctx.is_known_maniac || ctx.is_overbet_bluffer) && !ctx.is_three_flush {
-            let min_b = if ctx.is_overbet_bluffer {
+        } else if (ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer)
+            && !ctx.is_three_flush
+        {
+            let min_b = if ctx.profile.is_overbet_bluffer {
                 if ctx.round == ROUND_FLOP {
                     if ctx.to_call >= ctx.bb * 25 && ctx.pot_odds >= 0.36 {
                         37
@@ -280,19 +247,17 @@ impl OpponentTracker {
                 PostflopBucket::MID_PAIR_REDRAW as usize
             };
             ctx.bucket < min_b
-                || (is_stack_commit_draw_bet && pb.is_non_nut_draw())
                 || (ctx.round == ROUND_TURN
                     && ctx.is_paired_board
                     && ctx.bucket < BUCKET_OVERPAIR_MIN
                     && ctx.to_call >= ctx.bb * 15
-                    && !ctx.is_overbet_bluffer)
+                    && !ctx.profile.is_overbet_bluffer)
         } else {
             (ctx.is_three_flush && ctx.bucket <= BUCKET_OVERPAIR_MIN)
                 || (ctx.round == ROUND_TURN
                     && ctx.is_paired_board
                     && pb.as_u8() < PostflopBucket::HIGH_VULNERABLE_OVERPAIR)
                 || ctx.bucket < BUCKET_TOP_PAIR_MIN
-                || (is_stack_commit_draw_bet && pb.is_non_nut_draw())
                 || (ctx.round == ROUND_TURN
                     && pb.in_range(
                         BUCKET_TOP_PAIR_MIN as u8,
@@ -321,8 +286,8 @@ impl OpponentTracker {
         };
         let heavy_range = ctx.pot_odds >= 0.36
             && ctx.to_call >= ctx.bb * 12
-            && !ctx.is_known_maniac
-            && !ctx.is_overbet_bluffer;
+            && !ctx.profile.is_known_maniac
+            && !ctx.profile.is_overbet_bluffer;
         let range_eq = calculate_range_equity(h, b, obs_vpip, heavy_range, ctx.active_opponents);
         let eq_margin = if ctx.round == ROUND_RIVER { 0.06 } else { 0.08 };
         if range_eq + eq_margin < ctx.pot_odds && ctx.bucket < BUCKET_TRIPS_MIN {

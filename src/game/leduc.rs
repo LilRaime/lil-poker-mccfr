@@ -2,8 +2,10 @@
  * Leduc Poker game implementation (2 players, 6-card deck).
  * Actions: 0 = Fold, 1 = Call/Check, 2 = Raise.
  */
-use crate::game::card::{ALL_CARDS, Card};
-use crate::game::holdem::RoundHistory;
+use crate::game::{
+    card::{ALL_CARDS, Card},
+    holdem::RoundHistory,
+};
 use rand::seq::SliceRandom;
 
 pub const FOLD: u8 = 0;
@@ -218,15 +220,17 @@ impl LeducGame {
         self
     }
 
-    fn resolve_showdown(&mut self) {
-        let pot = self.contributions[0] + self.contributions[1];
-        let board_rank = self
-            .board
-            .expect("showdown requires a dealt board card")
-            .rank;
-
-        let rank0 = self.hole[0].rank;
-        let rank1 = self.hole[1].rank;
+    /** Compute terminal showdown returns for `[player 0, player 1]` given hole cards, board, and contributions. */
+    pub fn showdown_returns(
+        hole0: Card,
+        hole1: Card,
+        board: Card,
+        contributions: [i32; 2],
+    ) -> [f64; 2] {
+        let pot = contributions[0] + contributions[1];
+        let board_rank = board.rank;
+        let rank0 = hole0.rank;
+        let rank1 = hole1.rank;
 
         let pair0 = rank0 == board_rank;
         let pair1 = rank1 == board_rank;
@@ -249,14 +253,19 @@ impl LeducGame {
         match winner {
             Some(w) => {
                 let loser = 1 - w;
-                self.returns[w] = (pot - self.contributions[w]) as f64;
-                self.returns[loser] = -(self.contributions[loser]) as f64;
+                let mut rets = [0.0; 2];
+                rets[w] = (pot - contributions[w]) as f64;
+                rets[loser] = -(contributions[loser]) as f64;
+                rets
             }
-            None => {
-                self.returns[0] = 0.0;
-                self.returns[1] = 0.0;
-            }
+            None => [0.0, 0.0],
         }
+    }
+
+    fn resolve_showdown(&mut self) {
+        let board = self.board.unwrap_or(self.board_card);
+        self.returns =
+            Self::showdown_returns(self.hole[0], self.hole[1], board, self.contributions);
         self.terminal = true;
     }
 }

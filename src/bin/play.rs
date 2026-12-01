@@ -5,10 +5,9 @@
  */
 
 use clap::Parser;
-use lil_poker_mccfr::sim::OpponentArchetype;
-use lil_poker_mccfr::sim::holdem::{HoldemBenchmarkConfig, run_holdem_benchmark};
-use lil_poker_mccfr::sim::leduc::{
-    load_strategy, run_episodes_log_mode, run_human_mode, run_watch_mode,
+use lil_poker_mccfr::sim::{
+    HoldemBenchmarkConfig, OpponentArchetype, load_strategy, resolve_holdem_strategy_path,
+    run_episodes_log_mode, run_holdem_benchmark, run_human_mode, run_watch_mode,
 };
 
 #[derive(Parser, Debug)]
@@ -60,17 +59,9 @@ fn main() {
 
     if args.game == "holdem" {
         /* Default holdem strategy path if the user didn't override it. */
-        let holdem_strategy_path = if args.strategy == "models/leduc_strategy.json" {
-            if std::path::Path::new("models/holdem_abstract_strategy.bin").exists() {
-                "models/holdem_abstract_strategy.bin".to_string()
-            } else if std::path::Path::new("models/holdem_strategy_distilled.bin").exists() {
-                "models/holdem_strategy_distilled.bin".to_string()
-            } else {
-                "models/holdem_abstract_strategy.json".to_string()
-            }
-        } else {
-            args.strategy.clone()
-        };
+        let holdem_strategy_path = resolve_holdem_strategy_path(
+            (args.strategy != "models/leduc_strategy.json").then_some(args.strategy.as_str()),
+        );
         let _ = run_holdem_benchmark(&HoldemBenchmarkConfig {
             strategy_path: &holdem_strategy_path,
             total_episodes: args.hands,

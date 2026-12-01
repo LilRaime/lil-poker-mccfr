@@ -5,13 +5,18 @@
 mod postflop;
 mod preflop;
 
-use crate::game::config::{CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN};
-use crate::game::holdem::{Card, Rank, Suit};
+use crate::{
+    cfr::{StrategySource, fallback::RefStrategyMap},
+    game::{
+        config::{CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
+        holdem::{Card, Rank, Suit},
+    },
+};
 use rand::RngExt;
 use std::collections::HashMap;
 
 use postflop::{flop_likelihood, monotone_texture_multiplier, river_likelihood, turn_likelihood};
-use preflop::{preflop_prior_weight, style_width_multiplier};
+use preflop::{precompute_preflop_prior_table, style_width_multiplier};
 
 pub const NUM_HOLE_COMBOS: usize = 1326;
 
@@ -198,47 +203,25 @@ fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
         )
     };
 
-    let flop_actions = collect_target_actions(
-        history.actions_in_round(1),
-        ROUND_FLOP,
-        round,
-        target_player,
-        active_player,
-    );
-    let max_opp_raise_flop = flop_actions
-        .iter()
-        .copied()
-        .filter(|&a| a >= RAISE_MIN)
-        .max()
-        .unwrap_or(0);
-
-    let turn_actions = collect_target_actions(
-        history.actions_in_round(2),
-        ROUND_TURN,
-        round,
-        target_player,
-        active_player,
-    );
-    let max_opp_raise_turn = turn_actions
-        .iter()
-        .copied()
-        .filter(|&a| a >= RAISE_MIN)
-        .max()
-        .unwrap_or(0);
-
-    let river_actions = collect_target_actions(
-        history.actions_in_round(3),
-        ROUND_RIVER,
-        round,
-        target_player,
-        active_player,
-    );
-    let max_opp_raise_river = river_actions
-        .iter()
-        .copied()
-        .filter(|&a| a >= RAISE_MIN)
-        .max()
-        .unwrap_or(0);
+    let collect_street = |round_idx: usize, street_round: u8| {
+        let acts = collect_target_actions(
+            history.actions_in_round(round_idx),
+            street_round,
+            round,
+            target_player,
+            active_player,
+        );
+        let max_raise = acts
+            .iter()
+            .copied()
+            .filter(|&a| a >= RAISE_MIN)
+            .max()
+            .unwrap_or(0);
+        (acts, max_raise)
+    };
+    let (flop_actions, max_opp_raise_flop) = collect_street(1, ROUND_FLOP);
+    let (turn_actions, max_opp_raise_turn) = collect_street(2, ROUND_TURN);
+    let (_, max_opp_raise_river) = collect_street(3, ROUND_RIVER);
 
     let flop_street_had_bet = history.actions_in_round(1).iter().any(|&a| a >= RAISE_MIN);
     let turn_street_had_bet = history.actions_in_round(2).iter().any(|&a| a >= RAISE_MIN);
@@ -299,19 +282,17 @@ impl OpponentReachDistribution {
         req: &ReachRequest<'_>,
         history: &H,
     ) -> Self {
-        Self::build_with_strategy::<H, Vec<f64>>(req, history, None)
+        Self::build_with_source::<H, RefStrategyMap<'_, Vec<f64>>>(req, history, None)
     }
 
-    /** Target-player reach distribution builder avoiding active-street actor inversion.
-     * `target_player`: seat (0=SB, 1=BB) whose hand distribution is built.
-     * `active_player`: seat currently about to act at the root node. */
-    pub fn build_with_strategy<
+    /** Target-player reach distribution builder accepting any `StrategySource` (string map or compact table). */
+    pub fn build_with_source<
         H: crate::cfr::abstraction::HistoryActions + ?Sized,
-        V: AsRef<[f64]>,
+        S: StrategySource + ?Sized,
     >(
         req: &ReachRequest<'_>,
         history: &H,
-        strategy_map: Option<&HashMap<String, V>>,
+        strategy_source: Option<&S>,
     ) -> Self {
         use crate::cfr::abstraction::{preflop_bucket, preflop_strength_tier};
 
@@ -344,15 +325,15 @@ impl OpponentReachDistribution {
             req.active_player,
             req.opp_aggression,
         );
+        let pf_priors = precompute_preflop_prior_table(strategy_source, req.target_player, &ctx);
         let mut sum_w = 0.0f64;
 
         for i in 0..rem_len {
             for j in (i + 1)..rem_len {
                 let cand = [req.remaining_deck[i], req.remaining_deck[j]];
-                let (pf_idx, pf_name) = preflop_bucket(cand[0], cand[1]);
+                let (pf_idx, _) = preflop_bucket(cand[0], cand[1]);
 
-                let pf_weight =
-                    preflop_prior_weight(pf_idx, pf_name, strategy_map, req.target_player, &ctx);
+                let pf_weight = pf_priors[pf_idx];
                 let flop_weight = flop_likelihood(cand, req.board, req.round, &ctx);
                 let turn_weight = turn_likelihood(cand, req.board, req.round, &ctx);
                 let river_weight = river_likelihood(cand, req.board, req.round, &ctx);
@@ -469,19 +450,48 @@ impl OpponentReachDistribution {
         }
     }
 
+    /** Target-player reach distribution builder avoiding active-street actor inversion.
+     * `target_player`: seat (0=SB, 1=BB) whose hand distribution is built.
+     * `active_player`: seat currently about to act at the root node. */
+    pub fn build_with_strategy<
+        H: crate::cfr::abstraction::HistoryActions + ?Sized,
+        V: AsRef<[f64]> + Sync,
+    >(
+        req: &ReachRequest<'_>,
+        history: &H,
+        strategy_map: Option<&HashMap<String, V>>,
+    ) -> Self {
+        let adapted = strategy_map.map(RefStrategyMap);
+        Self::build_with_source(req, history, adapted.as_ref())
+    }
+
     /** Build posterior reach distribution carrying forward earlier-street weights (`Flop -> Turn -> River`)
      * when `prior_reach` matches the same hand and board prefix without stale prior-street actions. */
     pub fn build_with_prior<
         H: crate::cfr::abstraction::HistoryActions + ?Sized,
-        V: AsRef<[f64]>,
+        V: AsRef<[f64]> + Sync,
     >(
         req: &ReachRequest<'_>,
         history: &H,
         strategy_map: Option<&HashMap<String, V>>,
         prior_reach: Option<&CachedStreetReach>,
     ) -> Self {
+        let adapted = strategy_map.map(RefStrategyMap);
+        Self::build_with_source_prior(req, history, adapted.as_ref(), prior_reach)
+    }
+
+    /** Carries forward earlier-street posterior reach weights using any `StrategySource`. */
+    pub fn build_with_source_prior<
+        H: crate::cfr::abstraction::HistoryActions + ?Sized,
+        S: StrategySource + ?Sized,
+    >(
+        req: &ReachRequest<'_>,
+        history: &H,
+        strategy_source: Option<&S>,
+        prior_reach: Option<&CachedStreetReach>,
+    ) -> Self {
         let Some(prev) = prior_reach else {
-            return Self::build_with_strategy(req, history, strategy_map);
+            return Self::build_with_source(req, history, strategy_source);
         };
         let prev_round_stale = prev.round >= ROUND_FLOP
             && prev.round_actions_len.is_some_and(|saved| {
@@ -496,7 +506,7 @@ impl OpponentReachDistribution {
             || req.board.len() < prev.board_len
             || req.board[..prev.board_len] != prev.board_prefix[..prev.board_len]
         {
-            return Self::build_with_strategy(req, history, strategy_map);
+            return Self::build_with_source(req, history, strategy_source);
         }
 
         let num_combos = rem_len * (rem_len - 1) / 2;

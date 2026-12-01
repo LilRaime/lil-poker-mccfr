@@ -1,13 +1,15 @@
 /*! Parallel External Sampling MCCFR with CFR+ for Leduc Poker. */
 use dashmap::DashMap;
+use rand::SeedableRng;
 use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use crate::cfr::node::InfosetNode;
-use crate::game::leduc::{LeducGame, NUM_ACTIONS};
+use crate::{
+    cfr::{InfosetNode, holdem_mccfr::sample_action_buf},
+    game::leduc::{LeducGame, NUM_ACTIONS},
+};
 
 pub struct MCCFRSolver {
     pub nodes: Arc<DashMap<String, Arc<InfosetNode>>>,
@@ -48,7 +50,6 @@ impl MCCFRSolver {
 
         let nodes = Arc::clone(&self.nodes);
         let chunk_size = if log_every > 0 { log_every } else { iterations };
-        let width = iterations.to_string().len();
         let mut done = 0u64;
         let total_iter_f64 = iterations as f64;
 
@@ -80,17 +81,14 @@ impl MCCFRSolver {
             done = batch_end;
 
             if log_every > 0 {
-                eprint!(
-                    "\r  [{:>width$}/{}] nodes={}",
-                    done,
-                    iterations,
-                    nodes.len(),
-                    width = width,
+                tracing::info!(
+                    done = done,
+                    total = iterations,
+                    nodes = nodes.len(),
+                    "Leduc MCCFR training progress"
                 );
             }
         }
-
-        eprintln!();
     }
 
     fn traverse(
@@ -114,27 +112,8 @@ impl MCCFRSolver {
         let mut key_buf = String::with_capacity(16);
         game.infoset_key_buf(curr_player, &mut key_buf);
         let node = self.get_node(&key_buf);
-        let mut strategy = [0.0f64; crate::cfr::node::MAX_ACTIONS];
-        node.get_strategy_buf(&mut strategy);
-
-        let mut legal_probs = [0.0f64; NUM_ACTIONS];
-        let mut prob_sum = 0.0f64;
-        for i in 0..n {
-            let p = strategy[actions[i] as usize];
-            legal_probs[i] = p;
-            prob_sum += p;
-        }
-        if prob_sum > 0.0 {
-            let inv_sum = 1.0 / prob_sum;
-            for p in legal_probs.iter_mut().take(n) {
-                *p *= inv_sum;
-            }
-        } else {
-            let uniform = 1.0 / n as f64;
-            for p in legal_probs.iter_mut().take(n) {
-                *p = uniform;
-            }
-        }
+        let mut legal_probs = [0.0f64; crate::cfr::node::MAX_ACTIONS];
+        node.get_legal_strategy_buf(&actions[..n], &mut legal_probs);
 
         if curr_player == updating_player {
             let mut action_utils = [0.0f64; NUM_ACTIONS];
@@ -181,18 +160,4 @@ impl MCCFRSolver {
             })
             .collect()
     }
-}
-
-/** Sample an index from a probability distribution. */
-#[inline(always)]
-fn sample_action_buf(probs: &[f64], rng: &mut SmallRng) -> usize {
-    let r: f64 = rng.random();
-    let mut cumulative = 0.0;
-    for (i, &p) in probs.iter().enumerate() {
-        cumulative += p;
-        if r < cumulative {
-            return i;
-        }
-    }
-    probs.len().saturating_sub(1)
 }

@@ -15,18 +15,21 @@ mod tier1_boosts;
 mod tier2_caps;
 mod tier2_preflop;
 mod tier2_shove;
+pub mod tuning;
 
 use super::tracker::OpponentTracker;
 use crate::game::config::ROUND_TURN;
 pub(super) use context::{GuardContext, GuardInput};
 pub use guard_id::{GuardId, GuardSet, GuardSetIter};
 pub(super) use helpers::{
-    action_idx, apply_pot_commit_rescue, drain_action_frac, first_action_idx, force_action,
-    zero_and_sum,
+    action_idx, apply_pot_commit_rescue, drain_action_frac, drain_where_frac, first_action_idx,
+    force_action, zero_and_sum,
 };
 pub(super) use shared_postflop::{
-    is_turn_commit_underpair_fold, is_turn_paired_or_flush_underpair_fold,
+    is_turn_commit_underpair_fold, is_turn_heavy_mid_pair_fold,
+    is_turn_paired_or_flush_underpair_fold,
 };
+pub use tuning::GuardTuning;
 
 impl OpponentTracker {
     pub(super) fn apply_preflop_and_postflop_guards(
@@ -54,9 +57,11 @@ impl OpponentTracker {
 
         /* Multi-Way Table Adaptation (3 to 6 players active) — runs BEFORE Tier 3 so terminal
          * pot-commitment rescues cannot be overwritten by multi-way folds */
-        if ctx.active_opponents >= 2 {
+        if ctx.active_opponents >= 2
+            && self.is_guard_enabled(GuardId::MultiwayAdapt)
+            && Self::apply_multiway_adaptation(probs, &ctx)
+        {
             reasons.insert(GuardId::MultiwayAdapt);
-            Self::apply_multiway_adaptation(probs, &ctx);
         }
 
         /* Priority Tier 3: Terminal Barrel Defense & Unconditional Pot-Commitment */

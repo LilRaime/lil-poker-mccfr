@@ -8,14 +8,14 @@ Technical reference for the solving algorithms, lock-free training architecture,
 
 ## 1. Counterfactual Regret Minimization (MCCFR, DCFR & RBP)
 
-The Texas Hold'em blueprint solver (`src/cfr/holdem_mccfr.rs`) implements **Parallel External Sampling MCCFR** with **Discounted CFR (DCFR)** and **Regret-Based Pruning (RBP)**.
+The Texas Hold'em blueprint solver (`src/cfr/holdem_mccfr.rs`, with checkpoint/export I/O in `src/cfr/checkpoint.rs`) implements **Parallel External Sampling MCCFR** with **Discounted CFR (DCFR)** and **Regret-Based Pruning (RBP)**.
 
 ### Paired External Sampling
 * In each sampled episode, nine non-repeating cards (2 hole cards per player + 5 board runout cards) are dealt via a single 64-bit bitmask (`deal_9_cards` in `src/cfr/train_state.rs`).
 * Whenever possible, `P0` and `P1` updates share the same `EpisodeCtx` (precomputed buckets, flop texture, and lazy showdown cache), eliminating redundant card deals and repeated 7-card evaluations across paired traversals.
 * During traversal of the updating player's nodes, all non-pruned legal actions are explored and atomic regret sums are updated (`f64` utilities scaled by `SCALE_F64 = 1_000_000.0` into `AtomicI64`); at opponent nodes, a single action is sampled proportionally to current regret-matched probabilities while accumulating weighted average strategy sums.
 
-### Discounted CFR (Pluribus Schedule)
+### Discounted CFR (Pluribus Schedule) & Delayed Averaging
 When `--dcfr` is enabled (the default), the solver applies epoch-based polynomial discounting (Brown & Sandholm 2019) across all visited infosets every `dcfr_epoch = (iterations / 20).clamp(50_000, 10_000_000)` iterations:
 
 $$
@@ -23,14 +23,14 @@ $$
 $$
 
 $$
-\text{Negative regret discount} = \max\left(\frac{t}{t + 1}, 0.75\right)
+\text{Negative regret discount} = \max\left(\frac{t}{t + 1}, f\right), \qquad f = \text{dcfr\_neg\_floor} \in [0.0, 1.0]\ (\text{default } 0.0)
 $$
 
 $$
 \text{Strategy sum discount} = \left(\frac{t}{t + 1}\right)^\gamma, \qquad \gamma = 2.0
 $$
 
-This clears early-iteration variance without needing hard warmup resets (when `--dcfr false` is passed, classic linear CFR+ weighting with non-negative regret clamping is used instead).
+This clears early-iteration variance without needing hard warmup resets (`--dcfr-neg-floor` defaults to `0.0` for standard $\frac{t}{t+1}$ negative-regret decay, and when `--dcfr false` is passed, classic linear CFR+ weighting with non-negative regret clamping is used instead). Optionally, `--strategy-delay-frac` (`0.0..=0.5`, default `0.0`) sets `iter_weight = 0.0` during the initial fraction of iterations to skip noisy early strategy-sum accumulation with zero hot-path overhead.
 
 ### Regret-Based Pruning (RBP)
 When `--pruning` and `--dcfr` are active past the warmup window (`(total_target / 20).clamp(1_000, 500_000)` iterations), RBP stochastically skips 95% of deeply negative branches:
@@ -41,10 +41,11 @@ When `--pruning` and `--dcfr` are active past the warmup window (`(total_target 
 
 ## 2. Lock-Free Training Data Structures
 
-All blueprint training optimizations are **lossless**—hand evaluation, abstraction buckets, infoset keys/hashes, `f64` utilities, and `.bin` / `.ckpt` formats remain bit-compatible.
+All blueprint training optimizations are **lossless**—hand evaluation, abstraction buckets, infoset keys/hashes, `f64` utilities, and native streaming `.bin` (`LPST0001`) / raw `.ckpt` (`LPCK0001`) formats remain bit-compatible, alongside compact quantized `.cbin` (`LPCM0002` sorted SoA `u64` FNV-1a hash + `[u16; 6]` probabilities, `20` bytes/infoset with zero-copy `mmap` and embedded `StrategyLookupIndex`).
 
-### Structure-of-Arrays `FlatInfosetTable` (`src/cfr/flat_table.rs`)
+### Structure-of-Arrays `FlatInfosetTable` & Preflop Delta Batching (`src/cfr/flat_table.rs`, `src/cfr/holdem_mccfr.rs`)
 * **Cache-Line Separation**: Splits hot training arrays into independent 64-byte aligned arrays: `regret_slots: [RegretSlot]` (`hash: AtomicU64`, `regret_sum: [AtomicI64; 6]`) and `strat_slots: [StratSlot]` (`strategy_sum: [AtomicI64; 6]`), avoiding false cache-line sharing and keeping unused strategy bytes out of updating-player traversal cache lines.
+* **Thread-Local Preflop Batching**: `PreflopBatchBuffer` buffers `ROUND_PREFLOP` regret/strategy updates locally per worker thread and flushes deltas every `64` episodes (`PREFLOP_BATCH_FLUSH_INTERVAL`), cutting atomic cache-line contention on shared preflop slots under high thread counts.
 * **Open Addressing + Overflow**: Zero-page lazy-allocated flat slots probed linearly up to `MAX_PROBE`, with `overflow: DashMap<u64, InfosetEntry>` as an append-only fallback for rare probe saturation.
 * **Sharded Discounting**: New slot indices are appended to lock-sharded vectors (`occupied_shards`), allowing Rayon threads to discount only active slots during DCFR epochs.
 * **Cold Key Storage**: String infoset keys (`P:...`, `S15|...`) are stored out-of-band in `keys: DashMap<usize, (u64, String)>` for serialization and diagnostics, never touched on hit paths.
@@ -113,11 +114,12 @@ $$
 
 ## 5. Real-Time Subgame Search, Safe Resolving & Action Translation
 
-### Depth-Limited Subgame Solver (`src/cfr/subgame/`)
-At `ROUND_TURN`, `ROUND_RIVER`, and `ROUND_FLOP` pots $\ge 4\text{ BB}$ in Heads-Up play (`SUBGAME_FLOP_TRIGGER_POT`, covering single-raised pots with a 1-street depth cap and `0.90×` fast budget when `< 8 BB`), `SubgameSolver` solves a localized depth-limited CFR+ tree:
+### Depth-Limited Subgame & Exact River Solvers (`src/cfr/subgame/`)
+In Heads-Up play, `SubgameSolver` triggers at `ROUND_TURN`, `ROUND_RIVER`, and `ROUND_FLOP` pots $\ge 8\text{ BB}$ (`SUBGAME_FLOP_TRIGGER_POT`), dispatching either to the exact deterministic River solver or the depth-limited Flop/Turn CFR+ solver (when `< 8 BB` SRP Flop spots are invoked directly, a 1-street depth cap and `0.90×` fast budget apply when `to_call == 0`):
+* **Exact Deterministic Vectorized River CFR+ Solver** (`src/cfr/subgame/river.rs`): On 5-card `ROUND_RIVER` nodes, `solve_exact_river` compresses opponent and non-clairvoyant hero ranges into at most `MAX_RIVER_BUCKETS = 16` score-quantile buckets while preserving Hero's exact private hand in slot `0`, precomputes exact showdown win/lose matrices, prunes non-root deep re-raise branches (`raises_this_round >= 2`) to fold/call/largest raise, and runs `(effective_iterations / 5).clamp(40, 160)` zero-allocation vectorized CFR+ sweeps with a 25% linear burn-in.
 * **Bayesian Opponent Reach Ranges & Cross-Street Carryover**: `OpponentReachDistribution` initializes priors from preflop action lines (limp, open, 3-bet) adapted by observed VPIP/PFR and updates weights across postflop streets, textures, and bet sizes. Solved `CachedReach` distributions carry forward across Flop $\to$ Turn $\to$ River transitions via `RoundTracker`, and `OppStreetProfile` enables street-specific opponent node locking for fold/raise/overbet-bluff tendencies.
-* **Symmetry & Anti-Leakage**: When updating Hero, root hands alternate between exact private hole cards and `hero_reach`; when updating Opponent, Hero hole cards are always sampled from `hero_reach` so Opponent cannot learn a clairvoyant counter-strategy.
-* **Pluribus-Style `4 × 4` Multi-Policy Continuation Leaves** (`src/cfr/subgame/traversal.rs`): At depth-limited Flop/Turn cutoffs, both players select simultaneously over 4 continuation policies (`balanced`, `tight-fold`, `station-call`, `aggressive`) initialized from `opp_prior_bias` and `OppStreetProfile`. The zero-sum leaf evaluator models future realization (`IP 1.08×` vs `OOP 0.92×`), turn strong-draw implied odds (`buckets 15..=27`), and river nut-blocker bluffing propensities (`buckets 88..=90`).
+* **Depth-Limited Flop/Turn CFR+, Symmetry & Burn-In** (`src/cfr/subgame/solver.rs`, `src/cfr/subgame/traversal.rs`): When updating Hero, root hands alternate between exact private hole cards and `hero_reach`; when updating Opponent, Hero hole cards are always sampled from `hero_reach` so Opponent cannot learn a clairvoyant counter-strategy. `run_worker_iterations` uses a 20% burn-in (when `num_iters >= 20`) with linear strategy weighting afterwards, and fans out across threads when `effective_iterations >= 600`.
+* **Pluribus-Style `4 × 4` Multi-Policy Continuation Leaves** (`src/cfr/subgame/leaf.rs`): At depth-limited Flop/Turn cutoffs, both players select simultaneously over 4 continuation policies (`balanced`, `tight-fold`, `station-call`, `aggressive`) initialized from `opp_prior_bias` and `OppStreetProfile`. The zero-sum leaf evaluator models future realization (`IP 1.08×` vs `OOP 0.92×`), turn strong-draw implied odds (`buckets 15..=27`), and river nut-blocker bluffing propensities (`buckets 88..=90`).
 * **Adaptive Iteration Budget**:
 
 $$
@@ -127,17 +129,21 @@ $$
 | Factor | Condition | Multiplier |
 | :--- | :--- | :---: |
 | Pot ≤ 6 BB | Small pot (`SUBGAME_POT_XS`) | `0.55×` |
-| HU SRP Flop < 8 BB | Fast Flop depth-1 solve | `0.90×` |
+| HU SRP Flop < 8 BB | Fast Flop depth-1 solve (`to_call == 0`) | `0.90×` |
 | Pot ≥ 20% / 40% / 80% stack | `SUBGAME_POT_SM` / `MD` / `LG` | `1.25×` / `1.6×` / `2.2×` |
 | Street | `ROUND_TURN` / `ROUND_RIVER` | `1.1×` / `1.35×` |
 | Bet pressure | `to_call >= 10 BB` (`SUBGAME_BET_PRESSURE`) | `1.25×` |
 
 Results are clamped to `[max(100, base / 3).min(base), max(base * 3, 6000)]`.
 
-### Safe Resolving (Burch et al. 2014)
-To prevent out-of-distribution exploitation, `finalize_root_strategy` blends subgame CFR+ policies with GTO-aligned heuristic fallbacks (`src/cfr/fallback/heuristic.rs`):
-* **Standard made hands & strong draws**: `88%` subgame solved / `12%` GTO fallback.
-* **Air & weak board-pair holdings** (`bucket < BUCKET_STRONG_DRAW_MIN` or `bucket` `28..=29`): zeroes `ALL_IN` (and all raises when facing a bet), then blends `65%` solved / `35%` fallback when `to_call == 0`, or `40%` solved / `60%` fallback when facing a bet.
+### Safe Resolving (`src/cfr/subgame/root.rs`, Burch et al. 2014)
+To prevent out-of-distribution exploitation, `finalize_root_strategy` blends subgame CFR+ policies with blueprint/GTO fallback distributions (`src/cfr/fallback/heuristic.rs`):
+* **Exact River (`is_exact_river = true`)**:
+  * Standard made hands & strong draws: `95%` solved / `5%` fallback.
+  * Air & weak board-pair holdings (`bucket < BUCKET_STRONG_DRAW_MIN`, `BUCKET_WEAK_PAIR_MIN`, or `THREE_FLUSH_BOTTOM_PAIR`): zeroes `ALL_IN` (and all raises when facing a bet with air/`BUCKET_WEAK_PAIR_MIN`), then blends `85%` solved / `15%` fallback when `to_call == 0`, `96%` solved / `4%` fallback when `solved[FOLD] >= fallback[FOLD]`, or `75%` solved / `25%` fallback otherwise.
+* **Depth-Limited Flop & Turn (`is_exact_river = false`)**:
+  * Standard made hands & strong draws: `88%` solved / `12%` fallback.
+  * Air & weak board-pair holdings: applies the same raise/`ALL_IN` clamping, then blends `65%` solved / `35%` fallback when `to_call == 0`, or `40%` solved / `60%` fallback when facing a bet.
 
 ### Pseudo-Harmonic Action Translation (`src/live/protocol.rs`, `src/live/decision.rs`)
 Off-tree continuous opponent bet sizes $x \in [A, B]$ between adjacent discrete game-tree sizes $A$ and $B$ map probabilistically to preserve pot-odds expectation (Ganzfried & Sandholm 2013):

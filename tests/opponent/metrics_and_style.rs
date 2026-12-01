@@ -1,13 +1,17 @@
-use super::{LEGAL_FULL, LEGAL_OPEN, board, hole, make_passive_station};
-use lil_poker_mccfr::cfr::abstraction::PostflopBucket;
-use lil_poker_mccfr::cfr::opponent_model::{
-    ExploitRequest, GuardId, GuardSet, OpponentStyle, OpponentTracker, PolicyRequest,
+use super::{LEGAL_FULL, LEGAL_OPEN, TempFile, board, hole, make_passive_station};
+use lil_poker_mccfr::{
+    cfr::{
+        ExploitRequest, GuardId, GuardSet, OpponentTracker, PolicyRequest,
+        abstraction::PostflopBucket, opponent_model::OpponentStyle,
+    },
+    game::{
+        config::HOLDEM_NUM_ACTIONS,
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+        },
+    },
+    sim::OpponentArchetype,
 };
-use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
-};
-use lil_poker_mccfr::sim::OpponentArchetype;
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
@@ -303,14 +307,13 @@ fn test_opponent_profile_save_and_load() {
     assert_eq!((persisted.total_hands, persisted.vpip_hands), (10, 10));
     assert!((persisted.vpip_ratio() - 1.0).abs() < 1e-6);
 
-    let tmp_path = "/tmp/lil_poker_test_opp_profiles.json";
+    let tmp = TempFile::new("lil_poker_test_opp_profiles", "json");
     persisted
-        .save_profile(tmp_path, "test_villain")
+        .save_profile(tmp.path_str(), "test_villain")
         .expect("save profile");
     let loaded =
-        OpponentTracker::load_profile(tmp_path, "test_villain").expect("load saved profile");
+        OpponentTracker::load_profile(tmp.path_str(), "test_villain").expect("load saved profile");
     assert_eq!(loaded.total_hands, 9);
-    let _ = std::fs::remove_file(tmp_path);
 }
 
 #[test]
@@ -502,5 +505,31 @@ fn test_zero_cost_guard_set_postflop_bucket_and_archetype_parsing() {
     assert!(
         post_station.is_passive_station(),
         "High-VPIP loose-passive postflop opponent must trigger is_passive_station() despite occasional preflop raises"
+    );
+}
+
+#[test]
+fn test_is_sticky_caller_respects_late_street_fold_ratio() {
+    let build_tracker = |late_action: u8| {
+        let mut t = OpponentTracker::new();
+        for i in 0..6 {
+            t.record_action_street_detailed(RAISE_MIN, 1, false, 250, 150);
+            t.record_action_street_detailed(RAISE_MIN, 2, false, 300, 500);
+            let round = if i % 2 == 0 { 3 } else { 4 };
+            t.record_action_street_detailed(late_action, round, true, 400, 900);
+            t.end_hand();
+        }
+        t
+    };
+
+    let late_caller = build_tracker(CALL_CHECK);
+    let late_folder = build_tracker(FOLD);
+    assert!(
+        late_caller.tactical_profile().is_sticky_caller,
+        "Opponent calling turn/river bets must be classified is_sticky_caller"
+    );
+    assert!(
+        !late_folder.tactical_profile().is_sticky_caller,
+        "Opponent folding turn/river bets (> 50% late fold ratio) must not be classified is_sticky_caller"
     );
 }

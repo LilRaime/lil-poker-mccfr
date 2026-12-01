@@ -95,21 +95,44 @@ impl InfosetNode {
         }
     }
 
-    /** Average strategy (used as final policy after training). */
-    pub fn get_average_strategy(&self) -> Vec<f64> {
+    /** Raw scaled cumulative regret for a specific action (`* SCALE`). */
+    #[inline(always)]
+    pub fn get_raw_regret(&self, action: usize) -> i64 {
+        if action < self.num_actions {
+            self.regret_sum[action].load(Ordering::Relaxed)
+        } else {
+            0
+        }
+    }
+
+    /** Fixed-size average strategy into a stack array (used as final policy after training). */
+    #[inline]
+    pub fn get_average_strategy_arr(&self) -> [f64; MAX_ACTIONS] {
         let n = self.num_actions;
-        let mut sums = [0.0; MAX_ACTIONS];
+        let mut out = [0.0f64; MAX_ACTIONS];
         let mut total = 0.0f64;
-        for (i, item) in sums.iter_mut().enumerate().take(n) {
+        for (i, item) in out.iter_mut().enumerate().take(n) {
             let s = (self.strategy_sum[i].load(Ordering::Relaxed) as f64 / SCALE).max(0.0);
             *item = s;
             total += s;
         }
         if total > 0.0 {
-            sums[..n].iter().map(|&s| s / total).collect()
-        } else {
-            vec![1.0 / n as f64; n]
+            let inv_total = 1.0 / total;
+            for item in out.iter_mut().take(n) {
+                *item *= inv_total;
+            }
+        } else if n > 0 {
+            let uniform = 1.0 / n as f64;
+            for item in out.iter_mut().take(n) {
+                *item = uniform;
+            }
         }
+        out
+    }
+
+    /** Average strategy (used as final policy after training). */
+    pub fn get_average_strategy(&self) -> Vec<f64> {
+        self.get_average_strategy_arr()[..self.num_actions].to_vec()
     }
 
     /** Add regrets for each action using atomic CAS clamp for true CFR+ (floor at 0). */
@@ -119,7 +142,7 @@ impl InfosetNode {
             let delta = (r * SCALE) as i64;
             let mut old = self.regret_sum[i].load(Ordering::Relaxed);
             loop {
-                let new = (old + delta).max(0);
+                let new = old.saturating_add(delta).max(0);
                 match self.regret_sum[i].compare_exchange_weak(
                     old,
                     new,
@@ -236,5 +259,8 @@ impl InfosetNode {
     }
 }
 
-/* InfosetNode is Sync because all interior mutation is atomic. */
-unsafe impl Sync for InfosetNode {}
+/* Compile-time check that `InfosetNode` remains `Sync` via its atomic fields. */
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<InfosetNode>();
+};

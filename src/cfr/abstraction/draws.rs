@@ -3,8 +3,10 @@
  * backed by compile-time 16 KB rank-mask window lookup tables.
  */
 
-use crate::game::config::{NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_SUITS};
-use crate::game::holdem::{Card, Rank};
+use crate::game::{
+    config::{NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_SUITS},
+    holdem::{Card, Rank},
+};
 
 const fn build_oesd_lut() -> [u16; 8192] {
     let mut lut = [0u16; 8192];

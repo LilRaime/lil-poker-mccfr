@@ -1,5 +1,5 @@
 use clap::Parser;
-use lil_poker_mccfr::cfr::vanilla::VanillaCFRSolver;
+use lil_poker_mccfr::cfr::VanillaCFRSolver;
 
 #[derive(Parser, Debug)]
 #[command(about = "Train exact Vanilla CFR+ for Leduc Poker")]

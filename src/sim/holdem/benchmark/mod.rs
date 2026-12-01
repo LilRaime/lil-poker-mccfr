@@ -5,24 +5,33 @@ pub mod gauntlet;
 pub mod hu;
 pub mod multiway;
 pub mod telemetry;
+pub mod tuner;
 
 use std::collections::HashMap;
 
 use rand::RngExt;
 use rand::rngs::SmallRng;
 
-use crate::cfr::opponent_model::GuardId;
-use crate::game::config::NUM_CARDS_DECK;
-use crate::game::holdem::{ALL_52_CARDS, Card};
+use crate::{
+    cfr::GuardId,
+    game::{
+        config::NUM_CARDS_DECK,
+        holdem::{ALL_52_CARDS, Card},
+    },
+};
 
 pub use blind_schedule::{
     BlindScheduleConfig, BlindScheduleLevel, DEFAULT_BLIND_SCHEDULE,
-    run_holdem_blind_schedule_benchmark,
+    run_holdem_blind_schedule_benchmark, run_holdem_blind_schedule_benchmark_preloaded,
 };
 pub use elo::{EloEntry, EloTournamentConfig, run_holdem_elo_tournament};
-pub use gauntlet::{GauntletConfig, run_holdem_ablation_benchmark, run_holdem_gauntlet_benchmark};
+pub use gauntlet::{
+    GauntletConfig, run_holdem_ablation_benchmark, run_holdem_gauntlet_benchmark,
+    run_holdem_gauntlet_benchmark_preloaded,
+};
 pub use hu::{HoldemBenchmarkConfig, run_holdem_benchmark, run_holdem_benchmark_preloaded};
 pub use multiway::{MultiwayBenchmarkConfig, run_holdem_multiway_benchmark};
+pub use tuner::{GuardTunerConfig, GuardTunerResult, run_guard_tuning_optimizer};
 
 /** Benchmark and Evaluation Result Structure */
 #[derive(Debug, Clone, Default)]

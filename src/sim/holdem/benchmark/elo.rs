@@ -4,10 +4,11 @@ use std::path::Path;
 
 use super::HoldemBenchmarkConfig;
 use super::hu::run_holdem_benchmark_preloaded;
-use crate::cfr::fallback::StrategyLookupIndex;
-use crate::game::config::{BIG_BLIND, STACK_SIZE};
-use crate::sim::holdem::strategy::{HoldemStrategy, load_holdem_strategy};
-use crate::sim::opponents::OpponentArchetype;
+use crate::{
+    cfr::StrategyLookupIndex,
+    game::config::{BIG_BLIND, STACK_SIZE},
+    sim::{CompactStrategy, OpponentArchetype},
+};
 
 #[derive(Debug, Clone)]
 pub struct EloTournamentConfig<'a> {
@@ -46,7 +47,7 @@ pub struct EloEntry {
 struct LoadedModel {
     name: String,
     path: String,
-    strategy: HoldemStrategy,
+    strategy: CompactStrategy,
     index: StrategyLookupIndex,
 }
 
@@ -94,8 +95,7 @@ pub fn run_holdem_elo_tournament(cfg: &EloTournamentConfig<'_>) -> Vec<EloEntry>
     let mut models: Vec<LoadedModel> = Vec::new();
 
     for path in cfg.model_paths {
-        if let Some(strategy) = load_holdem_strategy(path) {
-            let index = StrategyLookupIndex::build_from_map(&strategy);
+        if let Some((strategy, index)) = CompactStrategy::load_any_if_exists(path) {
             models.push(LoadedModel {
                 name: short_model_name(path),
                 path: path.clone(),

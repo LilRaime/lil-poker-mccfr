@@ -2,80 +2,13 @@
  * Expected Hand Strength (EHS / Equity) Rollouts via Monte Carlo & River Enumeration.
  */
 
-use crate::game::config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_RANKS};
-use crate::game::holdem::{ALL_52_CARDS, Card, evaluate_7cards};
+use crate::game::{
+    config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_RANKS},
+    holdem::{ALL_52_CARDS, Card, evaluate_7cards},
+};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
-
-/** Computes Expected Hand Strength (EHS / Equity) via Monte Carlo rollouts or River enumeration. */
-pub fn calculate_ehs_equity(hole: &[Card; NUM_HOLE_CARDS], board: &[Card]) -> f64 {
-    let mut is_used = [false; NUM_CARDS_DECK];
-    let card_idx = |c: Card| -> usize { (c.suit as usize) * NUM_RANKS + (c.rank as usize) };
-    is_used[card_idx(hole[0])] = true;
-    is_used[card_idx(hole[1])] = true;
-    for &b in board {
-        is_used[card_idx(b)] = true;
-    }
-
-    let remaining_deck: Vec<Card> = ALL_52_CARDS
-        .iter()
-        .copied()
-        .filter(|&c| !is_used[card_idx(c)])
-        .collect();
-
-    let num_board_missing = NUM_COMMUNITY_CARDS - board.len();
-
-    /* Fast deterministic evaluation on River */
-    if num_board_missing == 0 {
-        let my_score = evaluate_7cards(hole, board);
-        let n = remaining_deck.len();
-        let mut wins = 0.0f64;
-        let mut total = 0.0f64;
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let opp_hole = [remaining_deck[i], remaining_deck[j]];
-                let opp_score = evaluate_7cards(&opp_hole, board);
-                if my_score > opp_score {
-                    wins += 1.0;
-                } else if my_score == opp_score {
-                    wins += 0.5;
-                }
-                total += 1.0;
-            }
-        }
-        return if total > 0.0 { wins / total } else { 0.5 };
-    }
-
-    /* Monte Carlo simulation for Flop (3 cards) and Turn (4 cards) */
-    let num_trials = if num_board_missing == 1 { 120 } else { 80 };
-    let mut wins = 0.0f64;
-    let seed = ((card_idx(hole[0]) as u64) << 32)
-        ^ ((card_idx(hole[1]) as u64) << 24)
-        ^ (board.len() as u64);
-    let mut rng = SmallRng::seed_from_u64(seed ^ 0xDEAD_BEEF_CAFE_BABE);
-
-    let mut deck = remaining_deck;
-    for _ in 0..num_trials {
-        deck.shuffle(&mut rng);
-        let opp_hole = [deck[0], deck[1]];
-        let mut full_board = Vec::with_capacity(NUM_COMMUNITY_CARDS);
-        full_board.extend_from_slice(board);
-        full_board.extend_from_slice(&deck[2..2 + num_board_missing]);
-
-        let my_score = evaluate_7cards(hole, &full_board);
-        let opp_score = evaluate_7cards(&opp_hole, &full_board);
-
-        if my_score > opp_score {
-            wins += 1.0;
-        } else if my_score == opp_score {
-            wins += 0.5;
-        }
-    }
-
-    wins / (num_trials as f64)
-}
 
 /** Computes Range-Aware & Multi-Way Expected Hand Strength (Equity in 0.0..=1.0)
  * against opponent ranges filtered by observed VPIP and aggression context. */
@@ -94,12 +27,15 @@ pub fn calculate_range_equity(
         is_used[card_idx(b)] = true;
     }
 
-    let remaining_deck: Vec<Card> = ALL_52_CARDS
-        .iter()
-        .copied()
-        .filter(|&c| !is_used[card_idx(c)])
-        .collect();
-    if remaining_deck.len() < 2 {
+    let mut remaining_deck = [ALL_52_CARDS[0]; NUM_CARDS_DECK];
+    let mut rem_len = 0usize;
+    for &c in &ALL_52_CARDS {
+        if !is_used[card_idx(c)] {
+            remaining_deck[rem_len] = c;
+            rem_len += 1;
+        }
+    }
+    if rem_len < 2 {
         return 0.5;
     }
 
@@ -108,9 +44,21 @@ pub fn calculate_range_equity(
     let num_board_missing = NUM_COMMUNITY_CARDS.saturating_sub(board.len());
 
     if num_board_missing == 0 && num_opps == 1 {
-        exact_hu_river_range_equity(*hole, board, &remaining_deck, max_tier, facing_heavy_bet)
+        exact_hu_river_range_equity(
+            *hole,
+            board,
+            &remaining_deck[..rem_len],
+            max_tier,
+            facing_heavy_bet,
+        )
     } else {
-        monte_carlo_range_equity(*hole, board, remaining_deck, num_opps, max_tier)
+        monte_carlo_range_equity(
+            *hole,
+            board,
+            &mut remaining_deck[..rem_len],
+            num_opps,
+            max_tier,
+        )
     }
 }
 
@@ -151,13 +99,15 @@ fn exact_hu_river_range_equity(
     let n = remaining_deck.len();
     let mut weighted_wins = 0.0f64;
     let mut total_weight = 0.0f64;
-    let board_paired = {
-        let mut rc = [0u8; 13];
-        for c in board {
-            rc[c.rank as usize] += 1;
+    let mut board_rank_mask = 0u16;
+    let mut board_paired = false;
+    for c in board {
+        let bit = 1u16 << (c.rank as u8);
+        if (board_rank_mask & bit) != 0 {
+            board_paired = true;
         }
-        rc.iter().any(|&cnt| cnt >= 2)
-    };
+        board_rank_mask |= bit;
+    }
 
     for i in 0..n {
         for j in (i + 1)..n {
@@ -165,10 +115,10 @@ fn exact_hu_river_range_equity(
             let mut w = tier_range_weight(opp_hole, max_tier, 0.08);
             let opp_score = evaluate_7cards(&opp_hole, board);
             if facing_heavy_bet {
-                let opp_hits_board = opp_hole[0].rank == opp_hole[1].rank
-                    || board
-                        .iter()
-                        .any(|b| b.rank == opp_hole[0].rank || b.rank == opp_hole[1].rank);
+                let opp_mask =
+                    (1u16 << (opp_hole[0].rank as u8)) | (1u16 << (opp_hole[1].rank as u8));
+                let opp_hits_board =
+                    opp_hole[0].rank == opp_hole[1].rank || (board_rank_mask & opp_mask) != 0;
                 let cat = if board_paired && !opp_hits_board {
                     0
                 } else {
@@ -199,7 +149,7 @@ fn exact_hu_river_range_equity(
 fn monte_carlo_range_equity(
     hole: [Card; NUM_HOLE_CARDS],
     board: &[Card],
-    mut deck: Vec<Card>,
+    deck: &mut [Card],
     num_opps: usize,
     max_tier: u8,
 ) -> f64 {
@@ -222,24 +172,27 @@ fn monte_carlo_range_equity(
     let mut rng = SmallRng::seed_from_u64(seed ^ 0xA5A5_5A5A_F0F0_0F0F);
     let mut weighted_wins = 0.0f64;
     let mut total_weight = 0.0f64;
+    let b_len = board.len().min(NUM_COMMUNITY_CARDS);
+    let mut full_board = [ALL_52_CARDS[0]; NUM_COMMUNITY_CARDS];
+    full_board[..b_len].copy_from_slice(&board[..b_len]);
+    let full_board_len = b_len + num_board_missing;
 
     for _ in 0..num_trials {
         deck.shuffle(&mut rng);
         if deck.len() < num_opps * 2 + num_board_missing {
             break;
         }
-        let mut full_board = Vec::with_capacity(NUM_COMMUNITY_CARDS);
-        full_board.extend_from_slice(board);
-        full_board.extend_from_slice(&deck[num_opps * 2..num_opps * 2 + num_board_missing]);
+        full_board[b_len..full_board_len]
+            .copy_from_slice(&deck[num_opps * 2..num_opps * 2 + num_board_missing]);
 
-        let my_score = evaluate_7cards(&hole, &full_board);
+        let my_score = evaluate_7cards(&hole, &full_board[..full_board_len]);
         let mut trial_weight = 1.0f64;
         let mut best_opp_score = 0u64;
 
         for opp_i in 0..num_opps {
             let opp_hole = [deck[opp_i * 2], deck[opp_i * 2 + 1]];
             trial_weight *= tier_range_weight(opp_hole, max_tier, 0.10);
-            let opp_score = evaluate_7cards(&opp_hole, &full_board);
+            let opp_score = evaluate_7cards(&opp_hole, &full_board[..full_board_len]);
             if opp_score > best_opp_score {
                 best_opp_score = opp_score;
             }

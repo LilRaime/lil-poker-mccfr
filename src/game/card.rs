@@ -23,11 +23,6 @@ impl Card {
         Card { rank, suit }
     }
 
-    /** Returns a 0-based index (0..5) for this card. */
-    pub fn index(self) -> usize {
-        self.rank as usize * 2 + self.suit as usize
-    }
-
     pub fn name(self) -> &'static str {
         match (self.rank, self.suit) {
             (Rank::Jack, Suit::Club) => "Jc",

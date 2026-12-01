@@ -3,77 +3,88 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::OpponentTracker;
 
-const DEFAULT_PROFILES_PATH: &str = "models/opponent_profiles.json";
+pub const DEFAULT_PROFILES_PATH: &str = "models/opponent_profiles.json";
 const TMP_PROFILES_FALLBACK: &str = "/tmp/opponent_profiles.json";
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 impl OpponentTracker {
     /** Applies exponential session decay to historical counters so recent hands adapt faster */
     pub fn apply_session_decay(&mut self, factor: f64) {
         let f = factor.clamp(0.1, 1.0);
         let scale = |v: &mut u64| *v = (*v as f64 * f).round() as u64;
-        scale(&mut self.total_hands);
-        scale(&mut self.vpip_hands);
-        scale(&mut self.pfr_hands);
-        scale(&mut self.fold_count);
-        scale(&mut self.call_count);
-        scale(&mut self.check_count);
-        scale(&mut self.raise_count);
-        for a in &mut self.preflop_actions {
-            scale(a);
+        for field in [
+            &mut self.total_hands,
+            &mut self.vpip_hands,
+            &mut self.pfr_hands,
+            &mut self.fold_count,
+            &mut self.call_count,
+            &mut self.check_count,
+            &mut self.raise_count,
+            &mut self.flop_checks,
+            &mut self.turn_checks,
+            &mut self.river_checks,
+            &mut self.flop_cbet_faced,
+            &mut self.flop_fold_to_cbet,
+            &mut self.turn_cbet_faced,
+            &mut self.turn_fold_to_cbet,
+            &mut self.river_bet_faced,
+            &mut self.river_fold_to_bet,
+            &mut self.went_to_showdown,
+            &mut self.saw_flop,
+            &mut self.sizing_small_bets,
+            &mut self.sizing_mid_bets,
+            &mut self.sizing_large_bets,
+            &mut self.postflop_overbets,
+            &mut self.river_overbets,
+            &mut self.postflop_bets_total,
+            &mut self.showdown_small_bluff_count,
+            &mut self.showdown_large_monster_count,
+            &mut self.showdown_hands,
+            &mut self.showdown_bluff_count,
+            &mut self.showdown_thin_value_pair_count,
+            &mut self.showdown_trap_count,
+            &mut self.showdown_loose_count,
+            &mut self.flop_cbet_opps,
+            &mut self.flop_cbet_made,
+            &mut self.turn_barrel_opps,
+            &mut self.turn_barrel_made,
+            &mut self.showdown_overbet_hands,
+            &mut self.showdown_overbet_value_hands,
+            &mut self.sb_vpip_hands,
+            &mut self.sb_pfr_hands,
+            &mut self.sb_total_hands,
+            &mut self.bb_vpip_hands,
+            &mut self.bb_total_hands,
+            &mut self.faced_3bet_count,
+            &mut self.fold_to_3bet_count,
+        ] {
+            scale(field);
         }
-        for a in &mut self.flop_actions {
-            scale(a);
+        for street in [
+            &mut self.preflop_actions,
+            &mut self.flop_actions,
+            &mut self.turn_actions,
+            &mut self.river_actions,
+        ] {
+            for a in street {
+                scale(a);
+            }
         }
-        scale(&mut self.flop_checks);
-        for a in &mut self.turn_actions {
-            scale(a);
-        }
-        scale(&mut self.turn_checks);
-        for a in &mut self.river_actions {
-            scale(a);
-        }
-        scale(&mut self.river_checks);
-        scale(&mut self.flop_cbet_faced);
-        scale(&mut self.flop_fold_to_cbet);
-        scale(&mut self.turn_cbet_faced);
-        scale(&mut self.turn_fold_to_cbet);
-        scale(&mut self.river_bet_faced);
-        scale(&mut self.river_fold_to_bet);
-        scale(&mut self.went_to_showdown);
-        scale(&mut self.saw_flop);
-        scale(&mut self.sizing_small_bets);
-        scale(&mut self.sizing_mid_bets);
-        scale(&mut self.sizing_large_bets);
-        scale(&mut self.postflop_overbets);
-        scale(&mut self.river_overbets);
-        scale(&mut self.postflop_bets_total);
-        scale(&mut self.showdown_small_bluff_count);
-        scale(&mut self.showdown_large_monster_count);
-        scale(&mut self.showdown_hands);
-        scale(&mut self.showdown_bluff_count);
-        scale(&mut self.showdown_thin_value_pair_count);
-        scale(&mut self.showdown_trap_count);
-        scale(&mut self.showdown_loose_count);
-        scale(&mut self.flop_cbet_opps);
-        scale(&mut self.flop_cbet_made);
-        scale(&mut self.turn_barrel_opps);
-        scale(&mut self.turn_barrel_made);
-        scale(&mut self.showdown_overbet_hands);
-        scale(&mut self.showdown_overbet_value_hands);
-        scale(&mut self.sb_vpip_hands);
-        scale(&mut self.sb_pfr_hands);
-        scale(&mut self.sb_total_hands);
-        scale(&mut self.bb_vpip_hands);
-        scale(&mut self.bb_total_hands);
-        scale(&mut self.faced_3bet_count);
-        scale(&mut self.fold_to_3bet_count);
 
         self.vpip_hands = self.vpip_hands.min(self.total_hands);
         self.pfr_hands = self.pfr_hands.min(self.vpip_hands);
         self.check_count = self.check_count.min(self.call_count);
+        self.flop_checks = self.flop_checks.min(self.flop_actions[1]);
+        self.turn_checks = self.turn_checks.min(self.turn_actions[1]);
+        self.river_checks = self.river_checks.min(self.river_actions[1]);
+        self.flop_fold_to_cbet = self.flop_fold_to_cbet.min(self.flop_cbet_faced);
+        self.turn_fold_to_cbet = self.turn_fold_to_cbet.min(self.turn_cbet_faced);
+        self.river_fold_to_bet = self.river_fold_to_bet.min(self.river_bet_faced);
+        self.went_to_showdown = self.went_to_showdown.min(self.saw_flop);
         self.postflop_overbets = self.postflop_overbets.min(self.postflop_bets_total);
         self.river_overbets = self.river_overbets.min(self.postflop_overbets);
         self.sb_vpip_hands = self.sb_vpip_hands.min(self.sb_total_hands);
@@ -82,6 +93,10 @@ impl OpponentTracker {
         self.fold_to_3bet_count = self.fold_to_3bet_count.min(self.faced_3bet_count);
         self.flop_cbet_made = self.flop_cbet_made.min(self.flop_cbet_opps);
         self.turn_barrel_made = self.turn_barrel_made.min(self.turn_barrel_opps);
+        self.showdown_bluff_count = self.showdown_bluff_count.min(self.showdown_hands);
+        self.showdown_large_monster_count = self
+            .showdown_large_monster_count
+            .min(self.sizing_large_bets);
         self.showdown_overbet_value_hands = self
             .showdown_overbet_value_hands
             .min(self.showdown_overbet_hands);
@@ -103,14 +118,12 @@ impl OpponentTracker {
         self.last_observed_bb = current_bb;
     }
 
-    /** Persist opponent profile to disk JSON database keyed by opponent identifier,
-     * with automatic fallback to `/tmp/opponent_profiles.json` on read-only container roots */
-    pub fn save_profile(
-        &self,
+    /** Persist a batch of updated opponent profiles in a single read-merge-write atomic cycle. */
+    pub fn save_profiles_batch(
         path: &str,
-        opp_key: &str,
+        updates: &HashMap<String, OpponentTracker>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if opp_key.is_empty() {
+        if updates.is_empty() {
             return Ok(());
         }
         let mut map = read_profile_map(path)?;
@@ -121,7 +134,11 @@ impl OpponentTracker {
                 map.insert(k, v);
             }
         }
-        map.insert(opp_key.to_string(), self.clone());
+        for (k, v) in updates {
+            if !k.is_empty() {
+                map.insert(k.clone(), v.clone());
+            }
+        }
         if let Some(parent) = Path::new(path).parent()
             && !parent.as_os_str().is_empty()
         {
@@ -132,6 +149,21 @@ impl OpponentTracker {
         }
         write_profile_map_atomic(TMP_PROFILES_FALLBACK, &map)?;
         Ok(())
+    }
+
+    /** Persist opponent profile to disk JSON database keyed by opponent identifier,
+     * with automatic fallback to `/tmp/opponent_profiles.json` on read-only container roots */
+    pub fn save_profile(
+        &self,
+        path: &str,
+        opp_key: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        if opp_key.is_empty() {
+            return Ok(());
+        }
+        let mut updates = HashMap::with_capacity(1);
+        updates.insert(opp_key.to_string(), self.clone());
+        Self::save_profiles_batch(path, &updates)
     }
 
     /** Load opponent profile from disk JSON database (checking `/tmp` runtime fallback first)
@@ -155,14 +187,7 @@ impl OpponentTracker {
         }
 
         let mut tracker = loaded_tracker?;
-        tracker.hand_vpip_recorded = false;
-        tracker.hand_pfr_recorded = false;
-        tracker.hand_saw_flop_recorded = false;
-        tracker.hand_pf_raises = 0;
-        tracker.hand_post_raises = 0;
-        tracker.hand_flop_cbet_recorded = false;
-        tracker.hand_flop_bet_made = false;
-        tracker.hand_turn_barrel_recorded = false;
+        tracker.reset_hand_flags();
         tracker.last_observed_bb = 0;
         tracker.apply_session_decay(decay);
         Some(tracker)
@@ -190,7 +215,8 @@ fn write_profile_map_atomic(
     path: &str,
     map: &HashMap<String, OpponentTracker>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let tmp_path = format!("{path}.tmp");
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = format!("{path}.{}.{seq}.tmp", std::process::id());
     let write_res = (|| -> Result<(), Box<dyn std::error::Error>> {
         let file = File::create(&tmp_path)?;
         let mut writer = BufWriter::new(file);

@@ -3,18 +3,17 @@ use std::collections::HashMap;
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
+use super::super::compact::CompactStrategy;
 use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
-use super::super::strategy::{HoldemStrategy, load_holdem_strategy};
 use super::{HoldemBenchmarkResult, deal_cards_prefix};
-use crate::cfr::fallback::StrategyLookupIndex;
-use crate::cfr::opponent_model::{GuardSet, OpponentTracker};
-use crate::cfr::subgame::SubgameSolver;
-use crate::game::config::{
-    BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS,
+use crate::{
+    cfr::{GuardSet, OpponentTracker, StrategyLookupIndex, StrategySource, SubgameSolver},
+    game::{
+        config::{BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS},
+        holdem::TexasHoldemGame,
+    },
+    sim::{OpponentArchetype, SimStats},
 };
-use crate::game::holdem::TexasHoldemGame;
-use crate::sim::opponents::OpponentArchetype;
-use crate::sim::stats::SimStats;
 
 const CARDS_PER_DEAL: usize = NUM_PLAYERS * NUM_HOLE_CARDS + NUM_COMMUNITY_CARDS;
 
@@ -84,28 +83,34 @@ pub const DEFAULT_BLIND_SCHEDULE: [BlindScheduleLevel; 5] = [
     },
 ];
 
-fn load_blind_schedule_strategies(
-    cfg: &BlindScheduleConfig<'_>,
-) -> (Option<HoldemStrategy>, Option<HoldemStrategy>) {
-    let strategy = load_holdem_strategy(cfg.strategy_path);
-    let opp_strategy = if let Some(path) = cfg.opp_strategy_path {
-        load_holdem_strategy(path)
-    } else if cfg.opp_archetype.is_self_play() {
-        strategy.clone()
-    } else {
-        None
-    };
-    (strategy, opp_strategy)
-}
-
 /** Rising-BB Tournament / Blind-Schedule Benchmark:
  * Plays sequential duplicate matches where Big Blind steps up every `hands_per_level` hands
  * (default 20 hands/level = 10 duplicate deals/level across 5 levels = 100-hand matches).
  * Tracks opponent stats across each match and notifies `observe_blind_level` at each BB jump. */
 pub fn run_holdem_blind_schedule_benchmark(cfg: &BlindScheduleConfig<'_>) -> HoldemBenchmarkResult {
-    let (strategy, opp_strategy) = load_blind_schedule_strategies(cfg);
-    let strategy_index = strategy.as_ref().map(StrategyLookupIndex::build_from_map);
+    let loaded = CompactStrategy::load_any_if_exists(cfg.strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
+    let loaded_opp = cfg
+        .opp_strategy_path
+        .and_then(CompactStrategy::load_any_if_exists)
+        .map(|(s, _)| s);
+    let opp_ref = loaded_opp.as_ref().or_else(|| {
+        cfg.opp_archetype
+            .is_self_play()
+            .then_some(strategy)
+            .flatten()
+    });
+    run_holdem_blind_schedule_benchmark_preloaded(cfg, strategy, strategy_index, opp_ref)
+}
 
+/** Rising-BB Tournament Benchmark reusing any preloaded `StrategySource` table. */
+pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
+    cfg: &BlindScheduleConfig<'_>,
+    strategy: Option<&S>,
+    strategy_index: Option<&StrategyLookupIndex>,
+    opp_strategy: Option<&S>,
+) -> HoldemBenchmarkResult {
     let deals_per_level = (cfg.hands_per_level.max(2) / 2).max(1);
     let num_levels = DEFAULT_BLIND_SCHEDULE.len();
     let deals_per_match = deals_per_level * num_levels as u64;
@@ -116,12 +121,14 @@ pub fn run_holdem_blind_schedule_benchmark(cfg: &BlindScheduleConfig<'_>) -> Hol
         None => rand::make_rng(),
     };
     let subgame_solver = SubgameSolver::default();
+    let dyn_strategy = strategy.map(|s| s as &dyn StrategySource);
+    let dyn_opp = opp_strategy.map(|s| s as &dyn StrategySource);
     let base_hand_cfg = SimHandConfig {
         my_player: 0,
-        strategy: strategy.as_ref(),
-        strategy_index: strategy_index.as_ref(),
+        strategy: dyn_strategy,
+        strategy_index,
         opp_archetype: cfg.opp_archetype,
-        opp_strategy: opp_strategy.as_ref(),
+        opp_strategy: dyn_opp,
         subgame_solver: Some(&subgame_solver),
         enable_subgame_search: cfg.enable_subgame_search,
         ..Default::default()

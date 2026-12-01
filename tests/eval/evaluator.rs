@@ -1,10 +1,16 @@
 use super::{cards, hole};
-use lil_poker_mccfr::cfr::abstraction::{
-    BoardFlushTexture, DrawInfo, detect_board_texture, detect_draws, detect_draws_detailed,
-    is_dangerous_board, is_four_flush_board, is_four_straight_board, is_three_flush_board,
-    postflop_equity_bucket, postflop_equity_bucket_with_score,
+use lil_poker_mccfr::{
+    cfr::abstraction::{
+        BoardFlushTexture, DrawInfo, PREFLOP_NAMES, detect_board_texture, detect_draws,
+        detect_draws_detailed, is_dangerous_board, is_four_flush_board, is_four_straight_board,
+        is_three_flush_board, postflop_equity_bucket, postflop_equity_bucket_with_score,
+        preflop_bucket,
+    },
+    game::{
+        config::NUM_PREFLOP_BUCKETS,
+        holdem::{ALL_52_CARDS, Card, Rank, evaluate_7cards},
+    },
 };
-use lil_poker_mccfr::game::holdem::{ALL_52_CARDS, Card, Rank, evaluate_7cards};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
@@ -325,4 +331,25 @@ fn test_lut_evaluator_draws_texture_and_bucket_parity() {
             );
         }
     }
+}
+
+#[test]
+fn test_all_52_cards_preflop_names_and_wheel_danger_parity() {
+    for (i, c) in ALL_52_CARDS.iter().enumerate() {
+        assert_eq!(c.suit as usize, i / 13);
+        assert_eq!(c.rank as usize, i % 13);
+    }
+
+    let mut seen = [false; NUM_PREFLOP_BUCKETS];
+    for (i, &c1) in ALL_52_CARDS.iter().enumerate() {
+        for &c2 in ALL_52_CARDS.iter().skip(i + 1) {
+            let (idx, name) = preflop_bucket(c1, c2);
+            assert_eq!(name, PREFLOP_NAMES[idx]);
+            seen[idx] = true;
+        }
+    }
+    assert!(seen.iter().all(|&v| v));
+
+    /* A-2-4-4 paired turn carries 3-in-4 wheel span (0x1007) -> must flag dangerous */
+    assert!(is_dangerous_board(&cards("As 2d 4c 4h")));
 }

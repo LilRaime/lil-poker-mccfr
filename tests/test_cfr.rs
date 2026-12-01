@@ -1,4 +1,28 @@
-use lil_poker_mccfr::cfr::node::InfosetNode;
+#[path = "common/temp.rs"]
+mod temp_helper;
+
+use lil_poker_mccfr::{
+    cfr::{
+        HoldemMCCFRSolver, InfosetNode, StepResult, TrainState, VanillaCFRSolver,
+        abstraction::{
+            append_texture_to_key, compact_board_texture_char,
+            get_holdem_infoset_key_rich_with_bucket, get_holdem_infoset_key_with_bucket,
+            hash_from_infoset_key_str, hash_holdem_infoset_key_fast,
+            hash_holdem_infoset_key_rich_fast, mix_stack_prefix_hash, mix_texture_hash,
+            postflop_equity_bucket, preflop_bucket, stack_depth_prefix,
+        },
+        flat_table::{FlatInfosetTable, MAX_PROBE, slot_index_mix},
+    },
+    game::{
+        config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, ROUND_FLOP, ROUND_PREFLOP},
+        holdem::TexasHoldemGame,
+    },
+    sim::{CompactStrategy, LeducStrategy, compute_exploitability},
+};
+use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng};
+use std::collections::HashMap;
+use temp_helper::TempFile;
 
 #[test]
 fn test_cfr_plus_non_negative_regret_clamping() {
@@ -46,20 +70,6 @@ fn test_dcfr_regret_discounting() {
 
 #[test]
 fn test_train_state_incremental_hash_key_and_payoff_parity() {
-    use lil_poker_mccfr::cfr::abstraction::{
-        append_texture_to_key, compact_board_texture_char, get_holdem_infoset_key_rich_with_bucket,
-        get_holdem_infoset_key_with_bucket, hash_from_infoset_key_str,
-        hash_holdem_infoset_key_fast, hash_holdem_infoset_key_rich_fast, mix_stack_prefix_hash,
-        mix_texture_hash, postflop_equity_bucket, preflop_bucket, stack_depth_prefix,
-    };
-    use lil_poker_mccfr::cfr::holdem_mccfr::{
-        HOLDEM_NUM_ACTIONS, HoldemMCCFRSolver, StepResult, TrainState,
-    };
-    use lil_poker_mccfr::game::config::{BIG_BLIND, ROUND_FLOP, ROUND_PREFLOP};
-    use lil_poker_mccfr::game::holdem::TexasHoldemGame;
-    use rand::rngs::SmallRng;
-    use rand::{RngExt, SeedableRng};
-
     let mut rng = SmallRng::seed_from_u64(20_261_124);
 
     for ep in 0..1500usize {
@@ -184,18 +194,18 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
         .with_multi_stack(true)
         .with_board_texture(true);
     solver.train(2_000, 2, 0);
-    let ckpt_path = "/tmp/test_flat_table_roundtrip.ckpt";
+    let ckpt = TempFile::new("test_flat_table_roundtrip", "ckpt");
     let saved_n = solver
-        .save_raw_checkpoint(ckpt_path)
+        .save_raw_checkpoint(ckpt.path_str())
         .expect("save raw checkpoint");
     assert!(saved_n > 0);
     let before = solver.export_strategy();
 
-    let solver2 = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64)
+    let mut solver2 = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64)
         .with_multi_stack(true)
         .with_board_texture(true);
     let loaded_n = solver2
-        .warm_start_from_file(ckpt_path)
+        .warm_start_from_file(ckpt.path_str())
         .expect("load raw checkpoint");
     assert_eq!(loaded_n, saved_n);
     let after = solver2.export_strategy();
@@ -206,13 +216,10 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
             assert!((a - b).abs() < 1e-9, "strategy mismatch on {k}");
         }
     }
-    let _ = std::fs::remove_file(ckpt_path);
 }
 
 #[test]
 fn test_extended_mccfr_training_checkpoint_and_key_generation() {
-    use lil_poker_mccfr::cfr::holdem_mccfr::HoldemMCCFRSolver;
-
     let solver = HoldemMCCFRSolver::with_options(true, true, true, 131_072, 64)
         .with_extended_abstraction(true);
     solver.train(12_000, 2, 0);
@@ -248,17 +255,196 @@ fn test_extended_mccfr_training_checkpoint_and_key_generation() {
         "extended training must emit extended bucket keys (B88..B111)"
     );
 
-    let ckpt_path = "/tmp/test_extended_flat_table_roundtrip.ckpt";
+    let ckpt = TempFile::new("test_extended_flat_table_roundtrip", "ckpt");
     let saved_n = solver
-        .save_raw_checkpoint(ckpt_path)
+        .save_raw_checkpoint(ckpt.path_str())
         .expect("save extended ckpt");
-    let solver2 = HoldemMCCFRSolver::with_options(true, true, true, 131_072, 64)
+    let mut solver2 = HoldemMCCFRSolver::with_options(true, true, true, 131_072, 64)
         .with_extended_abstraction(true);
     let loaded_n = solver2
-        .warm_start_from_file(ckpt_path)
+        .warm_start_from_file(ckpt.path_str())
         .expect("load extended ckpt");
     assert_eq!(loaded_n, saved_n);
     let after = solver2.export_strategy();
     assert_eq!(exported.len(), after.len());
-    let _ = std::fs::remove_file(ckpt_path);
+}
+
+#[test]
+fn test_leduc_vanilla_cfr_plus_true_exploitability() {
+    let uniform_nc = compute_exploitability(&HashMap::new());
+    assert!(
+        uniform_nc > 2.0,
+        "Uniform Leduc strategy should have high NashConv, got {uniform_nc}"
+    );
+
+    let mut vanilla = VanillaCFRSolver::new(true);
+    vanilla.train(2_000);
+    let strat: LeducStrategy = vanilla
+        .export_strategy()
+        .into_iter()
+        .map(|(k, v)| (k, [v[0], v[1], v[2]]))
+        .collect();
+    let nash_conv = compute_exploitability(&strat);
+    assert!(
+        (-1e-9..0.05).contains(&nash_conv),
+        "Converged Vanilla CFR+ Leduc NashConv must be non-negative and < 0.05, got {nash_conv}"
+    );
+}
+
+#[test]
+fn test_holdem_mccfr_small_table_and_compact_export() {
+    let solver = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64);
+    solver.train(120, 4, 0);
+    assert!(
+        solver.num_infosets() > 50,
+        "Multi-threaded Hold'em MCCFR should populate infosets, got {}",
+        solver.num_infosets()
+    );
+
+    let tmp = TempFile::new("mccfr_compact_export", "cbin");
+    let path_str = tmp.path_str();
+    let written = solver
+        .save_compact_strategy_to_file(path_str, false, 0)
+        .expect("compact export must succeed");
+    assert!(written > 50);
+
+    let (compact, idx) =
+        CompactStrategy::load_cbin_with_index(path_str).expect("compact load must succeed");
+    assert_eq!(compact.len(), written);
+    assert!(idx.is_some(), "cbin should embed StrategyLookupIndex");
+
+    let exported = solver.export_strategy_f32();
+    for (k, v) in exported.iter().take(64) {
+        let h = hash_from_infoset_key_str(k);
+        let got = compact
+            .get_by_hash(h)
+            .expect("every exported key hash must exist in CompactStrategy");
+        for (a, &p) in v.iter().enumerate() {
+            assert!(
+                (got[a] - f64::from(p)).abs() <= 0.002,
+                "quantized prob mismatch for {k} action {a}: {} vs {p}",
+                got[a]
+            );
+        }
+    }
+}
+
+#[test]
+fn test_dcfr_neg_floor_and_preflop_batching() {
+    let solver = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64)
+        .with_dcfr_neg_floor(0.25)
+        .with_strategy_delay_frac(0.25);
+    assert!((solver.dcfr_neg_floor - 0.25).abs() < 1e-12);
+    assert!((solver.strategy_delay_frac - 0.25).abs() < 1e-12);
+    solver.train(400, 4, 0);
+    assert!(solver.num_infosets() > 50);
+
+    let exported = solver.export_strategy();
+    assert!(
+        exported.keys().any(|k| k.starts_with("P:")),
+        "Should populate preflop infosets under batched DCFR"
+    );
+    for (k, probs) in &exported {
+        let sum: f64 = probs.iter().sum();
+        assert!(
+            (sum - 1.0).abs() < 1e-6,
+            "Strategy {k} must sum to 1.0 under delayed averaging, got {sum}"
+        );
+    }
+
+    let tmp = TempFile::new("dcfr_batched_mmap", "cbin");
+    let written = solver
+        .save_compact_strategy_to_file(tmp.path_str(), false, 0)
+        .expect("compact export must succeed");
+    assert!(written > 50);
+
+    let (mmap_strat, _) =
+        CompactStrategy::load_cbin_mmap_with_index(tmp.path_str()).expect("mmap load must succeed");
+    assert_eq!(mmap_strat.len(), written);
+    for k in exported.keys().take(16) {
+        assert!(
+            mmap_strat
+                .get_by_hash(hash_from_infoset_key_str(k))
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn test_strategy_delay_frac_clamping_and_iter_weight() {
+    let low =
+        HoldemMCCFRSolver::with_options(true, true, true, 1024, 16).with_strategy_delay_frac(-0.5);
+    assert!((low.strategy_delay_frac - 0.0).abs() < 1e-12);
+
+    let mid =
+        HoldemMCCFRSolver::with_options(true, true, true, 1024, 16).with_strategy_delay_frac(0.15);
+    assert!((mid.strategy_delay_frac - 0.15).abs() < 1e-12);
+
+    let high =
+        HoldemMCCFRSolver::with_options(true, true, true, 1024, 16).with_strategy_delay_frac(0.9);
+    assert!((high.strategy_delay_frac - 0.5).abs() < 1e-12);
+
+    let nan = HoldemMCCFRSolver::with_options(true, true, true, 1024, 16)
+        .with_strategy_delay_frac(f64::NAN);
+    assert!((nan.strategy_delay_frac - 0.0).abs() < 1e-12);
+
+    /* Below strategy_delay_end, weight must be 0.0 for both DCFR and non-DCFR */
+    assert!((HoldemMCCFRSolver::iter_weight(true, 0, 100, 900.0, 50) - 0.0).abs() < 1e-12);
+    assert!((HoldemMCCFRSolver::iter_weight(true, 49, 100, 900.0, 50) - 0.0).abs() < 1e-12);
+    assert!((HoldemMCCFRSolver::iter_weight(false, 49, 100, 900.0, 50) - 0.0).abs() < 1e-12);
+
+    /* At or above strategy_delay_end, normal DCFR/linear weighting resumes */
+    assert!((HoldemMCCFRSolver::iter_weight(true, 50, 100, 900.0, 50) - 1.0).abs() < 1e-12);
+    assert!((HoldemMCCFRSolver::iter_weight(true, 0, 100, 900.0, 0) - 1.0).abs() < 1e-12);
+
+    let w_warmup = HoldemMCCFRSolver::iter_weight(false, 50, 100, 900.0, 50);
+    assert!((w_warmup - (51.0 / (100.0 * 100.0))).abs() < 1e-12);
+
+    let w_post = HoldemMCCFRSolver::iter_weight(false, 100, 100, 900.0, 50);
+    assert!((w_post - (1.0 / 900.0)).abs() < 1e-12);
+}
+
+#[test]
+fn test_flat_table_concurrent_overflow_stability() {
+    let table = FlatInfosetTable::new(65_536, 64);
+    let mask = table.slot_mask();
+    let mut colliding_hashes = Vec::with_capacity(MAX_PROBE + 24);
+    let mut h = 1u64;
+    while colliding_hashes.len() < MAX_PROBE + 24 {
+        if (slot_index_mix(h) & mask) == 0 {
+            colliding_hashes.push(h);
+        }
+        h += 1;
+    }
+
+    std::thread::scope(|scope| {
+        for t in 0..4usize {
+            let hashes = &colliding_hashes;
+            let tbl = &table;
+            scope.spawn(move || {
+                for (idx, &hash) in hashes.iter().enumerate() {
+                    let node = tbl.get_or_insert(hash, || format!("1|{idx}|"));
+                    let actions = [0u8, 1u8];
+                    let mut probs = [0.0f64; HOLDEM_NUM_ACTIONS];
+                    let mut regrets = [0i64; HOLDEM_NUM_ACTIONS];
+                    tbl.legal_strategy_and_regrets_buf(&node, &actions, &mut probs, &mut regrets);
+                    tbl.update_regrets_explored(
+                        &node,
+                        &actions,
+                        [true, true, false, false, false, false],
+                        &[0.5, 1.5 + t as f64 * 0.1, 0.0, 0.0, 0.0, 0.0],
+                        1.0,
+                        false,
+                    );
+                }
+            });
+        }
+    });
+
+    assert!(
+        table.overflow_len() >= 16,
+        "Expected probe cluster > MAX_PROBE ({MAX_PROBE}) to populate overflow map, got {}",
+        table.overflow_len()
+    );
+    assert_eq!(table.len(), colliding_hashes.len());
 }

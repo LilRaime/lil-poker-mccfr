@@ -3,17 +3,22 @@
  * Used when an Information Set key is not present in the offline strategy model.
  */
 
-use crate::cfr::abstraction::{
-    BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_STRONG_FLUSH_MIN,
-    BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN,
-    BUCKET_WEAK_PAIR_MIN, postflop_equity_bucket, preflop_bucket, preflop_strength_tier,
-};
-use crate::game::config::{
-    BIG_BLIND, HOLDEM_NUM_ACTIONS, NUM_EQUITY_BUCKETS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-    ROUND_TURN, SMALL_BLIND,
-};
-use crate::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN,
+        BUCKET_STRONG_FLUSH_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+        BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, postflop_equity_bucket, preflop_bucket,
+        preflop_strength_tier,
+    },
+    game::{
+        config::{
+            BIG_BLIND, HOLDEM_NUM_ACTIONS, NUM_EQUITY_BUCKETS, ROUND_FLOP, ROUND_PREFLOP,
+            ROUND_RIVER, ROUND_TURN, SMALL_BLIND,
+        },
+        holdem::{
+            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+        },
+    },
 };
 
 #[derive(Debug, Clone, Copy)]

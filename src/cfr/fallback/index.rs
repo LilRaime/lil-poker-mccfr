@@ -3,31 +3,40 @@
  */
 
 use super::heuristic::{FallbackRequest, get_holdem_fallback_strategy};
-use crate::cfr::abstraction::{
-    postflop_equity_bucket, postflop_extended_bucket, preflop_bucket, strip_stack_prefix,
+use crate::{
+    cfr::abstraction::{
+        postflop_equity_bucket_with_score, postflop_extended_bucket_from_base, preflop_bucket,
+        preflop_bucket_from_name, strip_stack_prefix,
+    },
+    game::{
+        config::{
+            HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS, ROUND_FLOP,
+            ROUND_PREFLOP, ROUND_RIVER,
+        },
+        holdem::{Card, evaluate_7cards},
+    },
 };
-use crate::game::config::{
-    HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-    ROUND_TURN,
-};
-use crate::game::holdem::Card;
 use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug)]
+struct StreetBucketTable {
+    check: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS],
+    bet: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS],
+}
+
+impl Default for StreetBucketTable {
+    fn default() -> Self {
+        Self {
+            check: [None; NUM_EXTENDED_EQUITY_BUCKETS],
+            bet: [None; NUM_EXTENDED_EQUITY_BUCKETS],
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct StrategyLookupIndex {
-    preflop_avg: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]>,
-    flop_check_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    flop_bet_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    turn_check_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    turn_bet_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    river_check_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    river_bet_avg: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    flop_check_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    flop_bet_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    turn_check_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    turn_bet_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    river_check_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    river_bet_valid: [bool; NUM_EXTENDED_EQUITY_BUCKETS],
+    preflop_avg: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS],
+    streets: [StreetBucketTable; 3],
 }
 
 impl Default for StrategyLookupIndex {
@@ -39,19 +48,8 @@ impl Default for StrategyLookupIndex {
 impl StrategyLookupIndex {
     pub fn new() -> Self {
         StrategyLookupIndex {
-            preflop_avg: HashMap::new(),
-            flop_check_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            flop_bet_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            turn_check_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            turn_bet_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            river_check_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            river_bet_avg: [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            flop_check_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
-            flop_bet_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
-            turn_check_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
-            turn_bet_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
-            river_check_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
-            river_bet_valid: [false; NUM_EXTENDED_EQUITY_BUCKETS],
+            preflop_avg: [None; NUM_PREFLOP_BUCKETS],
+            streets: [StreetBucketTable::default(); 3],
         }
     }
 
@@ -61,14 +59,8 @@ impl StrategyLookupIndex {
         V: AsRef<[f64]> + 'a,
         I: IntoIterator<Item = (&'a K, &'a V)>,
     {
-        let mut preflop_sums: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::new();
-        let mut preflop_counts: HashMap<String, usize> = HashMap::new();
-        let mut flop_acc = StreetBucketAccum::new();
-        let mut turn_acc = StreetBucketAccum::new();
-        let mut river_acc = StreetBucketAccum::new();
-
+        let mut builder = StrategyIndexBuilder::new();
         for (k_ref, v_ref) in iter {
-            let key = k_ref.as_ref();
             let slice = v_ref.as_ref();
             if slice.is_empty() {
                 continue;
@@ -77,43 +69,42 @@ impl StrategyLookupIndex {
             for (i, &val) in slice.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
                 vals[i] = val;
             }
-            let acts = key.split('/').nth(1).unwrap_or("");
-            let facing_bet = acts.contains('r')
-                || acts.contains('t')
-                || acts.contains('h')
-                || acts.contains('a');
-
-            if let Some(b) = parse_street_bucket(key, "F:B") {
-                flop_acc.add(b, facing_bet, &vals);
-            } else if let Some(b) = parse_street_bucket(key, "T:B") {
-                turn_acc.add(b, facing_bet, &vals);
-            } else if let Some(b) = parse_street_bucket(key, "R:B") {
-                river_acc.add(b, facing_bet, &vals);
-            } else {
-                accumulate_preflop_key(key, &vals, &mut preflop_sums, &mut preflop_counts);
-            }
+            builder.observe(k_ref.as_ref(), &vals);
         }
+        builder.build()
+    }
 
-        let preflop_avg = finalize_preflop_avg(preflop_sums, &preflop_counts);
-        let (flop_check_avg, flop_check_valid, flop_bet_avg, flop_bet_valid) = flop_acc.finalize();
-        let (turn_check_avg, turn_check_valid, turn_bet_avg, turn_bet_valid) = turn_acc.finalize();
-        let (river_check_avg, river_check_valid, river_bet_avg, river_bet_valid) =
-            river_acc.finalize();
+    #[inline]
+    pub fn preflop_slots(&self) -> &[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS] {
+        &self.preflop_avg
+    }
 
-        StrategyLookupIndex {
+    #[inline]
+    pub fn street_slot(
+        &self,
+        street_idx: usize,
+        facing_bet: bool,
+        bucket: usize,
+    ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        let t = self.streets.get(street_idx)?;
+        if facing_bet {
+            *t.bet.get(bucket)?
+        } else {
+            *t.check.get(bucket)?
+        }
+    }
+
+    pub(crate) fn from_raw_parts(
+        preflop_avg: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS],
+        check_streets: [[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS]; 3],
+        bet_streets: [[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS]; 3],
+    ) -> Self {
+        Self {
             preflop_avg,
-            flop_check_avg,
-            flop_bet_avg,
-            turn_check_avg,
-            turn_bet_avg,
-            river_check_avg,
-            river_bet_avg,
-            flop_check_valid,
-            flop_bet_valid,
-            turn_check_valid,
-            turn_bet_valid,
-            river_check_valid,
-            river_bet_valid,
+            streets: std::array::from_fn(|i| StreetBucketTable {
+                check: check_streets[i],
+                bet: bet_streets[i],
+            }),
         }
     }
 
@@ -134,12 +125,13 @@ impl StrategyLookupIndex {
         to_call: i32,
     ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
         if round == ROUND_PREFLOP {
-            let (_, name) = preflop_bucket(hole[0], hole[1]);
-            self.preflop_avg.get(name).copied()
+            let (idx, _) = preflop_bucket(hole[0], hole[1]);
+            self.preflop_avg[idx]
         } else {
             let facing_bet = to_call > 0;
-            let b_ext = postflop_extended_bucket(hole, board);
-            let b_base = postflop_equity_bucket(hole, board);
+            let score = evaluate_7cards(hole, board);
+            let b_base = postflop_equity_bucket_with_score(hole, board, score);
+            let b_ext = postflop_extended_bucket_from_base(b_base, hole, board, score);
             if let Some(res) = self.query_single_bucket(round, b_ext, facing_bet) {
                 return Some(res);
             }
@@ -157,44 +149,14 @@ impl StrategyLookupIndex {
         bucket: usize,
         facing_bet: bool,
     ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
-        if bucket >= NUM_EXTENDED_EQUITY_BUCKETS {
+        if bucket >= NUM_EXTENDED_EQUITY_BUCKETS || !(ROUND_FLOP..=ROUND_RIVER).contains(&round) {
             return None;
         }
-        let (check_avg, check_valid, bet_avg, bet_valid) = match round {
-            ROUND_FLOP => (
-                &self.flop_check_avg,
-                &self.flop_check_valid,
-                &self.flop_bet_avg,
-                &self.flop_bet_valid,
-            ),
-            ROUND_TURN => (
-                &self.turn_check_avg,
-                &self.turn_check_valid,
-                &self.turn_bet_avg,
-                &self.turn_bet_valid,
-            ),
-            ROUND_RIVER => (
-                &self.river_check_avg,
-                &self.river_check_valid,
-                &self.river_bet_avg,
-                &self.river_bet_valid,
-            ),
-            _ => return None,
-        };
+        let table = &self.streets[(round - ROUND_FLOP) as usize];
         if facing_bet {
-            if bet_valid[bucket] {
-                Some(bet_avg[bucket])
-            } else if check_valid[bucket] {
-                Some(check_avg[bucket])
-            } else {
-                None
-            }
-        } else if check_valid[bucket] {
-            Some(check_avg[bucket])
-        } else if bet_valid[bucket] {
-            Some(bet_avg[bucket])
+            table.bet[bucket].or(table.check[bucket])
         } else {
-            None
+            table.check[bucket].or(table.bet[bucket])
         }
     }
 
@@ -226,19 +188,66 @@ impl StrategyLookupIndex {
     }
 }
 
+/** Streaming builder constructing `StrategyLookupIndex` in one pass without intermediate maps. */
+pub struct StrategyIndexBuilder {
+    preflop_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
+    preflop_counts: [usize; NUM_PREFLOP_BUCKETS],
+    street_accums: [StreetBucketAccum; 3],
+}
+
+impl Default for StrategyIndexBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StrategyIndexBuilder {
+    pub fn new() -> Self {
+        Self {
+            preflop_sums: [[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
+            preflop_counts: [0usize; NUM_PREFLOP_BUCKETS],
+            street_accums: [
+                StreetBucketAccum::new(),
+                StreetBucketAccum::new(),
+                StreetBucketAccum::new(),
+            ],
+        }
+    }
+
+    pub fn observe(&mut self, key: &str, vals: &[f64; HOLDEM_NUM_ACTIONS]) {
+        let acts = key.split('/').nth(1).unwrap_or("");
+        let facing_bet =
+            acts.contains('r') || acts.contains('t') || acts.contains('h') || acts.contains('a');
+
+        if let Some(b) = parse_street_bucket(key, "F:B") {
+            self.street_accums[0].add(b, facing_bet, vals);
+        } else if let Some(b) = parse_street_bucket(key, "T:B") {
+            self.street_accums[1].add(b, facing_bet, vals);
+        } else if let Some(b) = parse_street_bucket(key, "R:B") {
+            self.street_accums[2].add(b, facing_bet, vals);
+        } else {
+            accumulate_preflop_key(key, vals, &mut self.preflop_sums, &mut self.preflop_counts);
+        }
+    }
+
+    pub fn build(self) -> StrategyLookupIndex {
+        StrategyLookupIndex {
+            preflop_avg: finalize_preflop_avg(&self.preflop_sums, &self.preflop_counts),
+            streets: [
+                self.street_accums[0].finalize(),
+                self.street_accums[1].finalize(),
+                self.street_accums[2].finalize(),
+            ],
+        }
+    }
+}
+
 struct StreetBucketAccum {
     check_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
     check_counts: [usize; NUM_EXTENDED_EQUITY_BUCKETS],
     bet_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
     bet_counts: [usize; NUM_EXTENDED_EQUITY_BUCKETS],
 }
-
-type FinalizedStreetBuckets = (
-    [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-    [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    [bool; NUM_EXTENDED_EQUITY_BUCKETS],
-);
 
 impl StreetBucketAccum {
     fn new() -> Self {
@@ -264,28 +273,27 @@ impl StreetBucketAccum {
         }
     }
 
-    fn finalize(&self) -> FinalizedStreetBuckets {
-        let mut check_avg = [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS];
-        let mut check_valid = [false; NUM_EXTENDED_EQUITY_BUCKETS];
-        let mut bet_avg = [[0.0; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS];
-        let mut bet_valid = [false; NUM_EXTENDED_EQUITY_BUCKETS];
+    fn finalize(&self) -> StreetBucketTable {
+        let mut table = StreetBucketTable::default();
         for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
             if self.check_counts[b] > 0 {
                 let n = self.check_counts[b] as f64;
+                let mut avg = [0.0; HOLDEM_NUM_ACTIONS];
                 for i in 0..HOLDEM_NUM_ACTIONS {
-                    check_avg[b][i] = self.check_sums[b][i] / n;
+                    avg[i] = self.check_sums[b][i] / n;
                 }
-                check_valid[b] = true;
+                table.check[b] = Some(avg);
             }
             if self.bet_counts[b] > 0 {
                 let n = self.bet_counts[b] as f64;
+                let mut avg = [0.0; HOLDEM_NUM_ACTIONS];
                 for i in 0..HOLDEM_NUM_ACTIONS {
-                    bet_avg[b][i] = self.bet_sums[b][i] / n;
+                    avg[i] = self.bet_sums[b][i] / n;
                 }
-                bet_valid[b] = true;
+                table.bet[b] = Some(avg);
             }
         }
-        (check_avg, check_valid, bet_avg, bet_valid)
+        table
     }
 }
 
@@ -303,8 +311,8 @@ fn parse_street_bucket(key: &str, tag: &str) -> Option<usize> {
 fn accumulate_preflop_key(
     key: &str,
     vals: &[f64; HOLDEM_NUM_ACTIONS],
-    preflop_sums: &mut HashMap<String, [f64; HOLDEM_NUM_ACTIONS]>,
-    preflop_counts: &mut HashMap<String, usize>,
+    preflop_sums: &mut [[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
+    preflop_counts: &mut [usize; NUM_PREFLOP_BUCKETS],
 ) {
     let (_, base_key) = strip_stack_prefix(key);
     if !base_key.starts_with("P:") || base_key.contains('|') {
@@ -319,27 +327,30 @@ fn accumulate_preflop_key(
         return;
     }
     let hand_name = &base_key[2..slash_idx];
-    let sum_entry = preflop_sums
-        .entry(hand_name.to_string())
-        .or_insert([0.0; HOLDEM_NUM_ACTIONS]);
+    let Some(idx) = preflop_bucket_from_name(hand_name) else {
+        return;
+    };
     for i in 0..HOLDEM_NUM_ACTIONS {
-        sum_entry[i] += vals[i];
+        preflop_sums[idx][i] += vals[i];
     }
-    *preflop_counts.entry(hand_name.to_string()).or_insert(0) += 1;
+    preflop_counts[idx] += 1;
 }
 
 fn finalize_preflop_avg(
-    preflop_sums: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]>,
-    preflop_counts: &HashMap<String, usize>,
-) -> HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> {
-    let mut preflop_avg = HashMap::with_capacity(preflop_sums.len());
-    for (name, sum_arr) in preflop_sums {
-        let count = preflop_counts.get(&name).copied().unwrap_or(1).max(1) as f64;
-        let mut avg_arr = [0.0; HOLDEM_NUM_ACTIONS];
-        for i in 0..HOLDEM_NUM_ACTIONS {
-            avg_arr[i] = sum_arr[i] / count;
+    preflop_sums: &[[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
+    preflop_counts: &[usize; NUM_PREFLOP_BUCKETS],
+) -> [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS] {
+    let mut preflop_avg = [None; NUM_PREFLOP_BUCKETS];
+    for idx in 0..NUM_PREFLOP_BUCKETS {
+        let count = preflop_counts[idx];
+        if count > 0 {
+            let c_f = count as f64;
+            let mut avg_arr = [0.0; HOLDEM_NUM_ACTIONS];
+            for i in 0..HOLDEM_NUM_ACTIONS {
+                avg_arr[i] = preflop_sums[idx][i] / c_f;
+            }
+            preflop_avg[idx] = Some(avg_arr);
         }
-        preflop_avg.insert(name, avg_arr);
     }
     preflop_avg
 }

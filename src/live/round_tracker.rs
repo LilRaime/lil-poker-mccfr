@@ -1,11 +1,39 @@
 /*! Live Round and Opponent Action Tracker */
 use super::protocol::{ActionTranslationBlend, pseudo_harmonic_action_weights};
-use super::state::LiveSnapshot;
-use crate::cfr::opponent_model::OpponentTracker;
-use crate::game::config::{BIG_BLIND, NUM_ROUNDS, ROUND_PREFLOP, SMALL_BLIND, STACK_SIZE};
-use crate::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+use super::state::{LiveSnapshot, board_len_to_round_idx};
+use crate::{
+    cfr::OpponentTracker,
+    game::{
+        config::{
+            ALLIN_GUARD_BB_MULT, BIG_BLIND, NUM_ROUNDS, ROUND_PREFLOP, SMALL_BLIND, STACK_SIZE,
+        },
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+        },
+    },
 };
+
+#[inline]
+fn translate_live_bet(
+    bet_amt: i32,
+    pot: i32,
+    eff_allin_thresh: i32,
+    overbet_allin_bb: Option<i32>,
+) -> (u8, Option<ActionTranslationBlend>) {
+    let b = pseudo_harmonic_action_weights(bet_amt, pot, eff_allin_thresh);
+    let blend_opt = (b.low_action != b.high_action).then_some(b);
+    let act = if let Some(bb) = overbet_allin_bb
+        && bet_amt >= bb * 10
+        && (bet_amt as i64) * 10 >= (pot as i64) * 15
+    {
+        ALL_IN
+    } else if b.low_weight >= 0.5 {
+        b.low_action
+    } else {
+        b.high_action
+    };
+    (act, blend_opt)
+}
 
 #[derive(Debug, Clone)]
 pub struct LiveRoundTracker {
@@ -60,12 +88,7 @@ impl LiveRoundTracker {
         board_len: usize,
         mut tracker: Option<&mut OpponentTracker>,
     ) -> usize {
-        let round_idx = match board_len {
-            0 => 0,
-            3 => 1,
-            4 => 2,
-            _ => 3,
-        };
+        let round_idx = board_len_to_round_idx(board_len);
         if round_idx != self.current_round_idx {
             if round_idx > self.current_round_idx {
                 for s in self.current_round_idx..round_idx {
@@ -153,7 +176,7 @@ impl LiveRoundTracker {
         let round_idx = self.current_round_idx;
         let bb = self.resolve_tracker_bb(snapshot);
         self.last_big_blind = bb;
-        let scaled_allin_thresh = (bb * 35).max(1);
+        let scaled_allin_thresh = (bb * ALLIN_GUARD_BB_MULT).max(1);
         let eff_allin_thresh = if snapshot.opp_chips == Some(0) && snapshot.opp_bet > 0 {
             snapshot.opp_bet
         } else {
@@ -194,14 +217,7 @@ impl LiveRoundTracker {
                 let (raise_act, blend_opt) = if opp_bet_amt <= bb * 3 {
                     (RAISE_MIN, None)
                 } else {
-                    let b =
-                        pseudo_harmonic_action_weights(opp_bet_amt, snapshot.pot, eff_allin_thresh);
-                    let dom = if b.low_weight >= 0.5 {
-                        b.low_action
-                    } else {
-                        b.high_action
-                    };
-                    (dom, (b.low_action != b.high_action).then_some(b))
+                    translate_live_bet(opp_bet_amt, snapshot.pot, eff_allin_thresh, None)
                 };
                 self.active_bet_blend = blend_opt;
                 hist.push(raise_act);
@@ -226,17 +242,7 @@ impl LiveRoundTracker {
                 let (raise_act, blend_opt) = if snapshot.opp_bet <= bb * 3 {
                     (RAISE_MIN, None)
                 } else {
-                    let b = pseudo_harmonic_action_weights(
-                        snapshot.opp_bet,
-                        snapshot.pot,
-                        eff_allin_thresh,
-                    );
-                    let dom = if b.low_weight >= 0.5 {
-                        b.low_action
-                    } else {
-                        b.high_action
-                    };
-                    (dom, (b.low_action != b.high_action).then_some(b))
+                    translate_live_bet(snapshot.opp_bet, snapshot.pot, eff_allin_thresh, None)
                 };
                 self.active_bet_blend = blend_opt;
                 hist.push(raise_act);
@@ -289,19 +295,7 @@ impl LiveRoundTracker {
             };
             let pre_bet_pot = (snapshot.pot - callable_bet).max(bb);
             let (bet_act, blend_opt) =
-                if bet_amt >= bb * 10 && (bet_amt as i64) * 10 >= (pre_bet_pot as i64) * 15 {
-                    let b = pseudo_harmonic_action_weights(bet_amt, pre_bet_pot, eff_allin_thresh);
-                    let blend_ref = (b.low_action != b.high_action).then_some(b);
-                    (ALL_IN, blend_ref)
-                } else {
-                    let b = pseudo_harmonic_action_weights(bet_amt, pre_bet_pot, eff_allin_thresh);
-                    let dom = if b.low_weight >= 0.5 {
-                        b.low_action
-                    } else {
-                        b.high_action
-                    };
-                    (dom, (b.low_action != b.high_action).then_some(b))
-                };
+                translate_live_bet(bet_amt, pre_bet_pot, eff_allin_thresh, Some(bb));
             self.active_bet_blend = blend_opt;
             hist.push(bet_act);
             if let Some(tr) = tracker {
@@ -336,21 +330,12 @@ impl LiveRoundTracker {
         };
         let callable_opp_diff = (callable_opp_bet - self.last_opp_bet).max(snapshot.to_call);
         let pre_bet_pot = (snapshot.pot - callable_opp_diff).max(bb);
-        let (raise_act, blend_opt) = if round_idx >= 1
-            && opp_diff >= bb * 10
-            && (opp_diff as i64) * 10 >= (pre_bet_pot as i64) * 15
-        {
-            let b = pseudo_harmonic_action_weights(opp_diff, pre_bet_pot, eff_allin_thresh);
-            (ALL_IN, (b.low_action != b.high_action).then_some(b))
-        } else {
-            let b = pseudo_harmonic_action_weights(opp_diff, pre_bet_pot, eff_allin_thresh);
-            let dom = if b.low_weight >= 0.5 {
-                b.low_action
-            } else {
-                b.high_action
-            };
-            (dom, (b.low_action != b.high_action).then_some(b))
-        };
+        let (raise_act, blend_opt) = translate_live_bet(
+            opp_diff,
+            pre_bet_pot,
+            eff_allin_thresh,
+            (round_idx >= 1).then_some(bb),
+        );
         self.active_bet_blend = blend_opt;
         hist.push(raise_act);
         let facing_cbet = round_idx == 1 && bot_bet_this_round;
@@ -414,13 +399,7 @@ impl LiveRoundTracker {
             snapshot.opp_chips,
             snapshot.to_call,
         );
-        let table_bb = if snapshot.big_blind > 0 {
-            snapshot.big_blind
-        } else if self.last_big_blind > 0 {
-            self.last_big_blind
-        } else {
-            BIG_BLIND
-        };
+        let table_bb = self.resolve_tracker_bb(snapshot);
         let max_c = my_c.max(opp_c);
         let eff_total = (max_c + eff_rem.saturating_sub(opp_c.saturating_sub(my_c)))
             .max(max_c)
@@ -461,9 +440,11 @@ impl LiveRoundTracker {
         };
         let sb = (bb / 2).max(1);
         let allin_thresh = if self.estimated_my_chips > 0 {
-            self.estimated_my_chips.min(bb * 35).max(bb * 2)
+            self.estimated_my_chips
+                .min(bb * ALLIN_GUARD_BB_MULT)
+                .max(bb * 2)
         } else {
-            (bb * 35).max(1)
+            (bb * ALLIN_GUARD_BB_MULT).max(1)
         };
         let open_min_total = (bb * 5 / 2).max(bb * 2);
         let added = (amount - my_bet).max(0);

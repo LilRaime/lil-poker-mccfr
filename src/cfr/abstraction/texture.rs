@@ -67,6 +67,7 @@ pub(crate) struct FastBoardSummary {
     pub(crate) is_four_fl: bool,
     pub(crate) is_four_st: bool,
     pub(crate) is_three_fl: bool,
+    pub(crate) is_three_in_four: bool,
     pub(crate) is_dangerous: bool,
     pub(crate) is_paired: bool,
     pub(crate) max_rank: usize,
@@ -82,6 +83,7 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
             is_four_fl: false,
             is_four_st: false,
             is_three_fl: false,
+            is_three_in_four: false,
             is_dangerous: false,
             is_paired: false,
             max_rank: 0,
@@ -104,6 +106,7 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
     let is_four_fl = n >= 4 && ((suit_packed + 0x0404_0404) & 0x0808_0808) != 0;
     let span_flags = BOARD_SPAN_LUT[m1 as usize];
     let is_four_st = n >= 4 && (span_flags & FLAG_FOUR_STRAIGHT) != 0;
+    let is_three_in_four = n >= 3 && (span_flags & FLAG_THREE_IN_FOUR) != 0;
     let is_dangerous = n >= 3
         && (is_three_fl
             || (span_flags & FLAG_FOUR_STRAIGHT) != 0
@@ -116,6 +119,7 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
         is_four_fl,
         is_four_st,
         is_three_fl,
+        is_three_in_four,
         is_dangerous,
         is_paired,
         max_rank,
@@ -215,21 +219,6 @@ pub fn compact_turn_texture_char(board: &[Card]) -> char {
     } else {
         'c'
     }
-}
-
-#[inline(always)]
-pub fn board_texture_byte(board: &[Card]) -> u8 {
-    if board.is_empty() {
-        return 0;
-    }
-    let tex = detect_board_texture(board);
-    let flush_idx = match tex.flush_texture {
-        BoardFlushTexture::Rainbow => 0u8,
-        BoardFlushTexture::TwoTone => 1u8,
-        BoardFlushTexture::Monotone => 2u8,
-    };
-    let paired_idx = u8::from(tex.is_paired);
-    (flush_idx << 1) | paired_idx
 }
 
 /** Detects if community cards form a 3-flush or 4-flush board (3+ cards of the same suit). */

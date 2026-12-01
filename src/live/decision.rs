@@ -1,21 +1,26 @@
 /*! Real-time Decision Engine for Live Poker Client */
-use std::collections::HashMap;
 
-use super::protocol::{ActionMapRequest, ActionTranslationBlend, map_action_index};
-use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, postflop_equity_bucket, preflop_bucket, preflop_strength_tier,
+use super::protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, map_action_index};
+use super::state::board_len_to_round;
+use crate::{
+    cfr::{
+        DecisionTrace, GuardId, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
+        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+        abstraction::{
+            BUCKET_FLUSH_MIN, BoardFlushTexture, detect_board_texture, postflop_equity_bucket,
+            preflop_bucket, preflop_strength_tier,
+        },
+        fallback::{FallbackRequest, get_holdem_fallback_strategy},
+        opponent_model::effective_remaining_chips,
+    },
+    game::{
+        config::{
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN, SMALL_BLIND,
+        },
+        holdem::{Card, Rank, RoundHistory, Suit},
+    },
 };
-use crate::cfr::fallback::{FallbackRequest, StrategyLookupIndex, get_holdem_fallback_strategy};
-use crate::cfr::opponent_model::{
-    DecisionTrace, GuardId, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
-    effective_remaining_chips,
-};
-use crate::cfr::subgame::{SubgameContext, SubgameRequest, SubgameSolver};
-use crate::game::config::{
-    ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-    RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND,
-};
-use crate::game::holdem::{Card, Rank, RoundHistory, Suit};
 
 #[derive(Clone, Copy)]
 pub struct LiveDecisionRequest<'a> {
@@ -34,6 +39,7 @@ pub struct LiveDecisionRequest<'a> {
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
     pub current_bet: i32,
+    pub seat_position: Option<u8>,
     pub active_bet_blend: Option<ActionTranslationBlend>,
     pub strategy_index: Option<&'a StrategyLookupIndex>,
     pub solver: Option<&'a SubgameSolver>,
@@ -60,6 +66,7 @@ impl Default for LiveDecisionRequest<'_> {
             my_chips: 0,
             opp_chips: None,
             current_bet: 0,
+            seat_position: None,
             active_bet_blend: None,
             strategy_index: None,
             solver: None,
@@ -67,9 +74,9 @@ impl Default for LiveDecisionRequest<'_> {
     }
 }
 
-pub fn decide_action<V: AsRef<[f64]> + Sync>(
+pub fn decide_action<S: StrategySource + ?Sized>(
     req: &LiveDecisionRequest<'_>,
-    strategy_map: &HashMap<String, V>,
+    strategy_map: &S,
     tracker: &OpponentTracker,
     solver_ctx: Option<&mut SubgameContext>,
 ) -> (String, i32) {
@@ -77,9 +84,9 @@ pub fn decide_action<V: AsRef<[f64]> + Sync>(
     (act, amt)
 }
 
-pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
+pub fn decide_action_traced<S: StrategySource + ?Sized>(
     req: &LiveDecisionRequest<'_>,
-    strategy_map: &HashMap<String, V>,
+    strategy_map: &S,
     tracker: &OpponentTracker,
     solver_ctx: Option<&mut SubgameContext>,
 ) -> (String, i32, DecisionTrace) {
@@ -90,13 +97,9 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
     };
     let active_opponents = req.active_opponents.max(1);
     let (to_call, pot) = normalize_uncallable_bet(req.to_call, req.pot, req.my_chips);
-    let round = match req.board.len() {
-        0 => ROUND_PREFLOP,
-        3 => ROUND_FLOP,
-        4 => ROUND_TURN,
-        _ => ROUND_RIVER,
-    };
-    let legal_u8 = derive_legal_u8(req.legal, to_call);
+    let round = board_len_to_round(req.board.len());
+    let legal_flags = LegalActions::parse(req.legal);
+    let legal_u8 = derive_legal_u8(legal_flags, to_call);
     let current_bucket = if round == ROUND_PREFLOP {
         preflop_bucket(req.hole[0], req.hole[1]).0
     } else {
@@ -107,6 +110,7 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
         hole: &req.hole,
         board: req.board,
         legal: req.legal,
+        legal_flags,
         legal_u8,
         round,
         bucket: current_bucket,
@@ -116,6 +120,7 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
         my_chips: req.my_chips,
         eff_chips,
         current_bet: req.current_bet,
+        seat_position: req.seat_position,
         active_opponents,
         my_player: req.my_player,
         history: &req.history,
@@ -155,6 +160,7 @@ pub fn decide_action_traced<V: AsRef<[f64]> + Sync>(
             hole: Some(state.hole),
             board: Some(state.board),
             active_opponents: state.active_opponents,
+            seat_position: state.seat_position,
             table_bb: state.bb,
             my_chips: state.eff_chips,
             opp_chips: None,
@@ -189,6 +195,7 @@ struct LiveDecisionState<'a> {
     hole: &'a [Card; 2],
     board: &'a [Card],
     legal: &'a [String],
+    legal_flags: LegalActions,
     legal_u8: Vec<u8>,
     round: u8,
     bucket: usize,
@@ -198,20 +205,15 @@ struct LiveDecisionState<'a> {
     my_chips: i32,
     eff_chips: i32,
     current_bet: i32,
+    seat_position: Option<u8>,
     active_opponents: usize,
     my_player: usize,
     history: &'a [RoundHistory; 4],
     active_bet_blend: Option<ActionTranslationBlend>,
 }
 
-impl LiveDecisionState<'_> {
-    fn has(&self, action: &str) -> bool {
-        self.legal.iter().any(|l| l.eq_ignore_ascii_case(action))
-    }
-}
-
-struct LiveSubgameParams<'a, V> {
-    strategy_map: &'a HashMap<String, V>,
+struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
+    strategy_map: &'a S,
     subgame_search: bool,
     contributions: [i32; 2],
     raises_this_round: u8,
@@ -234,32 +236,31 @@ fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32)
     }
 }
 
-fn derive_legal_u8(legal: &[String], to_call: i32) -> Vec<u8> {
-    let has = |a: &str| legal.iter().any(|l| l.eq_ignore_ascii_case(a));
-    let mut legal_u8: Vec<u8> = Vec::new();
-    if to_call > 0 && has("fold") {
+fn derive_legal_u8(legal: LegalActions, to_call: i32) -> Vec<u8> {
+    let mut legal_u8: Vec<u8> = Vec::with_capacity(6);
+    if to_call > 0 && legal.fold {
         legal_u8.push(FOLD);
     }
     /* Action Bridge: if facing a bet that puts us all-in and the server only lists ["fold", "all_in"],
      * include CALL_CHECK so CFR/fallback call probabilities are preserved and mapped to all_in! */
-    if has("check") || has("call") || (to_call > 0 && (has("all_in") || has("allin"))) {
+    if legal.check || legal.call || (to_call > 0 && legal.any_allin()) {
         legal_u8.push(CALL_CHECK);
     }
-    if has("raise") || has("bet") {
+    if legal.raise || legal.bet {
         legal_u8.push(RAISE_MIN);
         legal_u8.push(RAISE_THIRD_POT);
         legal_u8.push(RAISE_HALF_POT);
         legal_u8.push(ALL_IN);
     }
-    if (has("allin") || has("all_in")) && !legal_u8.contains(&ALL_IN) {
+    if legal.any_allin() && !legal_u8.contains(&ALL_IN) {
         legal_u8.push(ALL_IN);
     }
     if legal_u8.is_empty() {
-        if has("check") || has("call") {
+        if legal.check || legal.call {
             legal_u8.push(CALL_CHECK);
-        } else if has("fold") {
+        } else if legal.fold {
             legal_u8.push(FOLD);
-        } else if has("allin") || has("all_in") {
+        } else if legal.any_allin() {
             legal_u8.push(ALL_IN);
         }
     }
@@ -271,7 +272,7 @@ fn try_extreme_pot_commit_rescue(
 ) -> Option<(String, i32, DecisionTrace)> {
     /* Unconditional Micro-Stack / Extreme Pot-Odds Commitment Rescue:
      * Never fold preflop or postflop when priced in at <= 12.5% pot odds or facing <= 0.5 BB with <= 0.5 BB left! */
-    if s.to_call <= 0 || !(s.has("call") || s.has("all_in") || s.has("allin")) {
+    if s.to_call <= 0 || !(s.legal_flags.call || s.legal_flags.any_allin()) {
         return None;
     }
     let new_pot = (s.pot + s.to_call).max(1);
@@ -285,7 +286,7 @@ fn try_extreme_pot_commit_rescue(
         return None;
     }
     let pot_odds_bps =
-        ((s.to_call as f64 / new_pot as f64).clamp(0.0, 1.0) * 1000.0).round() as u16;
+        ((s.to_call as f64 / new_pot as f64).clamp(0.0, 1.0) * 10_000.0).round() as u16;
     let tr = DecisionTrace {
         bucket: s.bucket,
         round: s.round,
@@ -294,12 +295,10 @@ fn try_extreme_pot_commit_rescue(
         final_action: CALL_CHECK,
         guard_reasons: GuardSet::from_id(GuardId::PotCommitDecisionRescue),
     };
-    let tok = if s.has("call") {
+    let tok = if s.legal_flags.call {
         "call"
-    } else if s.has("all_in") {
-        "all_in"
     } else {
-        "allin"
+        s.legal_flags.first_allin_token().unwrap_or("call")
     };
     Some((tok.to_string(), 0, tr))
 }
@@ -317,6 +316,7 @@ fn try_short_stack_nash_decision(
         to_call: s.to_call,
         pot: s.pot,
         active_opponents: s.active_opponents,
+        seat_position: s.seat_position,
         table_bb: s.bb,
         my_chips: s.eff_chips,
         opp_chips: None,
@@ -324,7 +324,7 @@ fn try_short_stack_nash_decision(
     })?;
     let total_pot = (s.pot + s.to_call).max(1);
     let pot_odds = s.to_call as f64 / total_pot as f64;
-    let pot_odds_bps = (pot_odds.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let pot_odds_bps = (pot_odds.clamp(0.0, 1.0) * 10_000.0).round() as u16;
     let tr = DecisionTrace {
         bucket: s.bucket,
         round: ROUND_PREFLOP,
@@ -337,38 +337,34 @@ fn try_short_stack_nash_decision(
         ALL_IN => {
             let my_posted_bet = s.current_bet.saturating_sub(s.to_call);
             let allin_total = s.my_chips + my_posted_bet;
-            if s.to_call >= s.my_chips && s.has("call") {
+            if s.to_call >= s.my_chips && s.legal_flags.call {
                 Some(("call".to_string(), 0, tr))
-            } else if s.has("all_in") {
-                Some(("all_in".to_string(), 0, tr))
-            } else if s.has("allin") {
-                Some(("allin".to_string(), 0, tr))
-            } else if s.has("raise") {
+            } else if let Some(ai) = s.legal_flags.first_allin_token() {
+                Some((ai.to_string(), 0, tr))
+            } else if s.legal_flags.raise {
                 Some(("raise".to_string(), allin_total, tr))
-            } else if s.has("bet") {
+            } else if s.legal_flags.bet {
                 Some(("bet".to_string(), allin_total, tr))
-            } else if s.has("call") {
+            } else if s.legal_flags.call {
                 Some(("call".to_string(), 0, tr))
             } else {
                 Some(("check".to_string(), 0, tr))
             }
         }
         CALL_CHECK => {
-            if s.to_call == 0 && s.has("check") {
+            if s.to_call == 0 && s.legal_flags.check {
                 Some(("check".to_string(), 0, tr))
-            } else if s.has("call") {
+            } else if s.legal_flags.call {
                 Some(("call".to_string(), 0, tr))
-            } else if s.has("all_in") {
-                Some(("all_in".to_string(), 0, tr))
-            } else if s.has("allin") {
-                Some(("allin".to_string(), 0, tr))
-            } else if s.has("check") {
+            } else if let Some(ai) = s.legal_flags.first_allin_token() {
+                Some((ai.to_string(), 0, tr))
+            } else if s.legal_flags.check {
                 Some(("check".to_string(), 0, tr))
             } else {
                 None
             }
         }
-        _ if s.has("fold") => Some(("fold".to_string(), 0, tr)),
+        _ if s.legal_flags.fold => Some(("fold".to_string(), 0, tr)),
         _ => None,
     }
 }
@@ -381,9 +377,9 @@ fn slice_to_action_array(probs: &[f64]) -> [f64; HOLDEM_NUM_ACTIONS] {
     arr
 }
 
-fn lookup_blueprint_interpolated<V: AsRef<[f64]>>(
+fn lookup_blueprint_interpolated<S: StrategySource + ?Sized>(
     s: &LiveDecisionState<'_>,
-    strategy_map: &HashMap<String, V>,
+    strategy_map: &S,
     eff_stack_bb: i32,
 ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
     if let Some(blend) = s.active_bet_blend
@@ -406,7 +402,7 @@ fn lookup_blueprint_interpolated<V: AsRef<[f64]>>(
             h_high[r_idx] = RoundHistory::from_slice(&slice_high);
 
             let p_low = crate::cfr::fallback::lookup_strategy_stack_interpolated(
-                |k| strategy_map.get(k),
+                |k| strategy_map.lookup_key(k),
                 s.hole,
                 s.board,
                 s.round,
@@ -414,7 +410,7 @@ fn lookup_blueprint_interpolated<V: AsRef<[f64]>>(
                 eff_stack_bb,
             );
             let p_high = crate::cfr::fallback::lookup_strategy_stack_interpolated(
-                |k| strategy_map.get(k),
+                |k| strategy_map.lookup_key(k),
                 s.hole,
                 s.board,
                 s.round,
@@ -449,7 +445,7 @@ fn lookup_blueprint_interpolated<V: AsRef<[f64]>>(
     }
 
     crate::cfr::fallback::lookup_strategy_stack_interpolated(
-        |k| strategy_map.get(k),
+        |k| strategy_map.lookup_key(k),
         s.hole,
         s.board,
         s.round,
@@ -459,10 +455,10 @@ fn lookup_blueprint_interpolated<V: AsRef<[f64]>>(
     .map(|v| slice_to_action_array(&v))
 }
 
-fn resolve_raw_strategy_probs<V: AsRef<[f64]> + Sync>(
+fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     s: &LiveDecisionState<'_>,
     tracker: &OpponentTracker,
-    sp: LiveSubgameParams<'_, V>,
+    sp: LiveSubgameParams<'_, S>,
 ) -> ([f64; HOLDEM_NUM_ACTIONS], bool) {
     /* 1. Real-time Subgame Search (Turn & River, or large 3-bet/multi-bet Flop pots >= 8 BB) */
     let flop_trigger_pot = (s.bb * 8).max(1);
@@ -484,7 +480,7 @@ fn resolve_raw_strategy_probs<V: AsRef<[f64]> + Sync>(
     let raw_probs = if use_subgame {
         let default_solver = SubgameSolver::default();
         let active_solver = sp.solver.unwrap_or(&default_solver);
-        let solved = active_solver.solve_with_strategy(
+        active_solver.solve_with_source_arr(
             &SubgameRequest {
                 hole: *s.hole,
                 board: s.board,
@@ -500,8 +496,7 @@ fn resolve_raw_strategy_probs<V: AsRef<[f64]> + Sync>(
             s.history,
             Some(sp.strategy_map),
             sp.solver_ctx,
-        );
-        slice_to_action_array(&solved)
+        )
     } else {
         /* 2. Abstract Strategy Model Lookup (single-model multi-stack & pseudo-harmonic interpolation aware) */
         let eff_stack_bb = if s.eff_chips > 0 && s.bb > 0 {
@@ -532,34 +527,22 @@ fn resolve_raw_strategy_probs<V: AsRef<[f64]> + Sync>(
 }
 
 fn has_wet_suits(board: &[Card]) -> bool {
-    board.len() >= 3 && {
-        let mut suits = [0u8; 4];
-        for c in board {
-            suits[c.suit as usize] += 1;
-        }
-        suits.iter().any(|&cnt| cnt >= 2)
-    }
+    board.len() >= 3 && detect_board_texture(board).flush_texture != BoardFlushTexture::Rainbow
 }
 
 fn safe_default_live_action(s: &LiveDecisionState<'_>) -> (String, i32) {
     /* Safe default: Check (if to_call == 0) -> Call -> All-in (for nuts facing all-in) -> Check -> Fold */
-    if s.to_call == 0 && s.has("check") {
+    if s.to_call == 0 && s.legal_flags.check {
         ("check".to_string(), 0)
-    } else if s.has("call") {
+    } else if s.legal_flags.call {
         ("call".to_string(), 0)
     } else if s.to_call > 0
         && s.round >= ROUND_FLOP
         && s.bucket >= BUCKET_FLUSH_MIN
-        && s.has("all_in")
+        && let Some(ai) = s.legal_flags.first_allin_token()
     {
-        ("all_in".to_string(), 0)
-    } else if s.to_call > 0
-        && s.round >= ROUND_FLOP
-        && s.bucket >= BUCKET_FLUSH_MIN
-        && s.has("allin")
-    {
-        ("allin".to_string(), 0)
-    } else if s.has("check") {
+        (ai.to_string(), 0)
+    } else if s.legal_flags.check {
         ("check".to_string(), 0)
     } else {
         ("fold".to_string(), 0)

@@ -2,9 +2,10 @@ mod open_and_3bet;
 mod shove_and_nash;
 
 use crate::opponent::hole;
-use lil_poker_mccfr::cfr::abstraction::preflop_bucket;
-use lil_poker_mccfr::cfr::opponent_model::{OpponentTracker, ShortStackRequest};
-use lil_poker_mccfr::game::config::{HOLDEM_NUM_ACTIONS, RAISE_MIN};
+use lil_poker_mccfr::{
+    cfr::{OpponentTracker, ShortStackRequest, abstraction::preflop_bucket},
+    game::config::{HOLDEM_NUM_ACTIONS, RAISE_MIN},
+};
 
 pub(super) fn pf_bucket(cards: &str) -> usize {
     let h = hole(cards);

@@ -2,15 +2,21 @@
 mod metrics;
 mod profile;
 
-use super::guards::{GuardId, GuardSet};
-use crate::cfr::abstraction::{
-    BUCKET_OVERPAIR_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, postflop_equity_bucket,
-    preflop_bucket, preflop_strength_tier,
+pub use profile::DEFAULT_PROFILES_PATH;
+
+use super::guards::{GuardId, GuardSet, GuardTuning};
+use crate::{
+    cfr::abstraction::{
+        BUCKET_OVERPAIR_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, postflop_equity_bucket,
+        preflop_bucket, preflop_strength_tier,
+    },
+    game::{
+        config::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+        },
+        holdem::{Card, evaluate_7cards},
+    },
 };
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
-};
-use crate::game::holdem::{Card, evaluate_7cards};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,26 +98,33 @@ pub struct OpponentTracker {
     pub exploit_enabled: bool,
     pub exploit_factor: f64,
 
-    /* Per-hand deduplication & aggression flags */
+    /* Per-hand deduplication & transient session state (never serialized into persistent profiles) */
+    #[serde(skip)]
     pub hand_vpip_recorded: bool,
+    #[serde(skip)]
     pub hand_pfr_recorded: bool,
+    #[serde(skip)]
     pub hand_saw_flop_recorded: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub hand_pf_raises: u8,
-    #[serde(default)]
+    #[serde(skip)]
     pub hand_post_raises: u8,
-    #[serde(default)]
+    #[serde(skip)]
     pub hand_flop_cbet_recorded: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub hand_flop_bet_made: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub hand_turn_barrel_recorded: bool,
-    #[serde(default)]
+    #[serde(skip)]
     pub last_observed_bb: i32,
 
     /** Optional guard ablation filter (reason codes disabled for benchmarking) */
     #[serde(skip)]
     pub disabled_guards: GuardSet,
+
+    /** Externalizable numerical guard thresholds (non-serialized; defaults on load). */
+    #[serde(skip)]
+    pub guard_tuning: GuardTuning,
 }
 
 impl Default for OpponentTracker {
@@ -183,7 +196,16 @@ impl OpponentTracker {
             hand_turn_barrel_recorded: false,
             last_observed_bb: 0,
             disabled_guards: GuardSet::EMPTY,
+            guard_tuning: GuardTuning::default(),
         }
+    }
+
+    pub fn set_guard_tuning(&mut self, tuning: GuardTuning) {
+        self.guard_tuning = tuning;
+    }
+
+    pub const fn guard_tuning(&self) -> &GuardTuning {
+        &self.guard_tuning
     }
 
     pub fn set_disabled_guard_set(&mut self, guards: GuardSet) {
@@ -197,19 +219,22 @@ impl OpponentTracker {
     {
         let mut set = GuardSet::EMPTY;
         for g in guards {
-            let trimmed = g.as_ref().trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if trimmed.eq_ignore_ascii_case("ALL") {
-                set = GuardSet::ALL;
+            if let Ok(true) = set.insert_spec_token(g.as_ref()) {
                 break;
-            }
-            if let Ok(id) = trimmed.parse::<GuardId>() {
-                set.insert(id);
             }
         }
         self.disabled_guards = set;
+    }
+
+    pub(super) fn reset_hand_flags(&mut self) {
+        self.hand_vpip_recorded = false;
+        self.hand_pfr_recorded = false;
+        self.hand_saw_flop_recorded = false;
+        self.hand_pf_raises = 0;
+        self.hand_post_raises = 0;
+        self.hand_flop_cbet_recorded = false;
+        self.hand_flop_bet_made = false;
+        self.hand_turn_barrel_recorded = false;
     }
 
     #[inline(always)]
@@ -389,14 +414,7 @@ impl OpponentTracker {
 
     pub fn end_hand(&mut self) {
         self.total_hands += 1;
-        self.hand_vpip_recorded = false;
-        self.hand_pfr_recorded = false;
-        self.hand_saw_flop_recorded = false;
-        self.hand_pf_raises = 0;
-        self.hand_post_raises = 0;
-        self.hand_flop_cbet_recorded = false;
-        self.hand_flop_bet_made = false;
-        self.hand_turn_barrel_recorded = false;
+        self.reset_hand_flags();
     }
 
     pub fn record_showdown(&mut self) {
@@ -455,11 +473,7 @@ impl OpponentTracker {
         pot: i32,
     ) {
         self.showdown_hands += 1;
-        if !self.hand_saw_flop_recorded {
-            self.saw_flop += 1;
-            self.hand_saw_flop_recorded = true;
-        }
-        self.went_to_showdown += 1;
+        self.record_showdown();
         let score = evaluate_7cards(&opp_hole, board);
         let cat = score >> 32;
         let bucket = postflop_equity_bucket(&opp_hole, board);

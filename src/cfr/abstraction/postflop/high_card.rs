@@ -1,6 +1,5 @@
 /*! Flop/Turn Draws, Backdoor Draws, and River High-Card Bucketing */
-use crate::game::config::NUM_HOLE_CARDS;
-use crate::game::holdem::Card;
+use crate::game::{config::NUM_HOLE_CARDS, holdem::Card};
 
 use super::super::draws::{DrawInfo, detect_draws_detailed};
 

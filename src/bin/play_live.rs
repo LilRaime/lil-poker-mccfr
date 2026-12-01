@@ -4,8 +4,40 @@
  * loads abstract MCCFR strategy model, and plays in real-time.
  */
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use clap::Parser;
-use lil_poker_mccfr::live::run_live_bot;
+use lil_poker_mccfr::{
+    PokerResult,
+    cfr::GuardTuning,
+    live::run_live_bot_with_shutdown,
+    logging::{LogFormat, init_logging, parse_log_level},
+    sim::resolve_holdem_strategy_path,
+};
+
+#[cfg(unix)]
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_shutdown_signal(_sig: libc::c_int) {
+    SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_signal_handlers() {
+    let handler = on_shutdown_signal as *const () as libc::sighandler_t;
+    /* SAFETY: `on_shutdown_signal` performs only an async-signal-safe `AtomicBool::store`,
+     * and registering handlers for `SIGINT`/`SIGTERM` at startup has no lifetime hazards. */
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -35,31 +67,69 @@ struct Args {
         action = clap::ArgAction::Set
     )]
     subgame_search: bool,
+
+    /** Optional JSON file overriding `GuardTuning` thresholds */
+    #[arg(long)]
+    guard_config: Option<String>,
+
+    /** Minimum log severity (`trace`, `debug`, `info`, `warn`, `error`) */
+    #[arg(long, default_value = "info")]
+    log_level: String,
+
+    /** Emit single-line structured JSON logs instead of pretty text */
+    #[arg(long, default_value_t = false)]
+    log_json: bool,
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> PokerResult<()> {
     let args = Args::parse();
+    let format = if args.log_json {
+        LogFormat::Json
+    } else {
+        LogFormat::Pretty
+    };
+    init_logging(parse_log_level(&args.log_level), format);
+
+    let guard_tuning = match args.guard_config.as_deref() {
+        Some(path) => GuardTuning::load_from_json(path)?,
+        None => GuardTuning::default(),
+    };
     let strategy_path = if args.strategy == "models/holdem_abstract_strategy.bin"
         && !std::path::Path::new(&args.strategy).exists()
     {
-        if std::path::Path::new("models/holdem_abstract_strategy.json").exists() {
-            "models/holdem_abstract_strategy.json".to_string()
-        } else if std::path::Path::new("models/holdem_strategy_distilled.bin").exists() {
-            "models/holdem_strategy_distilled.bin".to_string()
-        } else {
-            args.strategy.clone()
-        }
+        resolve_holdem_strategy_path(None)
     } else {
         args.strategy.clone()
     };
 
-    run_live_bot(
+    install_signal_handlers();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    let _signal_watcher = {
+        let shutdown_clone = Arc::clone(&shutdown);
+        tokio::spawn(async move {
+            while !shutdown_clone.load(Ordering::Relaxed) {
+                if SIGNAL_SHUTDOWN.load(Ordering::Relaxed) {
+                    tracing::info!(
+                        "Shutdown signal received; flushing profiles and closing live bot"
+                    );
+                    shutdown_clone.store(true, Ordering::Relaxed);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
+
+    run_live_bot_with_shutdown(
         &args.url,
         &args.room,
         &args.name,
         &strategy_path,
         args.subgame_search,
+        guard_tuning,
+        shutdown,
     )
     .await
 }

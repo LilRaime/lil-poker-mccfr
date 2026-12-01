@@ -3,13 +3,15 @@
  * Computes exact counterfactual regrets without sampling.
  */
 
-use crate::game::card::ALL_CARDS;
-use crate::game::leduc::{LeducGame, NUM_ACTIONS};
+use crate::game::{
+    card::ALL_CARDS,
+    leduc::{LeducGame, NUM_ACTIONS},
+};
 use std::collections::HashMap;
 
 pub struct VanillaCFRNode {
-    pub regret_sum: Vec<f64>,
-    pub strategy_sum: Vec<f64>,
+    pub regret_sum: [f64; NUM_ACTIONS],
+    pub strategy_sum: [f64; NUM_ACTIONS],
 }
 
 impl Default for VanillaCFRNode {
@@ -21,29 +23,52 @@ impl Default for VanillaCFRNode {
 impl VanillaCFRNode {
     pub fn new() -> Self {
         VanillaCFRNode {
-            regret_sum: vec![0.0; NUM_ACTIONS],
-            strategy_sum: vec![0.0; NUM_ACTIONS],
+            regret_sum: [0.0; NUM_ACTIONS],
+            strategy_sum: [0.0; NUM_ACTIONS],
+        }
+    }
+
+    #[inline]
+    pub fn get_strategy_arr(&self) -> [f64; NUM_ACTIONS] {
+        let mut out = [0.0; NUM_ACTIONS];
+        let mut sum = 0.0;
+        for (dst, &r) in out.iter_mut().zip(self.regret_sum.iter()) {
+            let p = r.max(0.0);
+            *dst = p;
+            sum += p;
+        }
+        if sum > 0.0 {
+            let inv = 1.0 / sum;
+            for p in &mut out {
+                *p *= inv;
+            }
+            out
+        } else {
+            [1.0 / NUM_ACTIONS as f64; NUM_ACTIONS]
         }
     }
 
     pub fn get_strategy(&self, _reach_prob: f64) -> Vec<f64> {
-        let positive: Vec<f64> = self.regret_sum.iter().map(|&r| r.max(0.0)).collect();
-        let sum: f64 = positive.iter().sum();
+        self.get_strategy_arr().to_vec()
+    }
 
+    #[inline]
+    pub fn get_average_strategy_arr(&self) -> [f64; NUM_ACTIONS] {
+        let sum: f64 = self.strategy_sum.iter().sum();
         if sum > 0.0 {
-            positive.iter().map(|&r| r / sum).collect()
+            let inv = 1.0 / sum;
+            let mut out = [0.0; NUM_ACTIONS];
+            for (dst, &s) in out.iter_mut().zip(self.strategy_sum.iter()) {
+                *dst = s * inv;
+            }
+            out
         } else {
-            vec![1.0 / NUM_ACTIONS as f64; NUM_ACTIONS]
+            [1.0 / NUM_ACTIONS as f64; NUM_ACTIONS]
         }
     }
 
     pub fn get_average_strategy(&self) -> Vec<f64> {
-        let sum: f64 = self.strategy_sum.iter().sum();
-        if sum > 0.0 {
-            self.strategy_sum.iter().map(|&s| s / sum).collect()
-        } else {
-            vec![1.0 / NUM_ACTIONS as f64; NUM_ACTIONS]
-        }
+        self.get_average_strategy_arr().to_vec()
     }
 }
 
@@ -63,6 +88,7 @@ impl VanillaCFRSolver {
     pub fn train(&mut self, iterations: usize) {
         let cards = &ALL_CARDS;
         let n = cards.len();
+        let mut key_buf = String::with_capacity(16);
 
         for iter in 1..=iterations {
             let weight = if self.is_cfr_plus { iter as f64 } else { 1.0 };
@@ -78,14 +104,14 @@ impl VanillaCFRSolver {
                             continue;
                         }
                         let game = LeducGame::new_with_cards(cards[i], cards[j], cards[k]);
-                        self.cfr(&game, [1.0, 1.0], weight);
+                        self.cfr(&game, [1.0, 1.0], weight, &mut key_buf);
                     }
                 }
             }
         }
     }
 
-    fn cfr(&mut self, game: &LeducGame, reach: [f64; 2], weight: f64) -> f64 {
+    fn cfr(&mut self, game: &LeducGame, reach: [f64; 2], weight: f64, key_buf: &mut String) -> f64 {
         if game.is_terminal() {
             /* Return payoff for player 0 (sign flip applied by caller) */
             return game.get_returns()[0];
@@ -93,29 +119,46 @@ impl VanillaCFRSolver {
 
         let cp = game.current_player();
         let opp = 1 - cp;
-        let actions = game.legal_actions();
-        let key = game.infoset_key(cp);
+        let mut actions_buf = [0u8; NUM_ACTIONS];
+        let n_actions = game.legal_actions_buf(&mut actions_buf);
+        let actions = &actions_buf[..n_actions];
+        game.infoset_key_buf(cp, key_buf);
+        let key = key_buf.clone();
 
-        let node = self.nodes.entry(key.clone()).or_default();
-        let strategy = node.get_strategy(reach[cp]);
+        let (legal_probs, n_legal) = {
+            let node = self.nodes.entry(key.clone()).or_default();
+            let strategy = node.get_strategy_arr();
 
-        let legal_probs: Vec<f64> = actions.iter().map(|&a| strategy[a as usize]).collect();
-        let prob_sum: f64 = legal_probs.iter().sum();
-        let legal_probs: Vec<f64> = if prob_sum > 0.0 {
-            legal_probs.iter().map(|p| p / prob_sum).collect()
-        } else {
-            vec![1.0 / actions.len() as f64; actions.len()]
+            let mut probs = [0.0f64; NUM_ACTIONS];
+            let mut prob_sum = 0.0f64;
+            for (idx, &act) in actions.iter().enumerate() {
+                let p = strategy[act as usize];
+                probs[idx] = p;
+                prob_sum += p;
+            }
+            if prob_sum > 0.0 {
+                let inv = 1.0 / prob_sum;
+                for p in &mut probs[..n_actions] {
+                    *p *= inv;
+                }
+            } else if n_actions > 0 {
+                let uni = 1.0 / n_actions as f64;
+                for p in &mut probs[..n_actions] {
+                    *p = uni;
+                }
+            }
+
+            /* Accumulate average strategy */
+            for (idx, &act) in actions.iter().enumerate() {
+                node.strategy_sum[act as usize] += reach[cp] * weight * probs[idx];
+            }
+            (probs, n_actions)
         };
 
-        /* Accumulate average strategy */
-        for (idx, &act) in actions.iter().enumerate() {
-            node.strategy_sum[act as usize] += reach[cp] * weight * legal_probs[idx];
-        }
-
         let mut util = 0.0;
-        let mut action_utils = vec![0.0; actions.len()];
+        let mut action_utils = [0.0f64; NUM_ACTIONS];
 
-        for (idx, &act) in actions.iter().enumerate() {
+        for (idx, &act) in actions[..n_legal].iter().enumerate() {
             let mut next_reach = reach;
             next_reach[cp] *= legal_probs[idx];
 
@@ -123,9 +166,9 @@ impl VanillaCFRSolver {
             action_utils[idx] = if child.is_terminal() {
                 child.get_returns()[cp]
             } else if child.current_player() == cp {
-                self.cfr(&child, next_reach, weight)
+                self.cfr(&child, next_reach, weight, key_buf)
             } else {
-                -self.cfr(&child, next_reach, weight)
+                -self.cfr(&child, next_reach, weight, key_buf)
             };
 
             util += legal_probs[idx] * action_utils[idx];
@@ -133,7 +176,7 @@ impl VanillaCFRSolver {
 
         /* Update counterfactual regrets */
         let node_ref = self.nodes.entry(key).or_default();
-        for (idx, &act) in actions.iter().enumerate() {
+        for (idx, &act) in actions[..n_legal].iter().enumerate() {
             let regret = reach[opp] * (action_utils[idx] - util);
             node_ref.regret_sum[act as usize] += regret;
             if self.is_cfr_plus && node_ref.regret_sum[act as usize] < 0.0 {
@@ -142,6 +185,14 @@ impl VanillaCFRSolver {
         }
 
         util
+    }
+
+    /** Export converged Leduc strategy with fixed 3-action arrays (zero-alloc values). */
+    pub fn export_strategy_arr(&self) -> HashMap<String, [f64; NUM_ACTIONS]> {
+        self.nodes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.get_average_strategy_arr()))
+            .collect()
     }
 
     pub fn export_strategy(&self) -> HashMap<String, Vec<f64>> {

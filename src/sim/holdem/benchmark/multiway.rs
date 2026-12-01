@@ -2,25 +2,27 @@ use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
 use super::deal_cards_prefix;
-use crate::cfr::abstraction::{
-    BUCKET_WEAK_PAIR_MIN, detect_draws, postflop_equity_bucket, preflop_bucket,
-    preflop_strength_tier,
+use crate::{
+    cfr::{
+        OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver,
+        abstraction::{
+            BUCKET_WEAK_PAIR_MIN, detect_draws, postflop_equity_bucket, preflop_bucket,
+            preflop_strength_tier,
+        },
+    },
+    game::{
+        config::{
+            BIG_BLIND, BIG_BLIND_F64, MAX_RAISES_PER_ROUND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
+            ROUND_TURN, SMALL_BLIND, STACK_SIZE,
+        },
+        holdem::{
+            ALL_IN, CALL_CHECK, Card, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+            RoundHistory, evaluate_7cards,
+        },
+    },
+    live::{LiveDecisionRequest, decide_action_traced},
+    sim::{CompactStrategy, OpponentArchetype, SimStats},
 };
-use crate::cfr::fallback::StrategyLookupIndex;
-use crate::cfr::opponent_model::OpponentTracker;
-use crate::cfr::subgame::{SubgameContext, SubgameSolver};
-use crate::game::config::{
-    BIG_BLIND, BIG_BLIND_F64, MAX_RAISES_PER_ROUND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-    ROUND_TURN, SMALL_BLIND, STACK_SIZE,
-};
-use crate::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-    RoundHistory, evaluate_7cards,
-};
-use crate::live::{LiveDecisionRequest, decide_action_traced};
-use crate::sim::holdem::HoldemStrategy;
-use crate::sim::opponents::OpponentArchetype;
-use crate::sim::stats::SimStats;
 
 const NUM_SEATS: usize = 6;
 const CARDS_PER_MULTIWAY_DEAL: usize = NUM_SEATS * 2 + 5;
@@ -50,7 +52,7 @@ impl Default for MultiwayBenchmarkConfig<'_> {
 
 struct MultiwayResources<'a> {
     opp_roster: &'a [OpponentArchetype; 5],
-    strategy: &'a HoldemStrategy,
+    strategy: &'a CompactStrategy,
     strategy_index: &'a StrategyLookupIndex,
     subgame_solver: &'a SubgameSolver,
     enable_subgame_search: bool,
@@ -92,8 +94,8 @@ struct BotTurnInfo<'a> {
 /** 6-Max Multi-Way Table Simulation Benchmark (Duplicate Seat Rotation) */
 pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
-    let strategy = crate::live::load_live_strategy(cfg.strategy_path);
-    let strategy_index = StrategyLookupIndex::build_from_map(&strategy);
+    let (strategy, strategy_index) =
+        CompactStrategy::load_any_if_exists(cfg.strategy_path).unwrap_or_default();
     let subgame_solver = SubgameSolver::default();
     let mut rng = SmallRng::seed_from_u64(cfg.seed.unwrap_or(2026));
 
@@ -437,7 +439,7 @@ fn step_multiway_opp_seat(
     trackers[tracker_slot].record_action_street_detailed(
         act,
         spot.round,
-        spot.round == ROUND_FLOP && state.raises_this_round > 0,
+        spot.to_call > 0,
         bet_added,
         spot.pot,
     );

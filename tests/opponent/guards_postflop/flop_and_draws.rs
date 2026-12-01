@@ -1,10 +1,12 @@
 use super::super::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
 };
-use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
-use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+use lil_poker_mccfr::{
+    cfr::{GuardId, OpponentTracker},
+    game::{
+        config::HOLDEM_NUM_ACTIONS,
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;

@@ -8,14 +8,23 @@
  */
 
 use clap::Parser;
-use lil_poker_mccfr::cfr::abstraction::infoset_key_street;
-use lil_poker_mccfr::cfr::holdem_mccfr::HoldemMCCFRSolver;
-use lil_poker_mccfr::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-    ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+use lil_poker_mccfr::{
+    cfr::{
+        HoldemMCCFRSolver,
+        abstraction::{infoset_key_street, strip_stack_prefix},
+    },
+    game::config::{
+        HOLDEM_NUM_ACTIONS, HoldemAction, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS,
+        ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, Street,
+    },
+    sim::{
+        COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, dequantize_probs,
+        estimate_strategy_ram_mb,
+    },
 };
 use std::collections::HashSet;
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
@@ -25,7 +34,7 @@ use std::time::Instant;
     about = "Analyze MCCFR Strategy Model: infoset counts per street, action distributions, and stats"
 )]
 struct Args {
-    /** Path to strategy file (.bin or .json) */
+    /** Path to strategy file (.cbin, .bin, or .json) */
     #[arg(default_value = "models/holdem_abstract_strategy.bin")]
     strategy: String,
 
@@ -39,24 +48,18 @@ struct Args {
 }
 
 fn street_name(street: u8) -> &'static str {
-    match street {
-        ROUND_PREFLOP => "Preflop",
-        ROUND_FLOP => "Flop",
-        ROUND_TURN => "Turn",
-        ROUND_RIVER => "River",
-        _ => "Unknown",
-    }
+    Street::from_round(street).map_or("Unknown", Street::label)
 }
 
 fn action_name(idx: usize) -> &'static str {
-    match idx as u8 {
-        FOLD => "Fold",
-        CALL_CHECK => "Check/Call",
-        RAISE_MIN => "Raise Min",
-        RAISE_THIRD_POT => "Raise 33%",
-        RAISE_HALF_POT => "Raise 50-75%",
-        ALL_IN => "All-In",
-        _ => "Other",
+    match HoldemAction::from_code(idx as u8) {
+        Some(HoldemAction::Fold) => "Fold",
+        Some(HoldemAction::CallCheck) => "Check/Call",
+        Some(HoldemAction::RaiseMin) => "Raise Min",
+        Some(HoldemAction::RaiseThirdPot) => "Raise 33%",
+        Some(HoldemAction::RaiseHalfPot) => "Raise 50-75%",
+        Some(HoldemAction::AllIn) => "All-In",
+        None => "Other",
     }
 }
 
@@ -90,29 +93,25 @@ impl StreetStats {
     }
 }
 
+const STACK_DEFS: [(&str, &str); 5] = [
+    ("S15|", "15 BB (S15|)"),
+    ("S25|", "25 BB (S25|)"),
+    ("S30|", "30 BB (S30|)"),
+    ("S45|", "45 BB (S45|)"),
+    ("", "100 BB (base)"),
+];
+
 #[inline(always)]
 fn get_stack_idx(key: &str) -> usize {
-    if key.starts_with("S15|") {
-        0
-    } else if key.starts_with("S25|") {
-        1
-    } else if key.starts_with("S30|") {
-        2
-    } else if key.starts_with("S45|") {
-        3
-    } else {
-        4
-    }
+    let (prefix, _) = strip_stack_prefix(key);
+    STACK_DEFS[..4]
+        .iter()
+        .position(|(p, _)| *p == prefix)
+        .unwrap_or(4)
 }
 
 fn stack_label(idx: usize) -> &'static str {
-    match idx {
-        0 => "15 BB (S15|)",
-        1 => "25 BB (S25|)",
-        2 => "30 BB (S30|)",
-        3 => "45 BB (S45|)",
-        _ => "100 BB (base)",
-    }
+    STACK_DEFS.get(idx).map_or("100 BB (base)", |(_, lbl)| *lbl)
 }
 
 #[derive(Default)]
@@ -123,7 +122,7 @@ struct StackStats {
 }
 
 fn extract_bucket_token(key: &str, street: u8) -> Option<String> {
-    let (_, base_key) = lil_poker_mccfr::cfr::abstraction::strip_stack_prefix(key);
+    let (_, base_key) = strip_stack_prefix(key);
     let prefix = match street {
         ROUND_PREFLOP => "P:",
         ROUND_FLOP => "F:B",
@@ -362,12 +361,12 @@ fn print_action_distributions(stats: &[StreetStats; 4]) {
     for s in 1..=4 {
         let st = &stats[(s - 1) as usize];
         let n = st.count.max(1) as f64;
-        let f = (st.action_sums[FOLD as usize] / n) * 100.0;
-        let c = (st.action_sums[CALL_CHECK as usize] / n) * 100.0;
-        let r_min = (st.action_sums[RAISE_MIN as usize] / n) * 100.0;
-        let r_3rd = (st.action_sums[RAISE_THIRD_POT as usize] / n) * 100.0;
-        let r_half = (st.action_sums[RAISE_HALF_POT as usize] / n) * 100.0;
-        let r_allin = (st.action_sums[ALL_IN as usize] / n) * 100.0;
+        let f = (st.action_sums[HoldemAction::Fold.as_usize()] / n) * 100.0;
+        let c = (st.action_sums[HoldemAction::CallCheck.as_usize()] / n) * 100.0;
+        let r_min = (st.action_sums[HoldemAction::RaiseMin.as_usize()] / n) * 100.0;
+        let r_3rd = (st.action_sums[HoldemAction::RaiseThirdPot.as_usize()] / n) * 100.0;
+        let r_half = (st.action_sums[HoldemAction::RaiseHalfPot.as_usize()] / n) * 100.0;
+        let r_allin = (st.action_sums[HoldemAction::AllIn.as_usize()] / n) * 100.0;
         println!(
             "| {:<8} | {:>5.1}% | {:>9.1}% | {:>8.1}% | {:>8.1}% | {:>9.1}% | {:>5.1}% |",
             street_name(s),
@@ -406,6 +405,100 @@ fn print_pattern_matches(pattern: &str, matches: &mut [(&String, &Vec<f64>)], li
     println!();
 }
 
+fn has_cbin_header(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 8];
+    f.read_exact(&mut magic).is_ok() && (&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2)
+}
+
+fn analyze_compact_model(
+    strategy_path: &str,
+    pattern: Option<&str>,
+    file_size: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let (compact, idx_opt) = CompactStrategy::load_cbin_mmap_with_index(strategy_path)?;
+    let load_time = start.elapsed();
+    let total_infosets = compact.len();
+
+    println!("Format:       Compact Quantized `.cbin` (hash-indexed)");
+    println!("Load Time:    {load_time:.2?}");
+    println!("Zero-Copy:    {}", compact.is_mmap());
+    println!("Total Nodes:  {total_infosets} infosets");
+    println!(
+        "RAM Payload:  {} (zero heap strings)",
+        format_bytes(compact.ram_bytes() as u64)
+    );
+    let _ = file_size;
+
+    let mut action_sums = [0.0f64; HOLDEM_NUM_ACTIONS];
+    let mut pure_count = 0usize;
+    for q in compact.iter_quantized() {
+        let p = dequantize_probs(*q);
+        let mut max_p = 0.0f64;
+        for (sum, val) in action_sums.iter_mut().zip(p) {
+            *sum += val;
+            if val > max_p {
+                max_p = val;
+            }
+        }
+        if max_p >= 0.95 {
+            pure_count += 1;
+        }
+    }
+    let n = total_infosets.max(1) as f64;
+    let pure_pct = (pure_count as f64 * 100.0) / n;
+    println!("Pure (>=95%): {pure_count} ({pure_pct:.1}%)\n");
+    println!("Aggregate Action Frequencies (all {total_infosets} hashed infosets):");
+    for (a, &sum) in action_sums.iter().enumerate() {
+        println!("  • {:<12}: {:>5.1}%", action_name(a), (sum / n) * 100.0);
+    }
+    println!();
+
+    if let Some(ref idx) = idx_opt {
+        let pf_filled = idx.preflop_slots().iter().filter(|s| s.is_some()).count();
+        println!("Embedded Fallback Index:");
+        println!("  • Preflop     : {pf_filled}/{NUM_PREFLOP_BUCKETS} hands");
+        for (street_idx, label) in [(0, "Flop"), (1, "Turn"), (2, "River")] {
+            let mut check_cnt = 0usize;
+            let mut bet_cnt = 0usize;
+            for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+                if idx.street_slot(street_idx, false, b).is_some() {
+                    check_cnt += 1;
+                }
+                if idx.street_slot(street_idx, true, b).is_some() {
+                    bet_cnt += 1;
+                }
+            }
+            println!(
+                "  • {label:<11} : check={check_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}, bet={bet_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}"
+            );
+        }
+        println!();
+    }
+
+    if let Some(pat) = pattern {
+        if let Some(p) = compact.get_by_key(pat) {
+            print!("Exact key hash lookup '{pat}' => [");
+            for (i, val) in p.iter().enumerate() {
+                if i > 0 {
+                    print!(", ");
+                }
+                print!("{}: {:.1}%", action_name(i), val * 100.0);
+            }
+            println!("]\n");
+        } else {
+            println!(
+                "Key hash lookup '{pat}' not found (compact `.cbin` stores 64-bit hashes, not substrings).\n"
+            );
+        }
+    }
+
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let path = Path::new(&args.strategy);
@@ -423,6 +516,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("File:         {}", args.strategy);
     println!("File Size:    {}", format_bytes(file_size));
 
+    if has_cbin_header(path) {
+        return analyze_compact_model(&args.strategy, args.pattern.as_deref(), file_size);
+    }
+
     let start = Instant::now();
     let strategy = HoldemMCCFRSolver::load_strategy_from_file(&args.strategy)?;
     let load_time = start.elapsed();
@@ -430,7 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Load Time:    {load_time:.2?}");
     println!("Total Nodes:  {total_infosets} infosets");
-    let est_ram = (total_infosets * 128) as u64;
+    let est_ram = (estimate_strategy_ram_mb(total_infosets) * 1024.0 * 1024.0) as u64;
     println!("RAM Estimate: {}", format_bytes(est_ram));
 
     let (summary, mut matches) = collect_model_stats(&strategy, args.pattern.as_deref());

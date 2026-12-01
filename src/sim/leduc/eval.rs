@@ -3,8 +3,13 @@ use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
 use super::runner::{LeducStrategy, Strategy};
-use crate::game::card::ALL_CARDS;
-use crate::game::leduc::LeducGame;
+use crate::{
+    game::{
+        card::ALL_CARDS,
+        leduc::{FOLD, LeducGame},
+    },
+    sim::SimStats,
+};
 
 /** Simulation results against random agent */
 #[derive(Debug, Clone, Copy)]
@@ -80,16 +85,11 @@ pub fn simulate_vs_random(
     seed: u64,
 ) -> SimResult {
     let mut rng = SmallRng::seed_from_u64(seed);
-    let mut total_payoff = 0.0f64;
-    let mut sq_payoff = 0.0f64;
-    let mut wins = 0u64;
+    let mut stats = SimStats::default();
 
     for _ in 0..hands {
         let mut game = LeducGame::new_random(&mut rng);
-        loop {
-            if game.is_terminal() {
-                break;
-            }
+        while !game.is_terminal() {
             let cp = game.current_player();
             let act = if cp == model_player {
                 sample_model_action(strategy, &game, cp, &mut rng)
@@ -99,29 +99,17 @@ pub fn simulate_vs_random(
             };
             game = game.apply_action(act);
         }
-
-        let payoff = game.get_returns()[model_player];
-        if payoff > 0.0 {
-            wins += 1;
-        }
-        total_payoff += payoff;
-        sq_payoff += payoff * payoff;
+        stats.record(game.get_returns()[model_player]);
     }
 
-    let avg_chips = total_payoff / hands as f64;
-    let var = sq_payoff / hands as f64 - avg_chips * avg_chips;
-    let se_chips = (var / hands as f64).sqrt();
-
-    /* Ante = 1 chip = 1 big blind in Leduc unit */
-    let mbb = avg_chips * 1000.0;
-    let mbb_se = se_chips * 1000.0;
-    let win_pct = (wins as f64 / hands as f64) * 100.0;
-
+    let avg_chips = stats.avg_chips();
+    let se_chips = stats.se_chips();
     SimResult {
-        win_pct,
+        win_pct: stats.win_pct(),
         avg_chips,
-        mbb,
-        mbb_se,
+        /* Ante = 1 chip = 1 big blind in Leduc unit */
+        mbb: avg_chips * 1000.0,
+        mbb_se: se_chips * 1000.0,
     }
 }
 
@@ -158,112 +146,165 @@ pub fn sample_model_action(
     legal[n - 1]
 }
 
-/** Best Response Tree Traversal (NashConv) */
+/** Public-tree infoset-level Best Response Traversal (`NashConv = BR_0 + BR_1`). */
 pub fn compute_exploitability(strategy: &LeducStrategy) -> f64 {
     let cards = &ALL_CARDS;
-    let n = cards.len();
     let mut br0_sum = 0.0f64;
     let mut br1_sum = 0.0f64;
 
-    for i in 0..n {
-        for j in 0..n {
-            if j == i {
-                continue;
-            }
-            let rem_boards: Vec<_> = (0..n)
-                .filter(|&k| k != i && k != j)
-                .map(|k| cards[k])
-                .collect();
-
-            let dummy = rem_boards[0];
-            let g = LeducGame::new_with_cards(cards[i], cards[j], dummy);
-
-            br0_sum += br_recurse_r1(&g, &rem_boards, 0, strategy);
-            br1_sum += br_recurse_r1(&g, &rem_boards, 1, strategy);
-        }
+    for br_idx in 0..cards.len() {
+        let mut opp_reach = [1.0f64 / 30.0; 6];
+        opp_reach[br_idx] = 0.0;
+        let g = LeducGame::new_with_cards(cards[0], cards[1], cards[2]);
+        br0_sum += br_public_eval(&g, br_idx, None, opp_reach, 0, strategy);
+        br1_sum += br_public_eval(&g, br_idx, None, opp_reach, 1, strategy);
     }
 
-    (br0_sum / 30.0) + (br1_sum / 30.0)
+    br0_sum + br1_sum
 }
 
-fn br_recurse_r1(
+fn br_public_eval(
     game: &LeducGame,
-    rem_boards: &[crate::game::card::Card],
+    br_idx: usize,
+    board_idx: Option<usize>,
+    opp_reach: [f64; 6],
     br_player: usize,
     strategy: &LeducStrategy,
 ) -> f64 {
-    if game.is_terminal() {
-        return game.get_returns()[br_player];
+    let total_reach: f64 = opp_reach.iter().sum();
+    if total_reach <= 0.0 {
+        return 0.0;
     }
 
-    if game.round == 2 {
-        let sum: f64 = rem_boards
-            .iter()
-            .map(|&b| {
-                let mut g2 = LeducGame::new_with_cards(game.hole[0], game.hole[1], b);
-                for &a in &game.history[0] {
-                    g2 = g2.apply_action(a);
-                }
-                br_recurse_r2(&g2, br_player, strategy)
-            })
-            .sum();
-        return sum / rem_boards.len() as f64;
-    }
-
+    let mut legal_buf = [0u8; 3];
+    let n_legal = game.legal_actions_buf(&mut legal_buf);
+    let legal = &legal_buf[..n_legal];
     let cp = game.current_player();
-    let actions = game.legal_actions();
 
     if cp == br_player {
-        actions
-            .iter()
-            .map(|&a| br_recurse_r1(&game.apply_action(a), rem_boards, br_player, strategy))
-            .fold(f64::NEG_INFINITY, f64::max)
+        let mut best = f64::NEG_INFINITY;
+        for &a in legal {
+            let val = eval_public_child(game, a, br_idx, board_idx, opp_reach, br_player, strategy);
+            if val > best {
+                best = val;
+            }
+        }
+        best
     } else {
-        let probs = get_action_probs_evaluate(strategy, game, cp);
-        actions
-            .iter()
-            .zip(probs.iter())
-            .map(|(&a, &p)| {
-                p * br_recurse_r1(&game.apply_action(a), rem_boards, br_player, strategy)
-            })
-            .sum()
+        let mut action_reaches = [[0.0f64; 6]; 3];
+        let mut opp_template = *game;
+        for opp_idx in 0..ALL_CARDS.len() {
+            let r = opp_reach[opp_idx];
+            if r <= 0.0 {
+                continue;
+            }
+            opp_template.hole[cp] = ALL_CARDS[opp_idx];
+            let probs = get_action_probs_buf(strategy, &opp_template, cp, legal);
+            for (ai, &p) in probs[..n_legal].iter().enumerate() {
+                action_reaches[ai][opp_idx] = r * p;
+            }
+        }
+        let mut total_val = 0.0;
+        for (ai, &a) in legal.iter().enumerate() {
+            total_val += eval_public_child(
+                game,
+                a,
+                br_idx,
+                board_idx,
+                action_reaches[ai],
+                br_player,
+                strategy,
+            );
+        }
+        total_val
     }
 }
 
-fn br_recurse_r2(game: &LeducGame, br_player: usize, strategy: &LeducStrategy) -> f64 {
-    if game.is_terminal() {
-        return game.get_returns()[br_player];
+fn eval_public_child(
+    game: &LeducGame,
+    action: u8,
+    br_idx: usize,
+    board_idx: Option<usize>,
+    opp_reach: [f64; 6],
+    br_player: usize,
+    strategy: &LeducStrategy,
+) -> f64 {
+    let total_reach: f64 = opp_reach.iter().sum();
+    if total_reach <= 0.0 {
+        return 0.0;
+    }
+    let next = game.apply_action(action);
+
+    if next.is_terminal() {
+        if action == FOLD {
+            return total_reach * next.get_returns()[br_player];
+        }
+        let b_card = ALL_CARDS[board_idx.unwrap_or(0)];
+        let br_card = ALL_CARDS[br_idx];
+        let mut showdown_val = 0.0;
+        for (opp_idx, &r) in opp_reach.iter().enumerate() {
+            if r <= 0.0 {
+                continue;
+            }
+            let (h0, h1) = if br_player == 0 {
+                (br_card, ALL_CARDS[opp_idx])
+            } else {
+                (ALL_CARDS[opp_idx], br_card)
+            };
+            showdown_val +=
+                r * LeducGame::showdown_returns(h0, h1, b_card, next.contributions)[br_player];
+        }
+        return showdown_val;
     }
 
-    let cp = game.current_player();
-    let actions = game.legal_actions();
-
-    if cp == br_player {
-        actions
-            .iter()
-            .map(|&a| br_recurse_r2(&game.apply_action(a), br_player, strategy))
-            .fold(f64::NEG_INFINITY, f64::max)
-    } else {
-        let probs = get_action_probs_evaluate(strategy, game, cp);
-        actions
-            .iter()
-            .zip(probs.iter())
-            .map(|(&a, &p)| p * br_recurse_r2(&game.apply_action(a), br_player, strategy))
-            .sum()
+    if game.round == 1 && next.round == 2 {
+        let mut r2_sum = 0.0;
+        for b_idx in 0..ALL_CARDS.len() {
+            if b_idx == br_idx {
+                continue;
+            }
+            let mut r2_reach = opp_reach;
+            r2_reach[b_idx] = 0.0;
+            for r in &mut r2_reach {
+                *r *= 0.25;
+            }
+            let mut g2 = next;
+            g2.board = Some(ALL_CARDS[b_idx]);
+            r2_sum += br_public_eval(&g2, br_idx, Some(b_idx), r2_reach, br_player, strategy);
+        }
+        return r2_sum;
     }
+
+    br_public_eval(&next, br_idx, board_idx, opp_reach, br_player, strategy)
 }
 
-fn get_action_probs_evaluate(strategy: &LeducStrategy, game: &LeducGame, cp: usize) -> Vec<f64> {
-    let legal = game.legal_actions();
+fn get_action_probs_buf(
+    strategy: &LeducStrategy,
+    game: &LeducGame,
+    cp: usize,
+    legal: &[u8],
+) -> [f64; 3] {
     let key = game.infoset_key(cp);
     let n = legal.len();
-
+    let mut out = [0.0f64; 3];
     if let Some(s) = strategy.get(&key) {
-        let raw: Vec<f64> = legal.iter().map(|&a| s[a as usize].max(0.0)).collect();
-        let sum: f64 = raw.iter().sum();
+        let mut sum = 0.0;
+        for (i, &a) in legal.iter().enumerate() {
+            let p = s[a as usize].max(0.0);
+            out[i] = p;
+            sum += p;
+        }
         if sum > 1e-12 {
-            return raw.iter().map(|p| p / sum).collect();
+            let inv = 1.0 / sum;
+            for p in &mut out[..n] {
+                *p *= inv;
+            }
+            return out;
         }
     }
-    vec![1.0 / n as f64; n]
+    let uni = if n > 0 { 1.0 / n as f64 } else { 0.0 };
+    for p in &mut out[..n] {
+        *p = uni;
+    }
+    out
 }

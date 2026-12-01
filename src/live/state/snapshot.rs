@@ -1,12 +1,14 @@
 use serde_json::Value;
 
 use super::{
-    extract_blind_flags, extract_player_bet, extract_player_chips, extract_player_id,
-    extract_player_profile_key, is_player_folded, parse_cards_array, resolve_blinds,
+    extract_blind_flags, extract_hand_id, extract_player_bet, extract_player_chips,
+    extract_player_id, extract_player_profile_key, is_player_folded, parse_cards_array,
+    resolve_blinds,
 };
-use crate::game::config::STACK_SIZE;
-use crate::game::holdem::Card;
-use crate::live::protocol::parse_json_i32;
+use crate::{
+    game::{config::STACK_SIZE, holdem::Card},
+    live::parse_json_i32,
+};
 
 /** Parsed snapshot of live poker table state for bot decision */
 #[derive(Debug, Clone)]
@@ -84,7 +86,7 @@ pub fn derive_legal_actions(to_call: i32, my_chips: i32) -> Vec<String> {
 
 fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary {
     let mut sum = TablePlayersSummary::default();
-    let mut best_opp_score = i64::MIN;
+    let mut best_opp_key: Option<(bool, i32, i32)> = None;
 
     for p in players {
         let p_bet = extract_player_bet(p);
@@ -124,10 +126,9 @@ fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary 
                 }
             }
             /* Prioritize active opponents with the highest current bet, then highest stack */
-            let active_bonus: i64 = if !is_folded { 1_000_000_000 } else { 0 };
-            let score = active_bonus + (p_bet as i64) * 100_000 + (p_chips.unwrap_or(0) as i64);
-            if score >= best_opp_score {
-                best_opp_score = score;
+            let opp_rank = (!is_folded, p_bet, p_chips.unwrap_or(0));
+            if best_opp_key.is_none_or(|best| opp_rank >= best) {
+                best_opp_key = Some(opp_rank);
                 sum.opp_bet = p_bet;
                 sum.opp_chips = p_chips;
                 sum.opp_is_sb = is_sb;
@@ -180,7 +181,7 @@ fn compute_pot_and_to_call(
     (current_bet, pot, to_call)
 }
 
-fn compute_hero_position(board_empty: bool, sum: &TablePlayersSummary) -> usize {
+fn compute_hero_position(sum: &TablePlayersSummary) -> usize {
     /* In Heads-Up (total_opps <= 1): player 0 = SB/Button (IP postflop), player 1 = BB (OOP postflop).
      * In Multi-way (total_opps >= 2): blinds (SB/BB) act first postflop (OOP -> player 1),
      * while non-blind seats (UTG/MP/CO/BTN) act in position relative to blinds (IP -> player 0). */
@@ -192,8 +193,6 @@ fn compute_hero_position(board_empty: bool, sum: &TablePlayersSummary) -> usize 
         } else {
             0
         }
-    } else if !board_empty {
-        if sum.my_is_sb || sum.my_is_bb { 1 } else { 0 }
     } else if sum.my_is_sb || sum.my_is_bb {
         1
     } else {
@@ -331,12 +330,7 @@ pub fn parse_live_state_with_hint(
     };
     let legal_actions = resolve_legal_actions(state, to_call, effective_my_chips);
 
-    let hand_id = state
-        .get("hand_number")
-        .or_else(|| state.get("hand_id"))
-        .or_else(|| state.get("hand_count"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
+    let hand_id = extract_hand_id(state);
 
     let raw_pot = parse_json_i32(state.get("pot"));
     let (big_blind, small_blind) = resolve_blinds(
@@ -367,7 +361,7 @@ pub fn parse_live_state_with_hint(
         hole[1]
     );
 
-    let my_player = compute_hero_position(board.is_empty(), &sum);
+    let my_player = compute_hero_position(&sum);
     let seat_position = resolve_seat_position(state, players, player_id, &sum);
     let opp_chips = if active_opponents >= 2 {
         sum.deepest_active_opp_total

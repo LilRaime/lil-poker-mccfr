@@ -1,5 +1,5 @@
 use clap::Parser;
-use lil_poker_mccfr::cfr::mccfr::MCCFRSolver;
+use lil_poker_mccfr::cfr::MCCFRSolver;
 use std::fs;
 
 /** Parallel MCCFR (CFR+) Poker Solver — Leduc Hold'em */
@@ -28,6 +28,10 @@ fn num_cpus() -> usize {
 }
 
 fn main() {
+    lil_poker_mccfr::logging::init_logging(
+        tracing::Level::INFO,
+        lil_poker_mccfr::logging::LogFormat::Pretty,
+    );
     let args = Args::parse();
 
     println!("=== lil-poker-mccfr: Parallel MCCFR (CFR+) ===");

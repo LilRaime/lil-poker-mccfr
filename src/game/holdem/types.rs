@@ -2,6 +2,8 @@
  * Core Card, Rank, Suit, Board, and History types for Texas Hold'em.
  */
 
+use crate::game::config::{MAX_ROUND_ACTIONS, NUM_CARDS_DECK, NUM_COMMUNITY_CARDS};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Rank {
     Two = 0,
@@ -71,222 +73,49 @@ impl std::fmt::Display for Card {
             Suit::Hearts => "♥",
             Suit::Spades => "♠",
         };
-        write!(f, "'{r}{s}'")
+        write!(f, "{r}{s}")
     }
 }
 
-use crate::game::config::{MAX_ROUND_ACTIONS, NUM_CARDS_DECK, NUM_COMMUNITY_CARDS};
-
-pub const ALL_52_CARDS: [Card; NUM_CARDS_DECK] = [
-    Card {
-        rank: Rank::Two,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Three,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Four,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Five,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Six,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Seven,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Eight,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Nine,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Ten,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Jack,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Queen,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::King,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Ace,
-        suit: Suit::Clubs,
-    },
-    Card {
-        rank: Rank::Two,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Three,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Four,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Five,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Six,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Seven,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Eight,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Nine,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Ten,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Jack,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Queen,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::King,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Ace,
-        suit: Suit::Diamonds,
-    },
-    Card {
-        rank: Rank::Two,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Three,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Four,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Five,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Six,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Seven,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Eight,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Nine,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Ten,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Jack,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Queen,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::King,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Ace,
-        suit: Suit::Hearts,
-    },
-    Card {
-        rank: Rank::Two,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Three,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Four,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Five,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Six,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Seven,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Eight,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Nine,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Ten,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Jack,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Queen,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::King,
-        suit: Suit::Spades,
-    },
-    Card {
-        rank: Rank::Ace,
-        suit: Suit::Spades,
-    },
+const RANKS_IN_ORDER: [Rank; 13] = [
+    Rank::Two,
+    Rank::Three,
+    Rank::Four,
+    Rank::Five,
+    Rank::Six,
+    Rank::Seven,
+    Rank::Eight,
+    Rank::Nine,
+    Rank::Ten,
+    Rank::Jack,
+    Rank::Queen,
+    Rank::King,
+    Rank::Ace,
 ];
+
+const SUITS_IN_ORDER: [Suit; 4] = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+
+const fn build_all_52_cards() -> [Card; NUM_CARDS_DECK] {
+    let mut cards = [Card {
+        rank: Rank::Two,
+        suit: Suit::Clubs,
+    }; NUM_CARDS_DECK];
+    let mut s = 0;
+    while s < 4 {
+        let mut r = 0;
+        while r < 13 {
+            cards[s * 13 + r] = Card {
+                rank: RANKS_IN_ORDER[r],
+                suit: SUITS_IN_ORDER[s],
+            };
+            r += 1;
+        }
+        s += 1;
+    }
+    cards
+}
+
+pub const ALL_52_CARDS: [Card; NUM_CARDS_DECK] = build_all_52_cards();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Board {
@@ -401,6 +230,16 @@ impl RoundHistory {
     #[inline(always)]
     pub fn as_slice(&self) -> &[u8] {
         &self.actions[..self.len as usize]
+    }
+
+    /** Returns a copy of this history with the last recorded action replaced by `action`. */
+    #[inline(always)]
+    pub fn with_last(&self, action: u8) -> Self {
+        let mut copy = *self;
+        if copy.len > 0 {
+            copy.actions[(copy.len - 1) as usize] = action;
+        }
+        copy
     }
 }
 

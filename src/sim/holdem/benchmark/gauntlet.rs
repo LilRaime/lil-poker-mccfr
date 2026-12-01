@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 
+use super::super::compact::CompactStrategy;
 use super::HoldemBenchmarkResult;
-use super::hu::{HoldemBenchmarkConfig, run_holdem_benchmark};
+use super::hu::{HoldemBenchmarkConfig, run_holdem_benchmark_preloaded};
 use super::telemetry::print_guard_telemetry;
-use crate::cfr::opponent_model::{GuardId, GuardSet};
-use crate::game::config::{BIG_BLIND, STACK_SIZE};
-use crate::sim::opponents::OpponentArchetype;
+use crate::{
+    cfr::{GuardId, GuardSet, GuardTuning, StrategyLookupIndex, StrategySource},
+    game::config::{BIG_BLIND, STACK_SIZE},
+    sim::OpponentArchetype,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct GauntletConfig<'a> {
@@ -15,6 +18,7 @@ pub struct GauntletConfig<'a> {
     pub exploit_factor: f64,
     pub base_seed: Option<u64>,
     pub disabled_guards: GuardSet,
+    pub guard_tuning: GuardTuning,
     pub quiet: bool,
     pub stack_size: i32,
 }
@@ -28,15 +32,28 @@ impl Default for GauntletConfig<'_> {
             exploit_factor: 0.70,
             base_seed: Some(2026),
             disabled_guards: GuardSet::EMPTY,
+            guard_tuning: GuardTuning::default(),
             quiet: false,
             stack_size: STACK_SIZE,
         }
     }
 }
 
-/** Multi-Archetype Gauntlet Benchmark Suite */
+/** Multi-Archetype Gauntlet Benchmark Suite (preloads strategy once across all archetypes) */
 pub fn run_holdem_gauntlet_benchmark(
     cfg: &GauntletConfig<'_>,
+) -> Vec<(OpponentArchetype, HoldemBenchmarkResult)> {
+    let loaded = CompactStrategy::load_any_if_exists(cfg.strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
+    run_holdem_gauntlet_benchmark_preloaded(cfg, strategy, strategy_index)
+}
+
+/** Multi-Archetype Gauntlet Benchmark Suite reusing preloaded `StrategySource` tables. */
+pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
+    cfg: &GauntletConfig<'_>,
+    strategy: Option<&S>,
+    strategy_index: Option<&StrategyLookupIndex>,
 ) -> Vec<(OpponentArchetype, HoldemBenchmarkResult)> {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
     let archetypes = OpponentArchetype::GAUNTLET_ROSTER;
@@ -70,18 +87,25 @@ pub fn run_holdem_gauntlet_benchmark(
         let arch_seed = cfg
             .base_seed
             .map(|s| s.wrapping_add((idx as u64 + 1) * 10_007));
-        let res = run_holdem_benchmark(&HoldemBenchmarkConfig {
-            strategy_path: cfg.strategy_path,
-            total_episodes: cfg.deals_per_archetype,
-            enable_subgame_search: cfg.enable_subgame_search,
-            opp_archetype: arch,
-            exploit_factor: cfg.exploit_factor,
-            quiet: true,
-            seed: arch_seed,
-            disabled_guards: cfg.disabled_guards,
-            stack_size,
-            ..Default::default()
-        });
+        let opp_strategy = arch.is_self_play().then_some(strategy).flatten();
+        let res = run_holdem_benchmark_preloaded(
+            &HoldemBenchmarkConfig {
+                strategy_path: cfg.strategy_path,
+                total_episodes: cfg.deals_per_archetype,
+                enable_subgame_search: cfg.enable_subgame_search,
+                opp_archetype: arch,
+                exploit_factor: cfg.exploit_factor,
+                quiet: true,
+                seed: arch_seed,
+                disabled_guards: cfg.disabled_guards,
+                guard_tuning: cfg.guard_tuning,
+                stack_size,
+                ..Default::default()
+            },
+            strategy,
+            strategy_index,
+            opp_strategy,
+        );
         total_bb100_sum += res.win_rate_bb100;
         for (&k, &(cnt, net)) in &res.guard_telemetry {
             let entry = combined_telemetry.entry(k).or_insert((0, 0.0));
@@ -133,6 +157,9 @@ pub fn run_holdem_ablation_benchmark(
     base_seed: Option<u64>,
 ) {
     let seed = base_seed.or(Some(2026));
+    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
     let base_cfg = GauntletConfig {
         strategy_path,
         deals_per_archetype,
@@ -141,7 +168,7 @@ pub fn run_holdem_ablation_benchmark(
         base_seed: seed,
         ..Default::default()
     };
-    let baseline = run_holdem_gauntlet_benchmark(&base_cfg);
+    let baseline = run_holdem_gauntlet_benchmark_preloaded(&base_cfg, strategy, strategy_index);
     let base_avg: f64 =
         baseline.iter().map(|(_, r)| r.win_rate_bb100).sum::<f64>() / baseline.len().max(1) as f64;
 
@@ -184,11 +211,15 @@ pub fn run_holdem_ablation_benchmark(
     );
 
     for &g in &guard_candidates {
-        let ablated = run_holdem_gauntlet_benchmark(&GauntletConfig {
-            disabled_guards: GuardSet::from_id(g),
-            quiet: true,
-            ..base_cfg
-        });
+        let ablated = run_holdem_gauntlet_benchmark_preloaded(
+            &GauntletConfig {
+                disabled_guards: GuardSet::from_id(g),
+                quiet: true,
+                ..base_cfg
+            },
+            strategy,
+            strategy_index,
+        );
         let ablated_avg: f64 = ablated.iter().map(|(_, r)| r.win_rate_bb100).sum::<f64>()
             / ablated.len().max(1) as f64;
         let guard_value = base_avg - ablated_avg;

@@ -1,61 +1,72 @@
 /*! Live Stack-Risk and Stack-Commitment Execution Guards */
-use crate::cfr::abstraction::{
-    BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, detect_river_nut_blocker,
-    postflop_equity_bucket,
+use crate::{
+    cfr::{
+        DecisionTrace,
+        abstraction::{
+            BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+            detect_river_nut_blocker, postflop_equity_bucket,
+        },
+    },
+    game::config::{ALL_IN, CALL_CHECK, FOLD},
+    live::{LegalActions, LiveSnapshot},
 };
-use crate::live::state::LiveSnapshot;
 
-pub(super) fn apply_live_commit_guards(
+pub fn apply_live_commit_guards(
     chosen_action: String,
     raw_amount: i32,
     snapshot: &LiveSnapshot,
     eff_chips: i32,
+    trace: &mut DecisionTrace,
 ) -> (String, i32) {
-    if (chosen_action == "raise" || chosen_action == "bet") && eff_chips > 0 {
-        apply_raise_commit_guard(chosen_action, raw_amount, snapshot, eff_chips)
+    let legal = LegalActions::parse(&snapshot.legal_actions);
+    let res = if (chosen_action == "raise" || chosen_action == "bet") && eff_chips > 0 {
+        apply_raise_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
     } else if chosen_action == "call"
         && eff_chips > snapshot.to_call
         && snapshot.to_call > 0
         && !snapshot.board.is_empty()
         && snapshot.board.len() < 5
     {
-        apply_postflop_call_commit_guard(chosen_action, raw_amount, snapshot, eff_chips)
+        apply_postflop_call_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
     } else {
-        (chosen_action, raw_amount)
-    }
-}
-
-fn has_legal(legal_actions: &[String], tok: &str) -> bool {
-    legal_actions.iter().any(|l| l.eq_ignore_ascii_case(tok))
+        return (chosen_action, raw_amount);
+    };
+    trace.final_action = match res.0.as_str() {
+        "fold" => FOLD,
+        "check" | "call" => CALL_CHECK,
+        "all_in" | "allin" => ALL_IN,
+        _ => trace.final_action,
+    };
+    res
 }
 
 fn prefer_all_in_action(
-    legal_actions: &[String],
+    legal: LegalActions,
     fallback_action: String,
     fallback_amount: i32,
 ) -> (String, i32) {
-    if has_legal(legal_actions, "all_in") {
-        ("all_in".to_string(), 0)
-    } else if has_legal(legal_actions, "allin") {
-        ("allin".to_string(), 0)
+    if let Some(ai) = legal.first_allin_token() {
+        (ai.to_string(), 0)
     } else {
         (fallback_action, fallback_amount)
     }
 }
 
-fn apply_postflop_air_risk_downgrade(snapshot: &LiveSnapshot, eff_chips: i32) -> (String, i32) {
+fn apply_postflop_air_risk_downgrade(
+    snapshot: &LiveSnapshot,
+    legal: LegalActions,
+    eff_chips: i32,
+) -> (String, i32) {
     if snapshot.to_call == 0 {
         ("check".to_string(), 0)
     } else if snapshot.to_call <= snapshot.big_blind
         || snapshot.to_call * 6 <= snapshot.pot
         || eff_chips <= snapshot.big_blind
     {
-        if has_legal(&snapshot.legal_actions, "call") {
+        if legal.call {
             ("call".to_string(), 0)
-        } else if has_legal(&snapshot.legal_actions, "all_in")
-            || has_legal(&snapshot.legal_actions, "allin")
-        {
-            prefer_all_in_action(&snapshot.legal_actions, "call".to_string(), 0)
+        } else if legal.any_allin() {
+            prefer_all_in_action(legal, "call".to_string(), 0)
         } else {
             ("fold".to_string(), 0)
         }
@@ -68,6 +79,7 @@ fn apply_raise_commit_guard(
     chosen_action: String,
     raw_amount: i32,
     snapshot: &LiveSnapshot,
+    legal: LegalActions,
     eff_chips: i32,
 ) -> (String, i32) {
     let max_total = eff_chips + snapshot.my_bet;
@@ -89,7 +101,7 @@ fn apply_raise_commit_guard(
             || remaining_behind <= snapshot.big_blind * 3
             || capped * 20 >= max_total * 11;
         return if commits_stack {
-            prefer_all_in_action(&snapshot.legal_actions, chosen_action, max_total)
+            prefer_all_in_action(legal, chosen_action, max_total)
         } else {
             (chosen_action, capped)
         };
@@ -103,17 +115,17 @@ fn apply_raise_commit_guard(
      * Never risk >= 35% of remaining stack on a postflop bet/raise with pure air,
      * except genuine River nut-flush blocker bluffs when checking is an option. */
     if b_idx < BUCKET_WEAK_DRAW_MIN && bet_add * 20 >= eff_chips * 7 && !river_blocker_bluff {
-        return apply_postflop_air_risk_downgrade(snapshot, eff_chips);
+        return apply_postflop_air_risk_downgrade(snapshot, legal, eff_chips);
     }
 
     /* Include top pair+ and flush/OESD+ draws (19..BUCKET_WEAK_PAIR_MIN), excluding weak gutshots (15..=18) */
-    let strong_postflop =
-        b_idx >= BUCKET_TOP_PAIR_MIN || (19..BUCKET_WEAK_PAIR_MIN).contains(&b_idx);
+    let strong_postflop = b_idx >= BUCKET_TOP_PAIR_MIN
+        || (PostflopBucket::FLUSH_OESD_DRAW_MIN as usize..BUCKET_WEAK_PAIR_MIN).contains(&b_idx);
     let commits_stack = remaining_behind * 4 <= new_pot
         || remaining_behind <= snapshot.big_blind * 3
         || (strong_postflop && remaining_behind * 2 <= new_pot);
     if commits_stack {
-        prefer_all_in_action(&snapshot.legal_actions, chosen_action, max_total)
+        prefer_all_in_action(legal, chosen_action, max_total)
     } else {
         (chosen_action, capped)
     }
@@ -123,6 +135,7 @@ fn apply_postflop_call_commit_guard(
     chosen_action: String,
     raw_amount: i32,
     snapshot: &LiveSnapshot,
+    legal: LegalActions,
     eff_chips: i32,
 ) -> (String, i32) {
     /* Postflop Call Stack-Commit Guard:
@@ -131,12 +144,13 @@ fn apply_postflop_call_commit_guard(
     let rem_after_call = eff_chips - snapshot.to_call;
     let new_pot = snapshot.pot + snapshot.to_call;
     let b_idx = postflop_equity_bucket(&snapshot.hole, &snapshot.board);
-    if b_idx >= 45 && rem_after_call <= snapshot.big_blind * 3 && rem_after_call * 6 <= new_pot {
-        if has_legal(&snapshot.legal_actions, "all_in")
-            || has_legal(&snapshot.legal_actions, "allin")
-        {
-            prefer_all_in_action(&snapshot.legal_actions, chosen_action, raw_amount)
-        } else if has_legal(&snapshot.legal_actions, "raise") {
+    if b_idx >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN as usize
+        && rem_after_call <= snapshot.big_blind * 3
+        && rem_after_call * 6 <= new_pot
+    {
+        if legal.any_allin() {
+            prefer_all_in_action(legal, chosen_action, raw_amount)
+        } else if legal.raise {
             ("raise".to_string(), eff_chips + snapshot.my_bet)
         } else {
             (chosen_action, raw_amount)

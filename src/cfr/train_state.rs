@@ -8,21 +8,29 @@ use rand::rngs::SmallRng;
 use std::cell::Cell;
 use std::fmt::Write as FmtWrite;
 
-use crate::cfr::abstraction::{
-    FNV_OFFSET_BASIS, action_to_char, append_texture_to_key, compact_board_texture_char,
-    compact_turn_texture_char, fnv1a_combine, mix_stack_prefix_hash, mix_texture_hash,
-    postflop_equity_bucket, postflop_equity_bucket_with_score, postflop_extended_bucket,
-    postflop_extended_bucket_with_score, preflop_bucket,
+use crate::{
+    cfr::{
+        abstraction::{
+            FNV_OFFSET_BASIS, action_to_char, append_texture_to_key, compact_board_texture_char,
+            compact_turn_texture_char, fnv1a_combine, mix_stack_prefix_hash, mix_texture_hash,
+            postflop_equity_bucket, postflop_equity_bucket_with_score, postflop_extended_bucket,
+            postflop_extended_bucket_with_score, preflop_bucket, stack_depth_prefix,
+            stack_depth_prefix_four_tier,
+        },
+        flat_table::PF_SEQ_CACHE_STRIDE,
+        node::SCALE_F64,
+    },
+    game::{
+        config::{
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, MAX_ROUND_ACTIONS,
+            NUM_PREFLOP_BUCKETS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND,
+        },
+        holdem::{
+            ALL_52_CARDS, Card, compute_action_contribution, evaluate_7cards,
+            fill_legal_actions_buf, is_betting_round_over,
+        },
+    },
 };
-use crate::cfr::flat_table::PF_SEQ_CACHE_STRIDE;
-use crate::game::config::{
-    ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, MAX_RAISES_PER_ROUND,
-    MAX_ROUND_ACTIONS, PREFLOP_OPEN_MIN_TOTAL, RAISE_HALF_POT, RAISE_HALF_POT_FLOOR_DRY,
-    RAISE_HALF_POT_FLOOR_RIVER, RAISE_HALF_POT_FLOOR_TURN, RAISE_HALF_POT_FLOOR_WET, RAISE_MIN,
-    RAISE_MIN_AMT, RAISE_THIRD_POT, RAISE_THIRD_POT_FLOOR, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-    ROUND_TURN, SMALL_BLIND,
-};
-use crate::game::holdem::{ALL_52_CARDS, Card, evaluate_7cards};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StackTag {
@@ -34,30 +42,27 @@ pub(crate) enum StackTag {
 }
 
 impl StackTag {
+    pub(crate) const COUNT: usize = 5;
+
     #[inline(always)]
-    pub(crate) fn from_stack_chips(stack_size: i32) -> Self {
-        let bb = stack_size / BIG_BLIND.max(1);
-        if bb > 0 && bb <= 20 {
-            Self::S15
-        } else if bb > 0 && bb <= 45 {
-            Self::S30
-        } else {
-            Self::Deep
+    pub(crate) fn from_prefix(prefix: &str) -> Self {
+        match prefix {
+            "S15|" => Self::S15,
+            "S25|" => Self::S25,
+            "S30|" => Self::S30,
+            "S45|" => Self::S45,
+            _ => Self::Deep,
         }
     }
 
     #[inline(always)]
+    pub(crate) fn from_stack_chips(stack_size: i32) -> Self {
+        Self::from_prefix(stack_depth_prefix(stack_size / BIG_BLIND.max(1)))
+    }
+
+    #[inline(always)]
     pub(crate) fn from_stack_chips_four_tier(stack_size: i32) -> Self {
-        let bb = stack_size / BIG_BLIND.max(1);
-        if bb > 0 && bb <= 20 {
-            Self::S15
-        } else if bb > 0 && bb <= 35 {
-            Self::S25
-        } else if bb > 0 && bb <= 65 {
-            Self::S45
-        } else {
-            Self::Deep
-        }
+        Self::from_prefix(stack_depth_prefix_four_tier(stack_size / BIG_BLIND.max(1)))
     }
 
     #[inline(always)]
@@ -179,7 +184,7 @@ impl EpisodeCtx {
             turn_tex: Cell::new('\0'),
             sd_outcome: Cell::new(i8::MIN),
             stack_size: eff_stack,
-            stack_floor_scaled: (stack_floor * 1_000_000.0) as i64,
+            stack_floor_scaled: (stack_floor * SCALE_F64) as i64,
             stack_tag,
             is_wet_flop,
             extended_buckets: extended_abstraction,
@@ -256,16 +261,28 @@ impl EpisodeCtx {
         }
         let s0 = self.get_river_score(0);
         let s1 = self.get_river_score(1);
-        let out = if s0 > s1 {
-            1
-        } else if s1 > s0 {
-            -1
-        } else {
-            0
-        };
+        let out = s0.cmp(&s1) as i8;
         self.sd_outcome.set(out);
         out
     }
+}
+
+#[inline(always)]
+fn coarse_action_byte(action: u8) -> u8 {
+    match action {
+        FOLD => b'f',
+        CALL_CHECK => b'c',
+        _ => b'r',
+    }
+}
+
+#[inline(always)]
+fn hash_coarse_street(base: u64, tag: u8, acts: &[u8]) -> u64 {
+    let mut h = fnv1a_combine(base, tag);
+    for &a in acts {
+        h = fnv1a_combine(h, coarse_action_byte(a));
+    }
+    fnv1a_combine(h, b'|')
 }
 
 #[inline(always)]
@@ -273,8 +290,8 @@ fn pack_coarse_actions(acts: &[u8]) -> u32 {
     let mut packed = 0u32;
     for (i, &a) in acts.iter().enumerate() {
         let code: u32 = match a {
-            0 => 0,
-            1 => 1,
+            FOLD => 0,
+            CALL_CHECK => 1,
             _ => 2,
         };
         packed |= code << (i * 2);
@@ -339,74 +356,20 @@ impl TrainState {
 
     #[inline(always)]
     pub fn legal_actions_buf(&self, stack_cap: i32, out: &mut [u8; HOLDEM_NUM_ACTIONS]) -> usize {
-        let curr = self.current_player as usize;
-        let opp = 1 - curr;
-        let my_contrib = self.contributions[curr];
-        let diff = self.contributions[opp] - my_contrib;
-        let raise_capped = self.raises_this_round >= MAX_RAISES_PER_ROUND;
-        let pot = (self.contributions[0] + self.contributions[1]).max(1);
-        let rem_stack = (stack_cap - my_contrib).max(0);
-        let call_need = diff.max(0);
-        let rem_after_call = (rem_stack - call_need).max(0);
-        let pot_after_call = pot + call_need;
-        let allow_allin = if self.round == ROUND_PREFLOP {
-            stack_cap <= BIG_BLIND * 25
-                || self.raises_this_round >= 2
-                || rem_after_call <= pot_after_call * 4
-        } else {
-            rem_after_call <= pot_after_call * 3
-        };
-
-        if my_contrib >= stack_cap || self.contributions[opp] >= stack_cap {
-            if diff > 0 {
-                out[0] = FOLD;
-                out[1] = CALL_CHECK;
-                2
-            } else {
-                out[0] = CALL_CHECK;
-                1
-            }
-        } else if raise_capped {
-            if diff > 0 {
-                out[0] = FOLD;
-                out[1] = CALL_CHECK;
-                out[2] = ALL_IN;
-                3
-            } else {
-                out[0] = CALL_CHECK;
-                out[1] = ALL_IN;
-                2
-            }
-        } else if diff > 0 {
-            out[0] = FOLD;
-            out[1] = CALL_CHECK;
-            out[2] = RAISE_MIN;
-            out[3] = RAISE_THIRD_POT;
-            out[4] = RAISE_HALF_POT;
-            if allow_allin {
-                out[5] = ALL_IN;
-                HOLDEM_NUM_ACTIONS
-            } else {
-                HOLDEM_NUM_ACTIONS - 1
-            }
-        } else {
-            out[0] = CALL_CHECK;
-            out[1] = RAISE_MIN;
-            out[2] = RAISE_THIRD_POT;
-            out[3] = RAISE_HALF_POT;
-            if allow_allin {
-                out[4] = ALL_IN;
-                5
-            } else {
-                4
-            }
-        }
+        fill_legal_actions_buf(
+            self.contributions,
+            self.current_player as usize,
+            self.round,
+            self.raises_this_round,
+            stack_cap,
+            out,
+        )
     }
 
     #[inline(always)]
     pub(crate) fn preflop_cache_idx(&self, bucket: u8, stack_tag: StackTag) -> Option<usize> {
         if self.round == ROUND_PREFLOP && self.pf_seq != u16::MAX {
-            let bank = stack_tag.cache_bank() * 169 + usize::from(bucket);
+            let bank = stack_tag.cache_bank() * NUM_PREFLOP_BUCKETS + usize::from(bucket);
             Some(bank * PF_SEQ_CACHE_STRIDE + usize::from(self.pf_seq))
         } else {
             None
@@ -542,79 +505,23 @@ impl TrainState {
 
         let mut next = *self;
         let opp = 1 - curr;
-        let pot = next.contributions[0] + next.contributions[1];
-
-        match action {
-            CALL_CHECK => {
-                let diff = (next.contributions[opp] - next.contributions[curr]).max(0);
-                next.contributions[curr] = (next.contributions[curr] + diff).min(stack_cap);
-            }
-            RAISE_MIN => {
-                let diff = (next.contributions[opp] - next.contributions[curr]).max(0);
-                let pot_with_call = pot + diff;
-                let raise_amt = if next.round == ROUND_PREFLOP && next.raises_this_round == 0 {
-                    PREFLOP_OPEN_MIN_TOTAL
-                        .saturating_sub(next.contributions[curr] + diff)
-                        .max(BIG_BLIND)
-                } else if next.round == ROUND_PREFLOP {
-                    RAISE_MIN_AMT
-                } else if diff > 0 {
-                    (pot_with_call / 3).max(RAISE_MIN_AMT)
-                } else {
-                    (pot_with_call / 3).max(BIG_BLIND)
-                };
-                next.contributions[curr] =
-                    (next.contributions[curr] + diff + raise_amt).min(stack_cap);
-                next.raises_this_round += 1;
-            }
-            RAISE_THIRD_POT => {
-                let diff = (next.contributions[opp] - next.contributions[curr]).max(0);
-                let pot_with_call = pot + diff;
-                let raise_amt = if next.round == ROUND_PREFLOP && next.raises_this_round == 0 {
-                    (pot_with_call / 3).max(RAISE_THIRD_POT_FLOOR)
-                } else if next.round == ROUND_PREFLOP {
-                    let target_total = next.contributions[opp] * 7 / 2;
-                    target_total
-                        .saturating_sub(next.contributions[curr] + diff)
-                        .max(RAISE_THIRD_POT_FLOOR)
-                } else if diff > 0 {
-                    (pot_with_call * 3 / 5).max(RAISE_THIRD_POT_FLOOR)
-                } else {
-                    (pot_with_call * 3 / 5).max(BIG_BLIND * 2)
-                };
-                next.contributions[curr] =
-                    (next.contributions[curr] + diff + raise_amt).min(stack_cap);
-                next.raises_this_round += 1;
-            }
-            RAISE_HALF_POT => {
-                let diff = (next.contributions[opp] - next.contributions[curr]).max(0);
-                let is_wet = next.round == ROUND_FLOP && is_wet_flop;
-                let pot_with_call = pot + diff;
-                let raise_amt = if next.round == ROUND_RIVER {
-                    (pot_with_call * 3 / 2).max(RAISE_HALF_POT_FLOOR_RIVER)
-                } else if next.round == ROUND_TURN {
-                    (pot_with_call * 3 / 2).max(RAISE_HALF_POT_FLOOR_TURN)
-                } else if is_wet {
-                    pot_with_call.max(RAISE_HALF_POT_FLOOR_WET)
-                } else if next.round == ROUND_FLOP {
-                    (pot_with_call * 3 / 4).max(RAISE_HALF_POT_FLOOR_DRY)
-                } else {
-                    (pot_with_call / 2).max(RAISE_HALF_POT_FLOOR_DRY)
-                };
-                next.contributions[curr] =
-                    (next.contributions[curr] + diff + raise_amt).min(stack_cap);
-                next.raises_this_round += 1;
-            }
-            ALL_IN => {
-                next.contributions[curr] = stack_cap;
-                next.raises_this_round += 1;
-            }
-            _ => unreachable!(),
+        let (new_contrib, raised) = compute_action_contribution(
+            action,
+            next.contributions,
+            curr,
+            next.round,
+            next.raises_this_round,
+            stack_cap,
+            is_wet_flop,
+        );
+        next.contributions[curr] = new_contrib;
+        if raised {
+            next.raises_this_round += 1;
         }
 
         let idx = next.cur_len as usize;
         if next.round == ROUND_PREFLOP {
-            if idx < 4 && (1..=5).contains(&action) && next.pf_seq != u16::MAX {
+            if idx < 4 && (CALL_CHECK..=ALL_IN).contains(&action) && next.pf_seq != u16::MAX {
                 next.pf_seq = next.pf_seq * 5 + u16::from(action);
             } else {
                 next.pf_seq = u16::MAX;
@@ -625,11 +532,7 @@ impl TrainState {
             next.cur_len += 1;
         }
         let n = next.cur_len as usize;
-        let round_over = n >= 2 && {
-            let last = next.cur_acts[n - 1];
-            let prev = next.cur_acts[n - 2];
-            last == CALL_CHECK && (prev == CALL_CHECK || prev >= RAISE_MIN || prev == FOLD)
-        };
+        let round_over = is_betting_round_over(&next.cur_acts[..n]);
 
         if round_over {
             if (next.contributions[0] >= stack_cap && next.contributions[1] >= stack_cap)
@@ -644,34 +547,16 @@ impl TrainState {
                 if rich_history && n > 0 {
                     next.pf_packed = pack_coarse_actions(&next.cur_acts[..n]);
                     next.pf_len = next.cur_len;
-                    let mut h = FNV_OFFSET_BASIS;
-                    h = fnv1a_combine(h, b'P');
-                    for &a in &next.cur_acts[..n] {
-                        let b = match a {
-                            0 => b'f',
-                            1 => b'c',
-                            _ => b'r',
-                        };
-                        h = fnv1a_combine(h, b);
-                    }
-                    next.prefix_hash = fnv1a_combine(h, b'|');
+                    next.prefix_hash =
+                        hash_coarse_street(FNV_OFFSET_BASIS, b'P', &next.cur_acts[..n]);
                 }
                 next.round = ROUND_FLOP;
             } else if next.round == ROUND_FLOP {
                 if rich_history && n > 0 {
                     next.f_packed = pack_coarse_actions(&next.cur_acts[..n]);
                     next.f_len = next.cur_len;
-                    let mut h = next.prefix_hash;
-                    h = fnv1a_combine(h, b'F');
-                    for &a in &next.cur_acts[..n] {
-                        let b = match a {
-                            0 => b'f',
-                            1 => b'c',
-                            _ => b'r',
-                        };
-                        h = fnv1a_combine(h, b);
-                    }
-                    next.prefix_hash = fnv1a_combine(h, b'|');
+                    next.prefix_hash =
+                        hash_coarse_street(next.prefix_hash, b'F', &next.cur_acts[..n]);
                 }
                 next.round = ROUND_TURN;
             } else {

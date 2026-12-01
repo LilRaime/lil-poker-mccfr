@@ -8,10 +8,21 @@
 use std::str::FromStr;
 
 use clap::Parser;
-use lil_poker_mccfr::cfr::opponent_model::GuardSet;
-use lil_poker_mccfr::sim::OpponentArchetype;
-use lil_poker_mccfr::sim::leduc::{
-    compute_exploitability, display_sample_strategy, load_strategy, simulate_vs_random,
+use lil_poker_mccfr::{
+    cfr::{GuardSet, GuardTuning, SubgameContext, SubgameRequest, SubgameSolver},
+    game::{
+        config::{BIG_BLIND, CALL_CHECK, RAISE_MIN, ROUND_RIVER, ROUND_TURN},
+        holdem::{Card, Rank, RoundHistory, Suit},
+    },
+    sim::{
+        BlindScheduleConfig, CompactStrategy, EloTournamentConfig, GauntletConfig,
+        GuardTunerConfig, HoldemBenchmarkConfig, MultiwayBenchmarkConfig, OpponentArchetype,
+        compute_exploitability, display_sample_strategy, load_strategy,
+        resolve_holdem_strategy_path, run_guard_tuning_optimizer, run_holdem_ablation_benchmark,
+        run_holdem_benchmark_preloaded, run_holdem_blind_schedule_benchmark_preloaded,
+        run_holdem_elo_tournament, run_holdem_gauntlet_benchmark_preloaded,
+        run_holdem_multiway_benchmark, simulate_vs_random,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +114,10 @@ struct Args {
     #[arg(long)]
     disable_guard: Option<String>,
 
+    /** Optional JSON file overriding numerical `GuardTuning` thresholds */
+    #[arg(long)]
+    guard_config: Option<String>,
+
     /** Effective starting stack depth in Big Blinds (default: 100 BB) */
     #[arg(long, default_value_t = 100)]
     stack_bb: u32,
@@ -123,28 +138,37 @@ struct Args {
     #[arg(short, long)]
     verbose: bool,
 
-    /** Directory scanned for `.bin` models when running `--opponent elo` */
+    /** Directory scanned for `.cbin`/`.bin` models when running `--opponent elo` */
     #[arg(long, default_value = "models")]
     elo_dir: String,
 
     /** Optional comma-separated strategy paths for round-robin Elo (`--opponent elo`) */
     #[arg(long)]
     elo_models: Option<String>,
+
+    /** Run local Turn/River SubgameSolver convergence & root-regret diagnostics */
+    #[arg(long, default_value_t = false)]
+    subgame_diag: bool,
+
+    /** Run automated coordinate-ascent optimization over `GuardTuning` thresholds */
+    #[arg(long, default_value_t = false)]
+    tune_guards: bool,
+
+    /** Number of coordinate-ascent passes when `--tune-guards` is active */
+    #[arg(long, default_value_t = 2)]
+    tune_rounds: usize,
+
+    /** Optional output JSON path for saving the tuned `GuardTuning` configuration */
+    #[arg(long)]
+    tune_output: Option<String>,
 }
 
-fn resolve_holdem_strategy_path(arg: Option<String>) -> String {
-    arg.unwrap_or_else(|| {
-        for cand in [
-            "models/holdem_abstract_strategy.bin",
-            "models/holdem_strategy_distilled.bin",
-            "models/holdem_strategy.json",
-        ] {
-            if std::path::Path::new(cand).exists() {
-                return cand.to_string();
-            }
-        }
-        "models/holdem_abstract_strategy.json".to_string()
-    })
+fn eval_stacks(args: &Args) -> Vec<u32> {
+    if args.stack_sweep {
+        vec![15, 30, 100]
+    } else {
+        vec![args.stack_bb.max(2)]
+    }
 }
 
 fn parse_disabled_guards(raw: Option<&str>) -> GuardSet {
@@ -155,6 +179,19 @@ fn parse_disabled_guards(raw: Option<&str>) -> GuardSet {
         Ok(set) => set,
         Err(err) => {
             eprintln!("[evaluate] Invalid --disable-guard value: {err}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse_guard_tuning(raw: Option<&str>) -> GuardTuning {
+    let Some(path) = raw else {
+        return GuardTuning::default();
+    };
+    match GuardTuning::load_from_json(path) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("[evaluate] Invalid --guard-config '{path}': {err}");
             std::process::exit(2);
         }
     }
@@ -208,13 +245,24 @@ fn run_blind_schedule_mode(
     hands: u64,
     disabled_guards: GuardSet,
 ) {
+    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
     if args.opponent != EvalTarget::Gauntlet {
         let opp_archetype = match args.opponent {
             EvalTarget::Archetype(a) => a,
             _ => OpponentArchetype::Tag,
         };
-        let _ = lil_poker_mccfr::sim::run_holdem_blind_schedule_benchmark(
-            &lil_poker_mccfr::sim::BlindScheduleConfig {
+        let loaded_opp = args
+            .opp_strategy
+            .as_deref()
+            .and_then(CompactStrategy::load_any_if_exists)
+            .map(|(s, _)| s);
+        let opp_ref = loaded_opp
+            .as_ref()
+            .or_else(|| opp_archetype.is_self_play().then_some(strategy).flatten());
+        let _ = run_holdem_blind_schedule_benchmark_preloaded(
+            &BlindScheduleConfig {
                 strategy_path,
                 total_deals: hands,
                 hands_per_level: args.level_hands,
@@ -226,6 +274,9 @@ fn run_blind_schedule_mode(
                 disabled_guards,
                 quiet: false,
             },
+            strategy,
+            strategy_index,
+            opp_ref,
         );
         return;
     }
@@ -241,8 +292,9 @@ fn run_blind_schedule_mode(
             .seed
             .or(Some(2026))
             .map(|v| v.wrapping_add((idx as u64 + 1) * 10_007));
-        let res = lil_poker_mccfr::sim::run_holdem_blind_schedule_benchmark(
-            &lil_poker_mccfr::sim::BlindScheduleConfig {
+        let opp_ref = arch.is_self_play().then_some(strategy).flatten();
+        let res = run_holdem_blind_schedule_benchmark_preloaded(
+            &BlindScheduleConfig {
                 strategy_path,
                 total_deals: hands,
                 hands_per_level: args.level_hands,
@@ -254,6 +306,9 @@ fn run_blind_schedule_mode(
                 quiet: true,
                 ..Default::default()
             },
+            strategy,
+            strategy_index,
+            opp_ref,
         );
         total_bb100 += res.win_rate_bb100;
         println!(
@@ -273,83 +328,70 @@ fn run_blind_schedule_mode(
 }
 
 fn run_multiway_mode(args: &Args, strategy_path: &str, hands: u64) {
+    let stacks = eval_stacks(args);
+    let mut rows = Vec::with_capacity(stacks.len());
+    for bb in stacks {
+        let chips = (bb as i32) * BIG_BLIND;
+        let wr = run_holdem_multiway_benchmark(&MultiwayBenchmarkConfig {
+            strategy_path,
+            total_deals: hands,
+            enable_subgame_search: args.subgame,
+            exploit_factor: args.exploit_factor,
+            seed: args.seed,
+            stack_size: chips,
+        });
+        rows.push((bb, wr));
+    }
     if args.stack_sweep {
-        let mut rows = Vec::new();
-        for &bb in &[15u32, 30, 100] {
-            let chips = (bb as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-            let wr = lil_poker_mccfr::sim::run_holdem_multiway_benchmark(
-                &lil_poker_mccfr::sim::MultiwayBenchmarkConfig {
-                    strategy_path,
-                    total_deals: hands,
-                    enable_subgame_search: args.subgame,
-                    exploit_factor: args.exploit_factor,
-                    seed: args.seed,
-                    stack_size: chips,
-                },
-            );
-            rows.push((bb, wr));
-        }
         println!("=== 6-Max Stack Sweep Summary ===");
         for (bb, wr) in rows {
             println!("  {bb:>3} BB : {wr:+.2} bb/100");
         }
-    } else {
-        let chips = (args.stack_bb.max(2) as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-        let _ = lil_poker_mccfr::sim::run_holdem_multiway_benchmark(
-            &lil_poker_mccfr::sim::MultiwayBenchmarkConfig {
-                strategy_path,
-                total_deals: hands,
-                enable_subgame_search: args.subgame,
-                exploit_factor: args.exploit_factor,
-                seed: args.seed,
-                stack_size: chips,
-            },
-        );
     }
 }
 
-fn run_gauntlet_mode(args: &Args, strategy_path: &str, hands: u64, disabled_guards: GuardSet) {
-    if args.stack_sweep {
-        let mut rows = Vec::new();
-        for &bb in &[15u32, 30, 100] {
-            let chips = (bb as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-            let res = lil_poker_mccfr::sim::run_holdem_gauntlet_benchmark(
-                &lil_poker_mccfr::sim::GauntletConfig {
-                    strategy_path,
-                    deals_per_archetype: hands,
-                    enable_subgame_search: args.subgame,
-                    exploit_factor: args.exploit_factor,
-                    base_seed: args.seed.or(Some(1337)),
-                    disabled_guards,
-                    quiet: false,
-                    stack_size: chips,
-                },
-            );
-            let avg = if res.is_empty() {
-                0.0
-            } else {
-                res.iter().map(|(_, r)| r.win_rate_bb100).sum::<f64>() / res.len() as f64
-            };
-            rows.push((bb, avg));
-        }
-        println!("=== Gauntlet Stack Sweep Summary ===");
-        for (bb, avg) in rows {
-            println!("  {bb:>3} BB Average : {avg:+.2} bb/100");
-        }
-    } else {
-        let chips = (args.stack_bb.max(2) as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-        let _ = lil_poker_mccfr::sim::run_holdem_gauntlet_benchmark(
-            &lil_poker_mccfr::sim::GauntletConfig {
+fn run_gauntlet_mode(
+    args: &Args,
+    strategy_path: &str,
+    hands: u64,
+    disabled_guards: GuardSet,
+    guard_tuning: GuardTuning,
+) {
+    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
+    let stacks = eval_stacks(args);
+    let mut rows = Vec::with_capacity(stacks.len());
+    let default_seed = if args.stack_sweep { 1337 } else { 2026 };
+    for bb in stacks {
+        let chips = (bb as i32) * BIG_BLIND;
+        let res = run_holdem_gauntlet_benchmark_preloaded(
+            &GauntletConfig {
                 strategy_path,
                 deals_per_archetype: hands,
                 enable_subgame_search: args.subgame,
                 exploit_factor: args.exploit_factor,
-                base_seed: args.seed.or(Some(2026)),
+                base_seed: args.seed.or(Some(default_seed)),
                 disabled_guards,
+                guard_tuning,
                 quiet: false,
                 stack_size: chips,
             },
+            strategy,
+            strategy_index,
         );
+        let avg = if res.is_empty() {
+            0.0
+        } else {
+            res.iter().map(|(_, r)| r.win_rate_bb100).sum::<f64>() / res.len() as f64
+        };
+        rows.push((bb, avg));
+    }
+    if args.stack_sweep {
+        println!("=== Gauntlet Stack Sweep Summary ===");
+        for (bb, avg) in rows {
+            println!("  {bb:>3} BB Average : {avg:+.2} bb/100");
+        }
     }
 }
 
@@ -358,33 +400,61 @@ fn run_standard_holdem_mode(
     strategy_path: &str,
     hands: u64,
     disabled_guards: GuardSet,
+    guard_tuning: GuardTuning,
 ) {
     let opp_archetype = match args.opponent {
         EvalTarget::Archetype(arch) => arch,
         _ => OpponentArchetype::Tag,
     };
-    if args.stack_sweep {
-        let mut rows = Vec::new();
-        for &bb in &[15u32, 30, 100] {
-            let chips = (bb as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
+    let eff_opponent = if !args.stack_sweep
+        && args.opp_strategy.is_some()
+        && opp_archetype == OpponentArchetype::Tag
+    {
+        OpponentArchetype::SelfPlay
+    } else {
+        opp_archetype
+    };
+    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let strategy = loaded.as_ref().map(|(s, _)| s);
+    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
+    let loaded_opp = args
+        .opp_strategy
+        .as_deref()
+        .and_then(CompactStrategy::load_any_if_exists)
+        .map(|(s, _)| s);
+    let opp_ref = loaded_opp
+        .as_ref()
+        .or_else(|| eff_opponent.is_self_play().then_some(strategy).flatten());
+    let stacks = eval_stacks(args);
+    let mut rows = Vec::with_capacity(stacks.len());
+    for bb in stacks {
+        let chips = (bb as i32) * BIG_BLIND;
+        if args.stack_sweep {
             println!("--- Stack Sweep: {bb} BB ---");
-            let res = lil_poker_mccfr::sim::run_holdem_benchmark(
-                &lil_poker_mccfr::sim::HoldemBenchmarkConfig {
-                    strategy_path,
-                    total_episodes: hands,
-                    enable_subgame_search: args.subgame,
-                    opp_archetype,
-                    opp_strategy_path: args.opp_strategy.as_deref(),
-                    duplicate_mode: args.duplicate,
-                    exploit_factor: args.exploit_factor,
-                    seed: args.seed,
-                    disabled_guards,
-                    stack_size: chips,
-                    ..Default::default()
-                },
-            );
-            rows.push((bb, res));
         }
+        let res = run_holdem_benchmark_preloaded(
+            &HoldemBenchmarkConfig {
+                strategy_path,
+                total_episodes: hands,
+                enable_subgame_search: args.subgame,
+                opp_archetype: eff_opponent,
+                opp_strategy_path: args.opp_strategy.as_deref(),
+                duplicate_mode: args.duplicate,
+                exploit_factor: args.exploit_factor,
+                seed: args.seed,
+                disabled_guards,
+                guard_tuning,
+                stack_size: chips,
+                quiet: false,
+                ..Default::default()
+            },
+            strategy,
+            strategy_index,
+            opp_ref,
+        );
+        rows.push((bb, res));
+    }
+    if args.stack_sweep {
         println!(
             "\n=== Stack Sweep Summary (vs {}) ===",
             opp_archetype.banner_name()
@@ -400,29 +470,6 @@ fn run_standard_holdem_mode(
                 r.bb_win_rate_bb100
             );
         }
-    } else {
-        let chips = (args.stack_bb.max(2) as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-        let eff_opponent = if args.opp_strategy.is_some() && opp_archetype == OpponentArchetype::Tag
-        {
-            OpponentArchetype::SelfPlay
-        } else {
-            opp_archetype
-        };
-        let _res = lil_poker_mccfr::sim::run_holdem_benchmark(
-            &lil_poker_mccfr::sim::HoldemBenchmarkConfig {
-                strategy_path,
-                total_episodes: hands,
-                enable_subgame_search: args.subgame,
-                opp_archetype: eff_opponent,
-                opp_strategy_path: args.opp_strategy.as_deref(),
-                duplicate_mode: args.duplicate,
-                exploit_factor: args.exploit_factor,
-                seed: args.seed,
-                disabled_guards,
-                stack_size: chips,
-                ..Default::default()
-            },
-        );
     }
 }
 
@@ -438,7 +485,11 @@ fn discover_elo_models(elo_dir: &str, elo_models: Option<&str>) -> Vec<String> {
     if let Ok(entries) = std::fs::read_dir(elo_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("bin")) {
+            if p.is_file()
+                && p.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("cbin") || e.eq_ignore_ascii_case("bin")
+                })
+            {
                 paths.push(p.to_string_lossy().to_string());
             }
         }
@@ -447,10 +498,148 @@ fn discover_elo_models(elo_dir: &str, elo_models: Option<&str>) -> Vec<String> {
     paths
 }
 
+fn run_subgame_diagnostics(strategy_path: &str) {
+    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let source = loaded.as_ref().map(|(s, _)| s);
+
+    let turn_board = [
+        Card::new(Rank::Ace, Suit::Hearts),
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Clubs),
+        Card::new(Rank::Two, Suit::Spades),
+    ];
+    let river_board = [
+        Card::new(Rank::Ace, Suit::Hearts),
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Clubs),
+        Card::new(Rank::Two, Suit::Spades),
+        Card::new(Rank::Seven, Suit::Diamonds),
+    ];
+    let mut turn_hist = [RoundHistory::new(); 4];
+    turn_hist[0].push(RAISE_MIN);
+    turn_hist[0].push(CALL_CHECK);
+    let mut river_hist = turn_hist;
+    river_hist[2].push(RAISE_MIN);
+
+    let cases = [
+        (
+            "Turn 2-Street (AcKs on AhTs4c2s)",
+            SubgameRequest {
+                hole: [
+                    Card::new(Rank::Ace, Suit::Clubs),
+                    Card::new(Rank::King, Suit::Spades),
+                ],
+                board: &turn_board,
+                round: ROUND_TURN,
+                my_player: 0,
+                contributions: [BIG_BLIND * 6, BIG_BLIND * 6],
+                raises_this_round: 0,
+                opp_vpip: Some(0.32),
+                opp_pfr: Some(0.22),
+                opp_aggression: Some(1.3),
+                opp_profile: None,
+            },
+            turn_hist,
+        ),
+        (
+            "River Defense (QsJs vs bet on AhTs4c2s7d)",
+            SubgameRequest {
+                hole: [
+                    Card::new(Rank::Queen, Suit::Spades),
+                    Card::new(Rank::Jack, Suit::Spades),
+                ],
+                board: &river_board,
+                round: ROUND_RIVER,
+                my_player: 1,
+                contributions: [BIG_BLIND * 10, BIG_BLIND * 5],
+                raises_this_round: 1,
+                opp_vpip: Some(0.35),
+                opp_pfr: Some(0.25),
+                opp_aggression: Some(1.5),
+                opp_profile: None,
+            },
+            river_hist,
+        ),
+        (
+            "River Bluff-Catch (AsKh vs bet on AhTs4c2s7d)",
+            SubgameRequest {
+                hole: [
+                    Card::new(Rank::Ace, Suit::Spades),
+                    Card::new(Rank::King, Suit::Hearts),
+                ],
+                board: &river_board,
+                round: ROUND_RIVER,
+                my_player: 1,
+                contributions: [BIG_BLIND * 10, BIG_BLIND * 5],
+                raises_this_round: 1,
+                opp_vpip: Some(0.35),
+                opp_pfr: Some(0.25),
+                opp_aggression: Some(1.5),
+                opp_profile: None,
+            },
+            river_hist,
+        ),
+    ];
+
+    println!("============================================================");
+    println!("       🧭  SubgameSolver Local Convergence Diagnostics      ");
+    println!("============================================================");
+    let mut ctx = SubgameContext::new();
+    for (label, req, hist) in cases {
+        println!("Spot: {label}");
+        for iters in [200usize, 1_000] {
+            ctx.reset_hand();
+            let solver = SubgameSolver::new(iters).with_adaptive(false);
+            let report = solver.evaluate_root_convergence(&req, &hist, source, Some(&mut ctx));
+            println!(
+                "  iters={:<4} | root_ev={:+7.1} | br_ev={:+7.1} | regret={:.3} BB | time={:.2} ms",
+                report.iterations,
+                report.root_ev_chips,
+                report.best_response_ev_chips,
+                report.root_regret_bb,
+                report.solve_ms
+            );
+        }
+    }
+    println!("============================================================\n");
+}
+
 fn run_holdem_evaluation(args: Args) {
-    let strategy_path = resolve_holdem_strategy_path(args.strategy.clone());
+    let strategy_path = resolve_holdem_strategy_path(args.strategy.as_deref());
     let hands = args.hands.unwrap_or(5000);
     let disabled_guards = parse_disabled_guards(args.disable_guard.as_deref());
+    let guard_tuning = parse_guard_tuning(args.guard_config.as_deref());
+
+    if args.subgame_diag {
+        run_subgame_diagnostics(&strategy_path);
+        if !args.tune_guards && args.hands.is_none() {
+            return;
+        }
+    }
+
+    if args.tune_guards {
+        let chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
+        let res = run_guard_tuning_optimizer(&GuardTunerConfig {
+            strategy_path: &strategy_path,
+            deals_per_archetype: args.hands.unwrap_or(200),
+            rounds: args.tune_rounds.max(1),
+            seed: args.seed.unwrap_or(2026),
+            stack_size: chips,
+            exploit_factor: args.exploit_factor,
+            initial_tuning: guard_tuning,
+            min_gain_bb100: 0.05,
+            quiet: false,
+        });
+        if let Some(ref out_path) = args.tune_output {
+            if let Err(err) = res.best_tuning.save_to_json(out_path) {
+                eprintln!("[evaluate] Failed to save tuned GuardTuning to '{out_path}': {err}");
+                std::process::exit(2);
+            }
+            println!("[evaluate] Saved best GuardTuning to '{out_path}'");
+        }
+        return;
+    }
+
     print_holdem_banner(&args, &strategy_path, hands, disabled_guards);
 
     if args.blind_schedule {
@@ -459,22 +648,19 @@ fn run_holdem_evaluation(args: Args) {
         match args.opponent {
             EvalTarget::Elo => {
                 let model_paths = discover_elo_models(&args.elo_dir, args.elo_models.as_deref());
-                let chips =
-                    (args.stack_bb.max(2) as i32) * lil_poker_mccfr::game::config::BIG_BLIND;
-                let _ = lil_poker_mccfr::sim::run_holdem_elo_tournament(
-                    &lil_poker_mccfr::sim::EloTournamentConfig {
-                        model_paths: &model_paths,
-                        deals_per_pair: hands,
-                        enable_subgame_search: args.subgame,
-                        exploit_factor: args.exploit_factor,
-                        base_seed: args.seed,
-                        stack_size: chips,
-                        quiet: false,
-                    },
-                );
+                let chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
+                let _ = run_holdem_elo_tournament(&EloTournamentConfig {
+                    model_paths: &model_paths,
+                    deals_per_pair: hands,
+                    enable_subgame_search: args.subgame,
+                    exploit_factor: args.exploit_factor,
+                    base_seed: args.seed,
+                    stack_size: chips,
+                    quiet: false,
+                });
             }
             EvalTarget::Ablate => {
-                lil_poker_mccfr::sim::run_holdem_ablation_benchmark(
+                run_holdem_ablation_benchmark(
                     &strategy_path,
                     hands,
                     args.subgame,
@@ -486,10 +672,16 @@ fn run_holdem_evaluation(args: Args) {
                 run_multiway_mode(&args, &strategy_path, hands);
             }
             EvalTarget::Gauntlet => {
-                run_gauntlet_mode(&args, &strategy_path, hands, disabled_guards);
+                run_gauntlet_mode(&args, &strategy_path, hands, disabled_guards, guard_tuning);
             }
             EvalTarget::Archetype(_) => {
-                run_standard_holdem_mode(&args, &strategy_path, hands, disabled_guards);
+                run_standard_holdem_mode(
+                    &args,
+                    &strategy_path,
+                    hands,
+                    disabled_guards,
+                    guard_tuning,
+                );
             }
         }
     }

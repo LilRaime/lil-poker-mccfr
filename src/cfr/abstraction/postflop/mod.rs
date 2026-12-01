@@ -7,8 +7,10 @@ mod pairs;
 
 use std::fmt;
 
-use crate::game::config::NUM_HOLE_CARDS;
-use crate::game::holdem::{Card, evaluate_7cards};
+use crate::game::{
+    config::NUM_HOLE_CARDS,
+    holdem::{Card, evaluate_7cards, score_category, score_primary_rank},
+};
 
 use super::draws::detect_draws_detailed;
 pub use extended::*;
@@ -41,6 +43,7 @@ impl PostflopBucket {
     pub const PURE_RAG_AIR_MAX: u8 = 6;
     pub const STRONG_OVERCARDS_MIN: u8 = 7;
     pub const STRONG_ACE_KING_MIN: u8 = 9;
+    pub const FLUSH_OESD_DRAW_MIN: u8 = 19;
     pub const NON_NUT_DRAW_MAX: u8 = 21;
     pub const NUT_DRAW_MIN: u8 = 22;
     pub const COMBO_DRAW_MIN: u8 = 24;
@@ -50,16 +53,19 @@ impl PostflopBucket {
     pub const DRY_WEAK_BOTTOM_PAIR_MAX: u8 = 30;
     pub const BOTTOM_PAIR_REDRAW: u8 = 33;
     pub const CLEAN_MID_PAIR_MIN: u8 = 35;
+    pub const HEAVY_TURN_MID_PAIR_MAX: u8 = 36;
     pub const DRY_MID_OR_UNDERPAIR_MAX: u8 = 37;
     pub const MID_PAIR_REDRAW: u8 = 38;
     pub const COUNTERFEITED_TOP_PAIR: u8 = 39;
     pub const FOUR_DANGER_TOP_PAIR: u8 = 40;
+    pub const PAIRED_FLUSH_TP_BUCKET: u8 = 41;
     pub const VULNERABLE_TOP_PAIR_MAX: u8 = 43;
     pub const DRY_WEAK_TOP_PAIR: u8 = 44;
     pub const STRONG_DRY_TOP_PAIR_MIN: u8 = 45;
     pub const HIGH_VULNERABLE_OVERPAIR: u8 = 52;
     pub const VULNERABLE_TWO_PAIR_MAX: u8 = 58;
     pub const CLEAN_TWO_PAIR_MIN: u8 = 61;
+    pub const RIVER_DANGEROUS_OVERBET_CAP_MAX: u8 = 66;
     pub const VULNERABLE_SET_MIN: u8 = 68;
     pub const TRIPS_OR_SET_FLUSH_REDRAW: u8 = 72;
     pub const BOARD_CHOP_OR_IDIOT_STRAIGHT: u8 = 73;
@@ -291,7 +297,7 @@ pub fn postflop_equity_bucket_with_score(
     board: &[Card],
     score: u64,
 ) -> usize {
-    let category = score >> 32;
+    let category = score_category(score);
 
     let bucket = match category {
         8 => bucket_straight_flush(score, board),
@@ -308,18 +314,49 @@ pub fn postflop_equity_bucket_with_score(
     bucket.min(BUCKET_MAX)
 }
 
+#[inline(always)]
+fn board_only_score(board: &[Card]) -> Option<u64> {
+    (board.len() >= 5).then(|| evaluate_7cards(&[board[0], board[1]], &board[2..]))
+}
+
+#[inline(always)]
+pub(super) fn other_hole_rank(hole: [Card; NUM_HOLE_CARDS], matched_rank: usize) -> usize {
+    if hole[0].rank as usize == matched_rank {
+        hole[1].rank as usize
+    } else {
+        hole[0].rank as usize
+    }
+}
+
+#[inline(always)]
+pub(super) fn bucket_board_kicker(
+    hole: [Card; NUM_HOLE_CARDS],
+    min_playable: Option<usize>,
+) -> usize {
+    let high_kicker = (hole[0].rank as usize).max(hole[1].rank as usize);
+    let low_kicker = (hole[0].rank as usize).min(hole[1].rank as usize);
+    let beats_board = min_playable.is_none_or(|b| high_kicker > b);
+    if beats_board && high_kicker == 12 {
+        if low_kicker >= 9 { 10 } else { 9 }
+    } else if beats_board && high_kicker == 11 {
+        8
+    } else {
+        high_kicker.min(7)
+    }
+}
+
 fn bucket_straight_flush(score: u64, board: &[Card]) -> usize {
-    if board.len() >= 5 {
-        let b_score = evaluate_7cards(&[board[0], board[1]], &board[2..]);
-        if (b_score >> 32) == 8 && b_score >= score {
-            return 73; /* Playing the board Straight Flush (chop) */
-        }
+    if let Some(b_score) = board_only_score(board)
+        && score_category(b_score) == 8
+        && b_score >= score
+    {
+        return 73; /* Playing the board Straight Flush (chop) */
     }
     87
 }
 
 fn bucket_quads(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
-    let quads_rank = ((score >> 16) & 0xF) as usize;
+    let quads_rank = score_primary_rank(score) as usize;
     let board_quads = board
         .iter()
         .filter(|c| c.rank as usize == quads_rank)
@@ -328,11 +365,11 @@ fn bucket_quads(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usi
     if !board_quads {
         return 86;
     }
-    if board.len() >= 5 {
-        let b_score = evaluate_7cards(&[board[0], board[1]], &board[2..]);
-        if (b_score >> 32) == 7 && b_score >= score {
-            return 73; /* Board Quads chop */
-        }
+    if let Some(b_score) = board_only_score(board)
+        && score_category(b_score) == 7
+        && b_score >= score
+    {
+        return 73; /* Board Quads chop */
     }
     let hole_high = (hole[0].rank as usize).max(hole[1].rank as usize);
     if hole_high == 12 {
@@ -369,14 +406,10 @@ fn is_idiot_end_straight(hole: [Card; NUM_HOLE_CARDS], board: &[Card], st_high: 
 }
 
 fn bucket_full_house(score: u64, board: &[Card]) -> usize {
-    let trips_rank = ((score >> 16) & 0xF) as usize;
+    let trips_rank = score_primary_rank(score) as usize;
     let pair_rank = (score & 0xF) as usize;
-    let is_board_fh = if board.len() >= 5 {
-        let b_score = evaluate_7cards(&[board[0], board[1]], &board[2..]);
-        (b_score >> 32) == 6 && b_score >= score
-    } else {
-        false
-    };
+    let is_board_fh = board_only_score(board)
+        .is_some_and(|b_score| score_category(b_score) == 6 && b_score >= score);
     let board_trips_count = board
         .iter()
         .filter(|c| c.rank as usize == trips_rank)
@@ -458,12 +491,9 @@ fn bucket_flush(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
 
 fn bucket_straight(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
     let st_high = (score & 0xF) as usize;
-    let is_board_straight = if board.len() >= 5 {
-        let b_score = evaluate_7cards(&[board[0], board[1]], &board[2..]);
-        (b_score >> 32) == 4 && ((b_score & 0xF) as usize == st_high)
-    } else {
-        false
-    };
+    let is_board_straight = board_only_score(board).is_some_and(|b_score| {
+        score_category(b_score) == 4 && ((b_score & 0xF) as usize == st_high)
+    });
 
     let mut rank_counts = [0u8; 13];
     for c in board {
@@ -489,7 +519,7 @@ fn bucket_straight(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> 
 }
 
 fn bucket_trips_or_set(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
-    let trips_rank = ((score >> 16) & 0xF) as usize;
+    let trips_rank = score_primary_rank(score) as usize;
     let is_pocket_pair = hole[0].rank == hole[1].rank && hole[0].rank as usize == trips_rank;
     let hole_hit_trips =
         (hole[0].rank as usize == trips_rank) || (hole[1].rank as usize == trips_rank);
@@ -512,11 +542,7 @@ fn bucket_trips_or_set(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card])
             69 /* Low Set (22..44) */
         }
     } else if hole_hit_trips {
-        let kicker = if hole[0].rank as usize == trips_rank {
-            hole[1].rank as usize
-        } else {
-            hole[0].rank as usize
-        };
+        let kicker = other_hole_rank(hole, trips_rank);
         if board.len() < 5 && draws.is_flush_draw {
             72 /* Trips + Flush Redraw */
         } else if four_flush_board {
@@ -531,24 +557,12 @@ fn bucket_trips_or_set(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card])
             65 /* Trips Weak Kicker */
         }
     } else {
-        let high_kicker = (hole[0].rank as usize).max(hole[1].rank as usize);
-        let low_kicker = (hole[0].rank as usize).min(hole[1].rank as usize);
         let max_other_board = board
             .iter()
             .map(|c| c.rank as usize)
             .filter(|&r| r != trips_rank)
             .max()
             .unwrap_or(0);
-        if high_kicker > max_other_board && high_kicker == 12 {
-            if low_kicker >= 9 {
-                10 /* Board trips with Ace-Broadway kicker */
-            } else {
-                9 /* Board trips with Ace-rag kicker */
-            }
-        } else if high_kicker > max_other_board && high_kicker == 11 {
-            8 /* Board trips with King kicker */
-        } else {
-            high_kicker.min(7) /* Board trips with weak/counterfeited kicker (pure air) */
-        }
+        bucket_board_kicker(hole, Some(max_other_board))
     }
 }

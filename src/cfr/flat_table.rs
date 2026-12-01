@@ -10,17 +10,61 @@
 
 use dashmap::DashMap;
 use rayon::prelude::*;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-use crate::cfr::holdem_mccfr::{FastU64BuildHasher, InfosetEntry};
-use crate::cfr::node::{InfosetNode, REGRET_FLOOR_I64, SCALE_F64};
-use crate::game::config::HOLDEM_NUM_ACTIONS;
+use crate::{
+    cfr::{
+        InfosetNode,
+        abstraction::strip_stack_prefix,
+        node::{REGRET_FLOOR_I64, SCALE_F64},
+        train_state::StackTag,
+    },
+    game::config::{HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS},
+};
 
-const MAX_PROBE: usize = 64;
+/** Fast 64-bit SplitMix mixer for pre-hashed FNV-1a `u64` keys (avoids 20-cycle SipHash-1-3 on every lookup). */
+#[derive(Default)]
+pub struct FastU64Hasher(u64);
+
+impl Hasher for FastU64Hasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        let mut x = i;
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x ^= x >> 27;
+        self.0 = x;
+    }
+}
+
+pub type FastU64BuildHasher = BuildHasherDefault<FastU64Hasher>;
+
+pub struct InfosetEntry {
+    pub key: String,
+    pub node: Box<InfosetNode>,
+}
+
+/** Maximum linear-probe distance in the flat open-addressing table before spilling to overflow. */
+pub const MAX_PROBE: usize = 64;
 const NUM_OCCUPIED_SHARDS: usize = 64;
-pub(crate) const PF_SEQ_CACHE_STRIDE: usize = 781;
-const PF_SLOT_CACHE_LEN: usize = 5 * 169 * PF_SEQ_CACHE_STRIDE;
+/** Sum of geometric preflop action lengths up to depth 4 (`1 + 5 + 5^2 + 5^3 + 5^4 = 781`). */
+pub(crate) const PF_SEQ_CACHE_STRIDE: usize = 1 + 5 + 25 + 125 + 625;
+const PF_SLOT_CACHE_LEN: usize = StackTag::COUNT * NUM_PREFLOP_BUCKETS * PF_SEQ_CACHE_STRIDE;
 
 #[repr(C, align(64))]
 pub(crate) struct RegretSlot {
@@ -38,28 +82,37 @@ pub(crate) struct StratSlot {
 const _: () = assert!(std::mem::size_of::<RegretSlot>() == 64);
 const _: () = assert!(std::mem::size_of::<StratSlot>() == 64);
 
+/** Marker trait for `#[repr(C)]` atomic slot types whose all-zero bit pattern is valid.
+ *
+ * # Safety
+ * Implementors must be valid when zero-initialized. */
+unsafe trait Zeroable {}
+unsafe impl Zeroable for RegretSlot {}
+unsafe impl Zeroable for StratSlot {}
+
 #[inline(always)]
 fn non_zero_tag(hash: u64) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
+/** Mixes a 64-bit infoset hash into a slot index before masking by capacity. */
 #[inline(always)]
-fn slot_index_mix(hash: u64) -> usize {
+pub fn slot_index_mix(hash: u64) -> usize {
     let mut x = hash;
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     (x ^ (x >> 31)) as usize
 }
 
-fn alloc_zeroed_slice<T>(len: usize) -> Box<[T]> {
+fn alloc_zeroed_slice<T: Zeroable>(len: usize) -> Box<[T]> {
     assert!(
-        len > 0 && std::mem::size_of::<T>() > 0,
-        "slice length and element size must be non-zero"
+        len > 0 && std::mem::size_of::<T>() > 0 && std::mem::align_of::<T>() == 64,
+        "slice length and 64-byte cache-line slot alignment must be valid"
     );
     let layout = std::alloc::Layout::array::<T>(len).expect("valid aligned slice layout");
-    /* SAFETY: `T` is `RegretSlot` or `StratSlot` (`#[repr(C, align(64))]` composed solely of
-     * `AtomicU64`, `AtomicI64`, and `[u64; 2]`), for all of which an all-zero bit pattern is a
-     * valid initialized state. OS zero-pages remain unmapped in physical RAM until written. */
+    /* SAFETY: `T` (`RegretSlot` / `StratSlot`) is `#[repr(C, align(64))]` composed solely of
+     * `AtomicU64`, `AtomicI64`, and `[u64; 2]`, so an all-zero bit pattern is valid and `layout`
+     * matches `[T; len]` with non-zero size. Allocated via global allocator and owned uniquely by `Box<[T]>`. */
     unsafe {
         let raw = std::alloc::alloc_zeroed(layout);
         if raw.is_null() {
@@ -70,12 +123,14 @@ fn alloc_zeroed_slice<T>(len: usize) -> Box<[T]> {
     }
 }
 
-pub(crate) enum NodeRef<'a> {
+/** Handle to an infoset slot stored either in the flat SoA table or the overflow map. */
+pub enum NodeRef<'a> {
     Flat(usize),
     Overflow(&'a InfosetNode),
 }
 
-pub(crate) struct FlatInfosetTable {
+/** Cache-line aligned lock-free open-addressing infoset table with overflow storage. */
+pub struct FlatInfosetTable {
     regret_slots: Box<[RegretSlot]>,
     strat_slots: Box<[StratSlot]>,
     pf_slot_cache: Box<[AtomicU32]>,
@@ -86,7 +141,8 @@ pub(crate) struct FlatInfosetTable {
 }
 
 impl FlatInfosetTable {
-    pub(crate) fn new(capacity: usize, shard_amount: usize) -> Self {
+    /** Allocates a flat infoset table with `capacity` rounded to a power of two and `shard_amount` key shards. */
+    pub fn new(capacity: usize, shard_amount: usize) -> Self {
         let cap = capacity.clamp(65_536, 16_777_216).next_power_of_two();
         let map_shards = shard_amount.clamp(64, 4096).next_power_of_two();
         let shards_vec: Vec<Mutex<Vec<u32>>> = (0..NUM_OCCUPIED_SHARDS)
@@ -115,9 +171,28 @@ impl FlatInfosetTable {
         }
     }
 
+    /** Returns the total number of stored infosets (flat table plus overflow). */
     #[inline]
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.keys.len() + self.overflow.len()
+    }
+
+    /** Returns true when no infosets have been inserted. */
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /** Returns the power-of-two index bitmask (`capacity - 1`). */
+    #[inline]
+    pub fn slot_mask(&self) -> usize {
+        self.mask
+    }
+
+    /** Returns the number of infosets currently stored in the overflow map. */
+    #[inline]
+    pub fn overflow_len(&self) -> usize {
+        self.overflow.len()
     }
 
     #[inline(always)]
@@ -142,8 +217,9 @@ impl FlatInfosetTable {
         node
     }
 
+    /** Looks up an existing infoset slot by `hash` or initializes it atomically. */
     #[inline(always)]
-    pub(crate) fn get_or_insert<F>(&self, hash: u64, make_key: F) -> NodeRef<'_>
+    pub fn get_or_insert<F>(&self, hash: u64, make_key: F) -> NodeRef<'_>
     where
         F: FnOnce() -> String,
     {
@@ -164,11 +240,10 @@ impl FlatInfosetTable {
                     Ok(_) => {
                         let key = make_key();
                         self.keys.insert(idx, (hash, key));
-                        if let Ok(mut shard) =
-                            self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)].lock()
-                        {
-                            shard.push(idx as u32);
-                        }
+                        let mut shard = self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)]
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        shard.push(idx as u32);
                         return NodeRef::Flat(idx);
                     }
                     Err(actual) if actual == tag => {
@@ -189,22 +264,24 @@ impl FlatInfosetTable {
         F: FnOnce() -> String,
     {
         if let Some(entry) = self.overflow.get(&hash) {
-            let ptr: *const InfosetNode = &*entry.node;
-            /* SAFETY: `self.overflow` is append-only while `&self` is borrowed during training,
-             * and `Box<InfosetNode>` keeps a stable heap address across `DashMap` resizes. */
+            let ptr = std::ptr::from_ref::<InfosetNode>(&*entry.node);
+            /* SAFETY: `self.overflow` is strictly append-only while `&self` is borrowed (entries
+             * are never removed or overwritten), and `Box<InfosetNode>` pins the heap allocation
+             * across `DashMap` bucket resizes; all subsequent mutations go through `AtomicI64`. */
             return NodeRef::Overflow(unsafe { &*ptr });
         }
         let entry = self.overflow.entry(hash).or_insert_with(|| InfosetEntry {
             key: make_key(),
             node: Box::new(InfosetNode::new(HOLDEM_NUM_ACTIONS)),
         });
-        let ptr: *const InfosetNode = &*entry.node;
-        /* SAFETY: Same pinned `Box<InfosetNode>` invariant as above. */
+        let ptr = std::ptr::from_ref::<InfosetNode>(&*entry.node);
+        /* SAFETY: Same pinned `Box<InfosetNode>` + append-only + atomic interior invariant. */
         NodeRef::Overflow(unsafe { &*ptr })
     }
 
+    /** Computes current regret-matched legal action probabilities and fills `out_raw_regrets`. */
     #[inline(always)]
-    pub(crate) fn legal_strategy_and_regrets_buf(
+    pub fn legal_strategy_and_regrets_buf(
         &self,
         node: &NodeRef<'_>,
         legal_actions: &[u8],
@@ -238,14 +315,15 @@ impl FlatInfosetTable {
             NodeRef::Overflow(n_ref) => {
                 n_ref.get_legal_strategy_buf(legal_actions, out_probs);
                 for (i, &act) in legal_actions.iter().enumerate() {
-                    out_raw_regrets[i] = (n_ref.get_regret(act as usize) * SCALE_F64) as i64;
+                    out_raw_regrets[i] = n_ref.get_raw_regret(act as usize);
                 }
             }
         }
     }
 
+    /** Applies regret updates for all explored legal actions in `node`. */
     #[inline(always)]
-    pub(crate) fn update_regrets_explored(
+    pub fn update_regrets_explored(
         &self,
         node: &NodeRef<'_>,
         actions: &[u8],
@@ -333,6 +411,27 @@ impl FlatInfosetTable {
         }
     }
 
+    #[inline]
+    pub(crate) fn add_batched_deltas(
+        &self,
+        slot_idx: usize,
+        regret_delta: &[i64; HOLDEM_NUM_ACTIONS],
+        strat_delta: &[i64; HOLDEM_NUM_ACTIONS],
+    ) {
+        let r_slot = &self.regret_slots[slot_idx];
+        let s_slot = &self.strat_slots[slot_idx];
+        for a in 0..HOLDEM_NUM_ACTIONS {
+            let rd = regret_delta[a];
+            if rd != 0 {
+                r_slot.regret_sum[a].fetch_add(rd, Ordering::Relaxed);
+            }
+            let sd = strat_delta[a];
+            if sd != 0 {
+                s_slot.strategy_sum[a].fetch_add(sd, Ordering::Relaxed);
+            }
+        }
+    }
+
     pub(crate) fn discount_all(
         &self,
         pos_disc: f64,
@@ -342,19 +441,16 @@ impl FlatInfosetTable {
     ) {
         let do_strat = (strat_disc - 1.0).abs() > 1e-9;
         self.occupied_shards.par_iter().for_each(|shard_mutex| {
-            let Ok(indices) = shard_mutex.lock() else {
-                return;
-            };
+            let indices = shard_mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for &raw_idx in indices.iter() {
                 let idx = raw_idx as usize;
                 if short_stacks_only {
-                    let is_short = self.keys.get(&idx).is_some_and(|e| {
-                        let k = &e.value().1;
-                        k.starts_with("S15|")
-                            || k.starts_with("S25|")
-                            || k.starts_with("S30|")
-                            || k.starts_with("S45|")
-                    });
+                    let is_short = self
+                        .keys
+                        .get(&idx)
+                        .is_some_and(|e| !strip_stack_prefix(&e.value().1).0.is_empty());
                     if !is_short {
                         continue;
                     }
@@ -384,15 +480,8 @@ impl FlatInfosetTable {
 
         if !self.overflow.is_empty() {
             self.overflow.iter().par_bridge().for_each(|entry| {
-                if short_stacks_only {
-                    let k = &entry.value().key;
-                    if !k.starts_with("S15|")
-                        && !k.starts_with("S25|")
-                        && !k.starts_with("S30|")
-                        && !k.starts_with("S45|")
-                    {
-                        return;
-                    }
+                if short_stacks_only && strip_stack_prefix(&entry.value().key).0.is_empty() {
+                    return;
                 }
                 entry.value().node.discount(pos_disc, neg_disc, strat_disc);
             });
@@ -400,7 +489,7 @@ impl FlatInfosetTable {
     }
 
     pub(crate) fn insert_raw_state(
-        &self,
+        &mut self,
         hash: u64,
         key: String,
         regrets: &[i64; HOLDEM_NUM_ACTIONS],
@@ -420,32 +509,31 @@ impl FlatInfosetTable {
                 self.keys.insert(idx, (hash, key));
                 return;
             }
-            if cur == 0
-                && slot
-                    .hash
-                    .compare_exchange(0, tag, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
+            if cur == 0 {
                 for a in 0..HOLDEM_NUM_ACTIONS {
                     slot.regret_sum[a].store(regrets[a], Ordering::Relaxed);
                     self.strat_slots[idx].strategy_sum[a].store(strategies[a], Ordering::Relaxed);
                 }
+                slot.hash.store(tag, Ordering::Release);
                 self.keys.insert(idx, (hash, key));
-                if let Ok(mut shard) = self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)].lock()
-                {
-                    shard.push(idx as u32);
-                }
+                let mut shard = self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)]
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                shard.push(idx as u32);
                 return;
             }
             idx = (idx + 1) & self.mask;
         }
 
-        let node = Box::new(InfosetNode::new(HOLDEM_NUM_ACTIONS));
-        node.set_raw_state(regrets, strategies);
-        self.overflow.insert(hash, InfosetEntry { key, node });
+        let mut entry = self.overflow.entry(hash).or_insert_with(|| InfosetEntry {
+            key: key.clone(),
+            node: Box::new(InfosetNode::new(HOLDEM_NUM_ACTIONS)),
+        });
+        entry.key = key;
+        entry.node.set_raw_state(regrets, strategies);
     }
 
-    pub(crate) fn insert_warm_probs(&self, hash: u64, key: String, probs: &[f64]) {
+    pub(crate) fn insert_warm_probs(&mut self, hash: u64, key: String, probs: &[f64]) {
         let mut r = [0i64; HOLDEM_NUM_ACTIONS];
         let mut s = [0i64; HOLDEM_NUM_ACTIONS];
         for (i, &p) in probs.iter().take(HOLDEM_NUM_ACTIONS).enumerate() {
@@ -493,15 +581,16 @@ impl FlatInfosetTable {
         }
     }
 
-    pub(crate) fn collect_raw_entries(
-        &self,
-    ) -> Vec<(
-        u64,
-        String,
-        [i64; HOLDEM_NUM_ACTIONS],
-        [i64; HOLDEM_NUM_ACTIONS],
-    )> {
-        let mut out = Vec::with_capacity(self.len());
+    pub(crate) fn try_for_each_raw_entry<E, F>(&self, mut visit: F) -> Result<usize, E>
+    where
+        F: FnMut(
+            u64,
+            &str,
+            &[i64; HOLDEM_NUM_ACTIONS],
+            &[i64; HOLDEM_NUM_ACTIONS],
+        ) -> Result<(), E>,
+    {
+        let mut count = 0usize;
         for entry in &self.keys {
             let idx = *entry.key();
             let (orig_hash, ref key_str) = *entry.value();
@@ -511,12 +600,14 @@ impl FlatInfosetTable {
                 r[a] = self.regret_slots[idx].regret_sum[a].load(Ordering::Relaxed);
                 s[a] = self.strat_slots[idx].strategy_sum[a].load(Ordering::Relaxed);
             }
-            out.push((orig_hash, key_str.clone(), r, s));
+            visit(orig_hash, key_str, &r, &s)?;
+            count += 1;
         }
         for entry in &self.overflow {
             let (r, s) = entry.value().node.get_raw_state();
-            out.push((*entry.key(), entry.value().key.clone(), r, s));
+            visit(*entry.key(), &entry.value().key, &r, &s)?;
+            count += 1;
         }
-        out
+        Ok(count)
     }
 }

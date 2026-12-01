@@ -1,9 +1,10 @@
 use super::super::{LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, Spot, board, hole, make_passive_station};
-use lil_poker_mccfr::cfr::abstraction::detect_river_nut_blocker;
-use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
-use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+use lil_poker_mccfr::{
+    cfr::{GuardId, GuardSet, OpponentTracker, abstraction::detect_river_nut_blocker},
+    game::{
+        config::HOLDEM_NUM_ACTIONS,
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -397,5 +398,74 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
     assert_eq!(
         tp_counts[CALL_CHECK as usize], 40,
         "Paired river Two Pair facing 10.1 BB bet must call instead of jamming"
+    );
+}
+
+#[test]
+fn test_pot_control_and_river_overbet_cap_ablation_and_noop_telemetry() {
+    let mut rng = SmallRng::seed_from_u64(80_801);
+    let check_pure = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+
+    /* 1. PostPotControlCap on Flop with weak pair & oversized pot bet: fires, ablatable, silent on no-op */
+    let mut pot_ctrl_spot = board_spot(2, 30, "Ks 8d 2c").pot(0, 1000).stacks(100, 9000);
+    pot_ctrl_spot.hole_cards = None;
+    let bet_heavy = [0.0, 0.05, 0.25, 0.35, 0.35, 0.0];
+    let neutral = OpponentTracker::new();
+    let (_, tr_fired) = pot_ctrl_spot.once(&neutral, &bet_heavy, &LEGAL_OPEN, &mut rng);
+    assert!(
+        tr_fired.guard_reasons.contains(GuardId::PostPotControlCap),
+        "PostPotControlCap must fire on passive-check spot with weak pair in 10 BB pot ({:?})",
+        tr_fired.guard_reasons
+    );
+
+    let (_, tr_noop) = pot_ctrl_spot.once(&neutral, &check_pure, &LEGAL_OPEN, &mut rng);
+    assert!(
+        !tr_noop.guard_reasons.contains(GuardId::PostPotControlCap),
+        "PostPotControlCap must not emit telemetry when policy is already 100% check"
+    );
+
+    let mut disabled_pc = OpponentTracker::new();
+    disabled_pc.set_disabled_guards([GuardId::PostPotControlCap.as_str()]);
+    let (_, tr_disabled) = pot_ctrl_spot.once(&disabled_pc, &bet_heavy, &LEGAL_OPEN, &mut rng);
+    assert!(
+        !tr_disabled
+            .guard_reasons
+            .contains(GuardId::PostPotControlCap)
+    );
+
+    /* 2. PostRiverOverbetCap on dangerous 3-flush River: fires on raise-heavy, ablatable, silent on check */
+    let river_spot = Spot::post("Ad Kd", "Ks 9s 4s 7c 2d")
+        .pot(400, 1200)
+        .stacks(100, 8000);
+    let reraise_heavy = [0.0, 0.25, 0.30, 0.45, 0.0, 0.0];
+    let (_, tr_riv_fired) = river_spot.once(&neutral, &reraise_heavy, &LEGAL_FULL, &mut rng);
+    assert!(
+        tr_riv_fired
+            .guard_reasons
+            .contains(GuardId::PostRiverOverbetCap),
+        "PostRiverOverbetCap must fire on dangerous 3-flush river raise ({:?})",
+        tr_riv_fired.guard_reasons
+    );
+
+    let (_, tr_riv_noop) = river_spot.once(&neutral, &check_pure, &LEGAL_FULL, &mut rng);
+    assert!(
+        !tr_riv_noop
+            .guard_reasons
+            .contains(GuardId::PostRiverOverbetCap),
+        "PostRiverOverbetCap must not fire when check/call prob already 100%"
+    );
+
+    let mut disabled_riv = OpponentTracker::new();
+    disabled_riv.set_disabled_guards([GuardId::PostRiverOverbetCap.as_str()]);
+    assert!(!disabled_riv.is_guard_enabled(GuardId::PostRiverOverbetCap));
+    let (_, tr_riv_off) = river_spot.once(&disabled_riv, &reraise_heavy, &LEGAL_FULL, &mut rng);
+    assert!(
+        !tr_riv_off
+            .guard_reasons
+            .contains(GuardId::PostRiverOverbetCap)
+    );
+    assert_ne!(
+        GuardSet::EMPTY,
+        GuardSet::from_id(GuardId::PostRiverOverbetCap)
     );
 }

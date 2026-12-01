@@ -1,8 +1,11 @@
-use std::collections::HashMap;
-
 use super::ReachContext;
-use crate::cfr::abstraction::preflop_strength_tier;
-use crate::game::config::{CALL_CHECK, RAISE_MIN};
+use crate::{
+    cfr::{
+        StrategySource,
+        abstraction::{PREFLOP_NAMES, preflop_strength_tier},
+    },
+    game::config::{CALL_CHECK, NUM_PREFLOP_BUCKETS, RAISE_MIN},
+};
 
 fn fallback_preflop_weight(pf_idx: usize, ctx: &ReachContext) -> f64 {
     if ctx.opp_3bet_pf {
@@ -63,50 +66,61 @@ fn fallback_preflop_weight(pf_idx: usize, ctx: &ReachContext) -> f64 {
     }
 }
 
-/** 1. Preflop Bayesian Prior (informed by blueprint strategy when provided) */
-pub(super) fn preflop_prior_weight<V: AsRef<[f64]>>(
-    pf_idx: usize,
-    pf_name: &str,
-    strategy_map: Option<&HashMap<String, V>>,
+/** 1. Preflop Bayesian Prior table for all 169 canonical hands (precomputed once per reach build). */
+pub(super) fn precompute_preflop_prior_table<S: StrategySource + ?Sized>(
+    strategy_source: Option<&S>,
     target_player: Option<usize>,
     ctx: &ReachContext,
-) -> f64 {
-    let Some(strat_map) = strategy_map else {
-        return fallback_preflop_weight(pf_idx, ctx);
-    };
-    let pf_key_facing_raise = format!("P:{pf_name}/r");
-    let pf_key_root = format!("P:{pf_name}/");
-    let probs_opt = if target_player == Some(1) && (ctx.opp_3bet_pf || ctx.opp_called_pf) {
-        strat_map
-            .get(&pf_key_facing_raise)
-            .or_else(|| strat_map.get(&pf_key_root))
-    } else {
-        strat_map.get(&pf_key_root)
-    };
-    let Some(probs_raw) = probs_opt else {
-        return fallback_preflop_weight(pf_idx, ctx);
-    };
-    let probs = probs_raw.as_ref();
-    if ctx.opp_3bet_pf {
-        let r_prob: f64 = probs.iter().skip(RAISE_MIN as usize).sum();
-        r_prob.powi(2).max(0.01)
-    } else if ctx.opp_raised_pf {
-        let r_prob: f64 = probs.iter().skip(RAISE_MIN as usize).sum();
-        r_prob.max(0.03)
-    } else if ctx.opp_limped_pf {
-        let c_prob = probs.get(CALL_CHECK as usize).copied().unwrap_or(0.5);
-        if pf_idx <= 2 || pf_idx == 13 || pf_idx == 91 {
-            (c_prob * 0.15).max(0.05)
-        } else {
-            c_prob.max(0.20)
+) -> [f64; NUM_PREFLOP_BUCKETS] {
+    let mut table = [0.0f64; NUM_PREFLOP_BUCKETS];
+    let Some(strat_src) = strategy_source else {
+        for (pf_idx, slot) in table.iter_mut().enumerate() {
+            *slot = fallback_preflop_weight(pf_idx, ctx);
         }
-    } else {
-        probs
-            .get(CALL_CHECK as usize)
-            .copied()
-            .unwrap_or(0.5)
-            .max(0.05)
+        return table;
+    };
+    let check_facing_raise = target_player == Some(1) && (ctx.opp_3bet_pf || ctx.opp_called_pf);
+    let mut key_buf = String::with_capacity(8);
+
+    for (pf_idx, slot) in table.iter_mut().enumerate() {
+        let pf_name = PREFLOP_NAMES[pf_idx];
+        let mut probs_opt = None;
+        if check_facing_raise {
+            key_buf.clear();
+            key_buf.push_str("P:");
+            key_buf.push_str(pf_name);
+            key_buf.push_str("/r");
+            probs_opt = strat_src.lookup_key(&key_buf);
+        }
+        if probs_opt.is_none() {
+            key_buf.clear();
+            key_buf.push_str("P:");
+            key_buf.push_str(pf_name);
+            key_buf.push('/');
+            probs_opt = strat_src.lookup_key(&key_buf);
+        }
+        let Some(probs) = probs_opt else {
+            *slot = fallback_preflop_weight(pf_idx, ctx);
+            continue;
+        };
+        *slot = if ctx.opp_3bet_pf {
+            let r_prob: f64 = probs.iter().skip(RAISE_MIN as usize).sum();
+            r_prob.powi(2).max(0.01)
+        } else if ctx.opp_raised_pf {
+            let r_prob: f64 = probs.iter().skip(RAISE_MIN as usize).sum();
+            r_prob.max(0.03)
+        } else if ctx.opp_limped_pf {
+            let c_prob = probs[CALL_CHECK as usize];
+            if pf_idx <= 2 || pf_idx == 13 || pf_idx == 91 {
+                (c_prob * 0.15).max(0.05)
+            } else {
+                c_prob.max(0.20)
+            }
+        } else {
+            probs[CALL_CHECK as usize].max(0.05)
+        };
     }
+    table
 }
 
 /** 5. Observed VPIP / PFR Range Width Adaptation */

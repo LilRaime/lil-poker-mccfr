@@ -2,13 +2,16 @@
 use super::exploit::ExploitRequest;
 use super::guards::{GuardId, GuardSet};
 use super::tracker::OpponentTracker;
-use crate::cfr::abstraction::{
-    nash_call_shove_max_bb, nash_open_push_max_bb, preflop_strength_tier,
+use crate::{
+    cfr::abstraction::{nash_call_shove_max_bb, nash_open_push_max_bb, preflop_strength_tier},
+    game::{
+        config::{
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+            ROUND_FLOP,
+        },
+        holdem::{Card, RoundHistory},
+    },
 };
-use crate::game::config::{
-    ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, ROUND_FLOP,
-};
-use crate::game::holdem::{Card, RoundHistory};
 use rand::{Rng, RngExt};
 
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +25,7 @@ pub struct PolicyRequest<'a> {
     pub hole: Option<&'a [Card; 2]>,
     pub board: Option<&'a [Card]>,
     pub active_opponents: usize,
+    pub seat_position: Option<u8>,
     pub table_bb: i32,
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
@@ -42,6 +46,7 @@ impl Default for PolicyRequest<'_> {
             hole: None,
             board: None,
             active_opponents: 1,
+            seat_position: None,
             table_bb: BIG_BLIND,
             my_chips: 0,
             opp_chips: None,
@@ -58,6 +63,7 @@ pub struct ShortStackRequest<'a> {
     pub to_call: i32,
     pub pot: i32,
     pub active_opponents: usize,
+    pub seat_position: Option<u8>,
     pub table_bb: i32,
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
@@ -71,6 +77,7 @@ impl Default for ShortStackRequest<'_> {
             to_call: 0,
             pot: 0,
             active_opponents: 1,
+            seat_position: None,
             table_bb: BIG_BLIND,
             my_chips: 0,
             opp_chips: None,
@@ -107,7 +114,7 @@ impl OpponentTracker {
         } else {
             BIG_BLIND
         };
-        let eff_allin_threshold = (bb * 35).max(1);
+        let eff_allin_threshold = (bb * self.guard_tuning.shove_allin_bb_mult).max(1);
         let active_opponents = req.active_opponents.max(1);
         let raw_top_action = top_legal_action(req.raw_probs, req.legal_actions);
         let adjusted_probs = self.adjust_strategy_stack(&ExploitRequest {
@@ -152,6 +159,7 @@ impl OpponentTracker {
                 hole: req.hole,
                 board: req.board,
                 active_opponents,
+                seat_position: req.seat_position,
                 bb,
                 my_chips: eff_my_chips,
                 eff_allin_threshold,
@@ -170,7 +178,7 @@ impl OpponentTracker {
         let trace = DecisionTrace {
             bucket: req.bucket,
             round: req.round,
-            pot_odds_bps: (pot_odds.clamp(0.0, 1.0) * 1000.0).round() as u16,
+            pot_odds_bps: (pot_odds.clamp(0.0, 1.0) * 10_000.0).round() as u16,
             raw_top_action,
             final_action: chosen,
             guard_reasons: reasons,
@@ -206,12 +214,20 @@ impl OpponentTracker {
         } else {
             None
         };
+        let seat_pos = req.seat_position.unwrap_or_else(|| {
+            if req.to_call <= bb / 2 {
+                4
+            } else {
+                super::multiway::approx_seat_from_opponents(active_opponents)
+            }
+        });
         let has_call_check = req.legal_actions.contains(&CALL_CHECK);
         let ctx = ShortStackCtx {
             bucket: req.bucket,
             to_call: req.to_call,
             pot: req.pot,
             active_opponents,
+            seat_pos,
             bb,
             my_chips: eff_chips,
             pf_tier,
@@ -242,6 +258,7 @@ struct ShortStackCtx {
     to_call: i32,
     pot: i32,
     active_opponents: usize,
+    seat_pos: u8,
     bb: i32,
     my_chips: i32,
     pf_tier: u8,
@@ -346,20 +363,6 @@ fn decide_short_stack_premium(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
     }
 }
 
-fn multiway_max_open_tier(active_opponents: usize, to_call: i32, bb: i32) -> u8 {
-    let approx_pos: u8 = if to_call <= bb / 2 {
-        4
-    } else {
-        match active_opponents {
-            5.. => 0,
-            4 => 1,
-            3 => 2,
-            _ => 3,
-        }
-    };
-    super::multiway::max_open_tier_6max(approx_pos)
-}
-
 fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
     let is_multiway_unopened =
         c.active_opponents >= 2 && c.to_call > 0 && c.to_call <= c.bb && c.pot <= c.bb * 2;
@@ -373,7 +376,7 @@ fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
             return Some((CALL_CHECK, GuardId::ShortStackBbFreeCheck));
         }
     } else if is_multiway_unopened {
-        if c.pf_tier <= multiway_max_open_tier(c.active_opponents, c.to_call, c.bb)
+        if c.pf_tier <= super::multiway::max_open_tier_6max(c.seat_pos)
             && c.my_chips <= c.max_open_push_bb * c.bb
             && let Some(sa) = c.shove_action
         {
@@ -431,7 +434,7 @@ fn decide_short_stack_low_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
     let is_multiway_unopened =
         c.active_opponents >= 2 && c.to_call > 0 && c.to_call <= c.bb && c.pot <= c.bb * 2;
     if is_multiway_unopened {
-        if c.pf_tier <= multiway_max_open_tier(c.active_opponents, c.to_call, c.bb)
+        if c.pf_tier <= super::multiway::max_open_tier_6max(c.seat_pos)
             && c.my_chips <= c.max_open_push_bb * c.bb
             && let Some(sa) = c.shove_action
         {

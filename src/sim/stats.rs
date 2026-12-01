@@ -69,4 +69,29 @@ impl SimStats {
         let sample_var = (ss / (n - 1.0)).max(0.0);
         (sample_var / n).sqrt()
     }
+
+    #[inline]
+    pub fn bb_per_100(&self, bb: f64) -> f64 {
+        if bb <= 0.0 {
+            0.0
+        } else {
+            (self.avg_chips() / bb) * 100.0
+        }
+    }
+
+    #[inline]
+    pub fn se_bb_per_100(&self, bb: f64) -> f64 {
+        if bb <= 0.0 {
+            0.0
+        } else {
+            (self.se_chips() / bb) * 100.0
+        }
+    }
+
+    #[inline]
+    pub fn ci_95_bb100(&self, bb: f64) -> (f64, f64) {
+        let wr = self.bb_per_100(bb);
+        let se = self.se_bb_per_100(bb);
+        (wr - 1.96 * se, wr + 1.96 * se)
+    }
 }

@@ -3,10 +3,12 @@ use crate::opponent::{
     LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, PROBS_FOLD_HEAVY, Spot, make_shove_maniac,
     make_ultra_nit,
 };
-use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker, ShortStackRequest};
-use lil_poker_mccfr::game::config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, SMALL_BLIND};
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+use lil_poker_mccfr::{
+    cfr::{GuardId, OpponentTracker, PolicyRequest, ShortStackRequest},
+    game::{
+        config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, SMALL_BLIND},
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -579,4 +581,37 @@ fn test_tight_bb_fold_to_steal_opens_sb_and_short_commit_no_flat() {
         raises_t6 >= 45,
         "HU SB Tier-6 vs passive-postflop hyper-aggressor must keep opening ({raises_t6}/80)"
     );
+}
+
+#[test]
+fn test_multiway_seat_position_preflop_discipline() {
+    let tracker = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(424_201);
+    let open_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.85, 0.0, 0.0, 0.0];
+    let qts_bucket = pf_bucket("Qs Ts");
+
+    let run_seat = |seat: u8, r: &mut SmallRng| {
+        tracker
+            .select_action_traced(
+                &PolicyRequest {
+                    raw_probs: &open_heavy,
+                    legal_actions: &LEGAL_FULL,
+                    bucket: qts_bucket,
+                    round: 1,
+                    to_call: BIG_BLIND,
+                    pot: BIG_BLIND + SMALL_BLIND,
+                    active_opponents: 5,
+                    seat_position: Some(seat),
+                    table_bb: BIG_BLIND,
+                    my_chips: 10_000,
+                    ..Default::default()
+                },
+                r,
+            )
+            .0
+    };
+
+    /* Tier-4 QTs in UTG (seat 0 -> max tier 3) must tighten/fold vs BTN (seat 3 -> max tier 6) */
+    assert_eq!(run_seat(0, &mut rng), FOLD);
+    assert_eq!(run_seat(3, &mut rng), RAISE_MIN);
 }

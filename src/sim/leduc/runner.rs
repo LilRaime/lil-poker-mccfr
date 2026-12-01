@@ -8,9 +8,13 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 use serde_json::Value;
 
-use crate::game::card::Card;
-use crate::game::leduc::{CALL, FOLD, LeducGame, RAISE};
-use crate::sim::stats::SimStats;
+use crate::{
+    game::{
+        card::Card,
+        leduc::{CALL, FOLD, LeducGame, RAISE},
+    },
+    sim::SimStats,
+};
 
 /** Leduc strategy: 3 actions [fold, call, raise] */
 pub type LeducStrategy = HashMap<String, [f64; 3]>;
@@ -18,25 +22,33 @@ pub type LeducStrategy = HashMap<String, [f64; 3]>;
 /** Keep backward-compat alias used in Leduc helpers. */
 pub type Strategy = LeducStrategy;
 
-/** Load Strategy */
-pub fn load_strategy(path: &str) -> Strategy {
-    let data = std::fs::read_to_string(path)
-        .unwrap_or_else(|_| panic!("Cannot read strategy file: {path}"));
-    let json: Value = serde_json::from_str(&data).expect("Invalid JSON format");
-
-    json.as_object()
-        .expect("Strategy root must be JSON object")
+/** Fallible Leduc strategy loader returning structured errors instead of panicking. */
+pub fn try_load_strategy(path: &str) -> Result<Strategy, Box<dyn std::error::Error>> {
+    let data = std::fs::read_to_string(path)?;
+    let json: Value = serde_json::from_str(&data)?;
+    let obj = json
+        .as_object()
+        .ok_or("Strategy root must be a JSON object")?;
+    Ok(obj
         .iter()
         .map(|(k, v)| {
-            let arr = v.as_array().expect("Expected array");
             let p = |i: usize| {
-                arr.get(i)
+                v.as_array()
+                    .and_then(|arr| arr.get(i))
                     .and_then(serde_json::Value::as_f64)
                     .unwrap_or(1.0 / 3.0)
             };
             (k.clone(), [p(0), p(1), p(2)])
         })
-        .collect()
+        .collect())
+}
+
+/** Load Strategy */
+pub fn load_strategy(path: &str) -> Strategy {
+    match try_load_strategy(path) {
+        Ok(strat) => strat,
+        Err(err) => panic!("Failed to load Leduc strategy '{path}': {err}"),
+    }
 }
 
 pub fn format_card(card: Card) -> String {
@@ -82,12 +94,16 @@ pub fn prompt_action(legal: &[u8]) -> u8 {
         let _ = io::stdout().flush();
 
         let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_ok()
-            && let Ok(choice) = input.trim().parse::<usize>()
-            && choice >= 1
-            && choice <= legal.len()
-        {
-            return legal[choice - 1];
+        match io::stdin().read_line(&mut input) {
+            Ok(0) | Err(_) => return legal.first().copied().unwrap_or(CALL),
+            Ok(_) => {
+                if let Ok(choice) = input.trim().parse::<usize>()
+                    && choice >= 1
+                    && choice <= legal.len()
+                {
+                    return legal[choice - 1];
+                }
+            }
         }
         println!("Invalid choice. Please try again.");
     }
@@ -406,15 +422,16 @@ pub fn run_watch_mode(strategy: &Strategy, total_hands: u64, delay_ms: u64) {
 
     println!("============================================================");
     println!("FINAL SCORE after {total_hands} hands:");
+    let denom = total_hands.max(1) as f64;
     println!(
         "  🤖 Model  (P0): {:+.1} chips ({:+.1} mbb/hand)",
         score[0],
-        (score[0] / total_hands as f64) * 1000.0
+        (score[0] / denom) * 1000.0
     );
     println!(
         "  🎲 Random (P1): {:+.1} chips ({:+.1} mbb/hand)",
         score[1],
-        (score[1] / total_hands as f64) * 1000.0
+        (score[1] / denom) * 1000.0
     );
     println!("============================================================");
 }

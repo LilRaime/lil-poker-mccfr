@@ -2,36 +2,41 @@
 use super::super::classifier::OpponentStyle;
 use super::OpponentTracker;
 
+#[inline(always)]
+fn ratio_or(num: u64, den: u64, default: f64) -> f64 {
+    if den == 0 {
+        default
+    } else {
+        num as f64 / den as f64
+    }
+}
+
+#[inline(always)]
+fn beta_smooth(num: u64, den: u64, prior: f64, pseudo: f64) -> f64 {
+    ((num as f64 + prior * pseudo) / (den as f64 + pseudo)).clamp(0.0, 1.0)
+}
+
 impl OpponentTracker {
     pub fn total_actions(&self) -> u64 {
         self.fold_count + self.call_count + self.raise_count
     }
 
+    pub fn postflop_total_actions(&self) -> u64 {
+        self.flop_actions.iter().sum::<u64>()
+            + self.turn_actions.iter().sum::<u64>()
+            + self.river_actions.iter().sum::<u64>()
+    }
+
     pub fn fold_ratio(&self) -> f64 {
-        let tot = self.total_actions();
-        if tot == 0 {
-            0.33
-        } else {
-            self.fold_count as f64 / tot as f64
-        }
+        ratio_or(self.fold_count, self.total_actions(), 0.33)
     }
 
     pub fn call_ratio(&self) -> f64 {
-        let tot = self.total_actions();
-        if tot == 0 {
-            0.33
-        } else {
-            self.call_count as f64 / tot as f64
-        }
+        ratio_or(self.call_count, self.total_actions(), 0.33)
     }
 
     pub fn raise_ratio(&self) -> f64 {
-        let tot = self.total_actions();
-        if tot == 0 {
-            0.33
-        } else {
-            self.raise_count as f64 / tot as f64
-        }
+        ratio_or(self.raise_count, self.total_actions(), 0.33)
     }
 
     /** Voluntary non-check calls (`call_count` minus recorded postflop checks). */
@@ -41,12 +46,7 @@ impl OpponentTracker {
 
     /** Fraction of all tracked opponent actions that were postflop checks. */
     pub fn check_ratio(&self) -> f64 {
-        let tot = self.total_actions();
-        if tot == 0 {
-            0.0
-        } else {
-            self.check_count as f64 / tot as f64
-        }
+        ratio_or(self.check_count, self.total_actions(), 0.0)
     }
 
     /** True Aggression Frequency (AFq): `raises / (folds + calls + checks + raises)`. */
@@ -78,76 +78,51 @@ impl OpponentTracker {
     }
 
     pub fn flop_fold_to_cbet_ratio(&self) -> f64 {
-        if self.flop_cbet_faced == 0 {
-            0.40
-        } else {
-            self.flop_fold_to_cbet as f64 / self.flop_cbet_faced as f64
-        }
+        ratio_or(self.flop_fold_to_cbet, self.flop_cbet_faced, 0.40)
     }
 
     pub fn turn_fold_to_cbet_ratio(&self) -> f64 {
-        if self.turn_cbet_faced == 0 {
-            0.40
-        } else {
-            self.turn_fold_to_cbet as f64 / self.turn_cbet_faced as f64
-        }
+        ratio_or(self.turn_fold_to_cbet, self.turn_cbet_faced, 0.40)
     }
 
     pub fn river_fold_to_bet_ratio(&self) -> f64 {
-        if self.river_bet_faced == 0 {
-            0.35
-        } else {
-            self.river_fold_to_bet as f64 / self.river_bet_faced as f64
-        }
+        ratio_or(self.river_fold_to_bet, self.river_bet_faced, 0.35)
+    }
+
+    pub fn late_street_fold_to_bet_ratio(&self) -> f64 {
+        ratio_or(
+            self.turn_fold_to_cbet + self.river_fold_to_bet,
+            self.turn_cbet_faced + self.river_bet_faced,
+            0.38,
+        )
     }
 
     pub fn wtsd_ratio(&self) -> f64 {
-        if self.saw_flop == 0 {
-            0.30
-        } else {
-            self.went_to_showdown as f64 / self.saw_flop as f64
-        }
+        ratio_or(self.went_to_showdown, self.saw_flop, 0.30)
     }
 
     pub fn sb_vpip_ratio(&self) -> f64 {
-        if self.sb_total_hands == 0 {
-            0.70
-        } else {
-            self.sb_vpip_hands as f64 / self.sb_total_hands as f64
-        }
+        ratio_or(self.sb_vpip_hands, self.sb_total_hands, 0.70)
     }
 
     pub fn sb_pfr_ratio(&self) -> f64 {
-        if self.sb_total_hands == 0 {
-            0.50
-        } else {
-            self.sb_pfr_hands as f64 / self.sb_total_hands as f64
-        }
+        ratio_or(self.sb_pfr_hands, self.sb_total_hands, 0.50)
     }
 
     pub fn bb_vpip_ratio(&self) -> f64 {
-        if self.bb_total_hands == 0 {
-            0.55
-        } else {
-            self.bb_vpip_hands as f64 / self.bb_total_hands as f64
-        }
+        ratio_or(self.bb_vpip_hands, self.bb_total_hands, 0.55)
     }
 
     pub fn fold_to_3bet_ratio(&self) -> f64 {
-        if self.faced_3bet_count == 0 {
-            0.50
-        } else {
-            self.fold_to_3bet_count as f64 / self.faced_3bet_count as f64
-        }
+        ratio_or(self.fold_to_3bet_count, self.faced_3bet_count, 0.50)
     }
 
     pub fn sb_limp_ratio(&self) -> f64 {
-        if self.sb_total_hands == 0 {
-            0.0
-        } else {
-            (self.sb_vpip_hands.saturating_sub(self.sb_pfr_hands)) as f64
-                / self.sb_total_hands as f64
-        }
+        ratio_or(
+            self.sb_vpip_hands.saturating_sub(self.sb_pfr_hands),
+            self.sb_total_hands,
+            0.0,
+        )
     }
 
     pub fn flop_check_ratio(&self) -> f64 {
@@ -156,29 +131,16 @@ impl OpponentTracker {
         } else {
             self.flop_actions[1]
         };
-        let total = checks + self.flop_actions[2];
-        if total == 0 {
-            0.50
-        } else {
-            checks as f64 / total as f64
-        }
+        ratio_or(checks, checks + self.flop_actions[2], 0.50)
     }
 
     pub fn postflop_overbet_ratio(&self) -> f64 {
-        if self.postflop_bets_total == 0 {
-            0.0
-        } else {
-            self.postflop_overbets as f64 / self.postflop_bets_total as f64
-        }
+        ratio_or(self.postflop_overbets, self.postflop_bets_total, 0.0)
     }
 
     pub fn river_overbet_ratio(&self) -> f64 {
         let river_bets = self.river_actions[2].max(self.river_overbets);
-        if river_bets == 0 {
-            0.0
-        } else {
-            self.river_overbets as f64 / river_bets as f64
-        }
+        ratio_or(self.river_overbets, river_bets, 0.0)
     }
 
     pub fn is_overbet_bluffer(&self) -> bool {
@@ -254,103 +216,71 @@ impl OpponentTracker {
     /** Bayesian Beta-prior smoothed estimators (population prior + pseudo-count k)
      * to prevent abrupt archetype flips on small samples (5–20 hands). */
     pub fn smoothed_vpip(&self) -> f64 {
-        let k = 8.0;
-        let prior = 0.55;
-        let n = self.total_hands.max(self.vpip_hands) as f64;
-        ((self.vpip_hands as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(
+            self.vpip_hands,
+            self.total_hands.max(self.vpip_hands),
+            0.55,
+            8.0,
+        )
     }
 
     pub fn smoothed_pfr(&self) -> f64 {
-        let k = 8.0;
-        let prior = 0.32;
-        let n = self.total_hands.max(self.pfr_hands) as f64;
-        ((self.pfr_hands as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(
+            self.pfr_hands,
+            self.total_hands.max(self.pfr_hands),
+            0.32,
+            8.0,
+        )
     }
 
     pub fn smoothed_fold_ratio(&self) -> f64 {
-        let k = 12.0;
-        let prior = 0.33;
-        let n = self.total_actions() as f64;
-        ((self.fold_count as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.fold_count, self.total_actions(), 0.33, 12.0)
     }
 
     pub fn smoothed_call_ratio(&self) -> f64 {
-        let k = 12.0;
-        let prior = 0.42;
-        let n = self.total_actions() as f64;
-        ((self.call_count as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.call_count, self.total_actions(), 0.42, 12.0)
     }
 
     pub fn smoothed_raise_ratio(&self) -> f64 {
-        let k = 12.0;
-        let prior = 0.25;
-        let n = self.total_actions() as f64;
-        ((self.raise_count as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.raise_count, self.total_actions(), 0.25, 12.0)
     }
 
     pub fn smoothed_flop_fold_to_cbet(&self) -> f64 {
-        let k = 5.0;
-        let prior = 0.42;
-        let n = self.flop_cbet_faced as f64;
-        ((self.flop_fold_to_cbet as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.flop_fold_to_cbet, self.flop_cbet_faced, 0.42, 5.0)
     }
 
     pub fn smoothed_turn_fold_to_cbet(&self) -> f64 {
-        let k = 5.0;
-        let prior = 0.40;
-        let n = self.turn_cbet_faced as f64;
-        ((self.turn_fold_to_cbet as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.turn_fold_to_cbet, self.turn_cbet_faced, 0.40, 5.0)
     }
 
     pub fn smoothed_river_fold_to_bet(&self) -> f64 {
-        let k = 5.0;
-        let prior = 0.38;
-        let n = self.river_bet_faced as f64;
-        ((self.river_fold_to_bet as f64 + prior * k) / (n + k)).clamp(0.0, 1.0)
+        beta_smooth(self.river_fold_to_bet, self.river_bet_faced, 0.38, 5.0)
     }
 
     pub fn showdown_bluff_rate(&self) -> f64 {
-        if self.showdown_hands == 0 {
-            0.20
-        } else {
-            self.showdown_bluff_count as f64 / self.showdown_hands as f64
-        }
+        ratio_or(self.showdown_bluff_count, self.showdown_hands, 0.20)
     }
 
     pub fn flop_cbet_freq(&self) -> f64 {
-        if self.flop_cbet_opps == 0 {
-            0.55
-        } else {
-            self.flop_cbet_made as f64 / self.flop_cbet_opps as f64
-        }
+        ratio_or(self.flop_cbet_made, self.flop_cbet_opps, 0.55)
     }
 
     pub fn turn_barrel_freq(&self) -> f64 {
-        if self.turn_barrel_opps == 0 {
-            0.45
-        } else {
-            self.turn_barrel_made as f64 / self.turn_barrel_opps as f64
-        }
+        ratio_or(self.turn_barrel_made, self.turn_barrel_opps, 0.45)
     }
 
     pub fn overbet_value_rate(&self) -> f64 {
-        if self.showdown_overbet_hands == 0 {
-            0.50
-        } else {
-            self.showdown_overbet_value_hands as f64 / self.showdown_overbet_hands as f64
-        }
+        ratio_or(
+            self.showdown_overbet_value_hands,
+            self.showdown_overbet_hands,
+            0.50,
+        )
     }
 
     pub fn postflop_raise_rate(&self) -> f64 {
-        let post_total: u64 = self.flop_actions.iter().sum::<u64>()
-            + self.turn_actions.iter().sum::<u64>()
-            + self.river_actions.iter().sum::<u64>();
-        if post_total == 0 {
-            0.22
-        } else {
-            let post_raises = self.flop_actions[2] + self.turn_actions[2] + self.river_actions[2];
-            post_raises as f64 / post_total as f64
-        }
+        let post_total = self.postflop_total_actions();
+        let post_raises = self.flop_actions[2] + self.turn_actions[2] + self.river_actions[2];
+        ratio_or(post_raises, post_total, 0.22)
     }
 
     /** Measured street-level opponent behavioral frequencies for `SubgameSolver` node-locking. */
@@ -358,9 +288,7 @@ impl OpponentTracker {
         if !self.exploit_enabled {
             return None;
         }
-        let post_total: u64 = self.flop_actions.iter().sum::<u64>()
-            + self.turn_actions.iter().sum::<u64>()
-            + self.river_actions.iter().sum::<u64>();
+        let post_total = self.postflop_total_actions();
         let flop_fold_to_cbet =
             (self.flop_cbet_faced >= 4).then(|| self.smoothed_flop_fold_to_cbet());
         let turn_fold_to_barrel =

@@ -1,16 +1,18 @@
 use super::{board, hole};
-use lil_poker_mccfr::cfr::abstraction::get_holdem_infoset_key_rich;
-use lil_poker_mccfr::cfr::fallback::lookup_strategy_hierarchical;
-use lil_poker_mccfr::cfr::opponent_model::{OpponentTracker, effective_remaining_chips};
-use lil_poker_mccfr::game::config::RAISE_MIN;
-use lil_poker_mccfr::game::holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, Rank, RoundHistory};
-use lil_poker_mccfr::live::client::{
-    EmergencyFallbackRequest, build_emergency_fallback_candidates,
-};
-use lil_poker_mccfr::live::decision::{LiveDecisionRequest, decide_action};
-use lil_poker_mccfr::live::state::{
-    LiveRoundTracker, LiveTableTracker, derive_legal_actions, parse_live_state,
-    parse_live_state_with_hint, process_showdown,
+use lil_poker_mccfr::{
+    cfr::{
+        OpponentTracker, abstraction::get_holdem_infoset_key_rich,
+        fallback::lookup_strategy_hierarchical, opponent_model::effective_remaining_chips,
+    },
+    game::{
+        config::RAISE_MIN,
+        holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, Rank, RoundHistory},
+    },
+    live::{
+        EmergencyFallbackRequest, LiveDecisionRequest, LiveRoundTracker, LiveTableTracker,
+        build_emergency_fallback_candidates, decide_action, derive_legal_actions, parse_live_state,
+        parse_live_state_with_hint, process_showdown,
+    },
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -394,4 +396,26 @@ fn test_parse_live_state_prefers_participant_id_for_profile_key() {
     });
     let s = parse_live_state(&payload, "hero").expect("pid");
     assert_eq!(s.opp_name, "bot_uuid_42");
+}
+
+#[test]
+fn test_summarize_players_huge_bets_lexicographic() {
+    let payload = json!({
+        "phase": "River",
+        "pot": 30_000_000,
+        "current_bet": 25_000_000,
+        "big_blind": 100,
+        "active_player_id": "hero",
+        "board": ["As", "Kd", "9c", "4h", "2s"],
+        "players": [
+            { "id": "hero", "name": "Hero", "hole": ["Ah", "Qd"], "bet": 0, "chips": 30_000_000, "folded": false },
+            { "id": "folded_whale", "name": "FoldedWhale", "bet": 0, "chips": 99_000_000, "folded": true },
+            { "id": "active_raiser", "name": "ActiveRaiser", "bet": 25_000_000, "chips": 5_000_000, "folded": false }
+        ],
+        "legal_actions": ["fold", "call"]
+    });
+    let s = parse_live_state(&payload, "hero").expect("parse huge bets");
+    assert_eq!(s.opp_name, "ActiveRaiser");
+    assert_eq!(s.opp_chips, Some(5_000_000));
+    assert_eq!(s.opp_bet, 25_000_000);
 }

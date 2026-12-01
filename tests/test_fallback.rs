@@ -1,24 +1,35 @@
-use lil_poker_mccfr::cfr::abstraction::{
-    append_texture_to_key, compact_board_texture_char, compact_turn_texture_char,
-    get_holdem_infoset_key_rich, get_holdem_infoset_key_rich_with_bucket,
-    hash_from_infoset_key_str, hash_holdem_infoset_key, hash_holdem_infoset_key_rich,
-    hash_holdem_infoset_key_rich_fast, mix_stack_prefix_hash, mix_texture_hash,
-    postflop_equity_bucket, postflop_extended_bucket, preflop_bucket, preflop_strength_tier,
-    stack_depth_prefix, stack_depth_prefix_four_tier,
+#[path = "common/cards.rs"]
+mod cards_helper;
+#[path = "common/temp.rs"]
+mod temp_helper;
+
+use cards_helper::{board, hole};
+use lil_poker_mccfr::{
+    cfr::{
+        HoldemMCCFRSolver, StrategyLookupIndex,
+        abstraction::{
+            append_texture_to_key, compact_board_texture_char, compact_turn_texture_char,
+            get_holdem_infoset_key_rich, get_holdem_infoset_key_rich_with_bucket,
+            hash_from_infoset_key_str, hash_holdem_infoset_key, hash_holdem_infoset_key_rich,
+            hash_holdem_infoset_key_rich_fast, mix_stack_prefix_hash, mix_texture_hash,
+            postflop_equity_bucket, postflop_extended_bucket, preflop_bucket,
+            preflop_strength_tier, stack_depth_prefix, stack_depth_prefix_four_tier,
+        },
+        fallback::{
+            FallbackRequest, get_holdem_fallback_strategy, lookup_strategy_hierarchical_owned,
+            lookup_strategy_hierarchical_owned_with_stack, lookup_strategy_stack_interpolated,
+        },
+    },
+    game::{
+        config::NUM_ROUNDS,
+        holdem::{
+            ALL_IN, CALL_CHECK, Card, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_THIRD_POT, RoundHistory,
+        },
+    },
 };
-use lil_poker_mccfr::cfr::fallback::{
-    FallbackRequest, StrategyLookupIndex, get_holdem_fallback_strategy,
-    lookup_strategy_hierarchical_owned, lookup_strategy_hierarchical_owned_with_stack,
-    lookup_strategy_stack_interpolated,
-};
-use lil_poker_mccfr::cfr::holdem_mccfr::HoldemMCCFRSolver;
-use lil_poker_mccfr::game::config::NUM_ROUNDS;
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-    RoundHistory,
-};
-use lil_poker_mccfr::live::parse_card_str;
 use std::collections::HashMap;
+use temp_helper::TempFile;
 
 const LEGAL_ALL: [u8; 6] = [
     FOLD,
@@ -28,23 +39,6 @@ const LEGAL_ALL: [u8; 6] = [
     RAISE_HALF_POT,
     ALL_IN,
 ];
-
-fn card(s: &str) -> Card {
-    parse_card_str(s).unwrap_or_else(|| panic!("invalid card token: {s}"))
-}
-
-fn hole(s: &str) -> [Card; 2] {
-    let list: Vec<Card> = s.split_whitespace().map(card).collect();
-    [list[0], list[1]]
-}
-
-fn board(s: &str) -> Vec<Card> {
-    if s.trim().is_empty() {
-        Vec::new()
-    } else {
-        s.split_whitespace().map(card).collect()
-    }
-}
 
 fn fb_req<'a>(
     h: [Card; 2],
@@ -164,25 +158,31 @@ fn test_strategy_lookup_index() {
 #[test]
 fn test_binary_strategy_save_and_load() {
     let solver = HoldemMCCFRSolver::new();
-    let temp_path = "/tmp/test_binary_strategy.bin";
+    let temp = TempFile::new("test_binary_strategy", "bin");
     solver.train(100, 1, 0);
     let count = solver
-        .save_strategy_to_file(temp_path)
+        .save_strategy_to_file(temp.path_str())
         .expect("Save binary failed");
     assert!(count > 0);
     assert_eq!(
-        HoldemMCCFRSolver::load_strategy_from_file(temp_path)
+        HoldemMCCFRSolver::load_strategy_from_file(temp.path_str())
             .expect("Load bin")
             .len(),
         count
     );
     assert_eq!(
-        lil_poker_mccfr::sim::holdem::load_holdem_strategy(temp_path)
+        lil_poker_mccfr::sim::holdem::load_holdem_strategy(temp.path_str())
             .expect("Load sim")
             .len(),
         count
     );
-    let _ = std::fs::remove_file(temp_path);
+
+    let corrupt = TempFile::new("test_corrupt_binary_strategy", "bin");
+    std::fs::write(corrupt.path_str(), b"BADMAGIC\x01\x02\x03\x04").expect("write corrupt bin");
+    assert!(lil_poker_mccfr::sim::holdem::try_load_holdem_strategy(corrupt.path_str()).is_err());
+    assert!(
+        lil_poker_mccfr::sim::holdem::try_load_holdem_strategy_f32(corrupt.path_str()).is_err()
+    );
 }
 
 #[test]

@@ -5,10 +5,114 @@
 pub mod heuristic;
 pub mod index;
 
+use std::collections::HashMap;
+
+use crate::game::config::HOLDEM_NUM_ACTIONS;
+
 pub use heuristic::{
     FallbackRequest, get_holdem_fallback_strategy, get_postflop_fallback_by_bucket,
     lookup_strategy_hierarchical, lookup_strategy_hierarchical_owned,
     lookup_strategy_hierarchical_owned_with_stack, lookup_strategy_hierarchical_with_stack,
     lookup_strategy_stack_interpolated,
 };
-pub use index::StrategyLookupIndex;
+pub use index::{StrategyIndexBuilder, StrategyLookupIndex};
+
+/** Action-probability slice conversion for strategy storage values (`[f64; 6]`, `[f32; 6]`, `Vec<f64>`). */
+pub trait StrategyProbSlice {
+    fn copy_to_action_array(&self) -> [f64; HOLDEM_NUM_ACTIONS];
+}
+
+impl StrategyProbSlice for [f64; HOLDEM_NUM_ACTIONS] {
+    #[inline]
+    fn copy_to_action_array(&self) -> [f64; HOLDEM_NUM_ACTIONS] {
+        *self
+    }
+}
+
+impl StrategyProbSlice for [f32; HOLDEM_NUM_ACTIONS] {
+    #[inline]
+    fn copy_to_action_array(&self) -> [f64; HOLDEM_NUM_ACTIONS] {
+        let mut out = [0.0; HOLDEM_NUM_ACTIONS];
+        for (dst, &src) in out.iter_mut().zip(self.iter()) {
+            *dst = f64::from(src);
+        }
+        out
+    }
+}
+
+impl StrategyProbSlice for Vec<f64> {
+    #[inline]
+    fn copy_to_action_array(&self) -> [f64; HOLDEM_NUM_ACTIONS] {
+        let mut out = [0.0; HOLDEM_NUM_ACTIONS];
+        for (dst, &src) in out.iter_mut().zip(self.iter()) {
+            *dst = src;
+        }
+        out
+    }
+}
+
+/** Abstract blueprint lookup source shared by string `HashMap` tables and hashed `CompactStrategy`. */
+pub trait StrategySource: Sync {
+    fn lookup_key(&self, key: &str) -> Option<[f64; HOLDEM_NUM_ACTIONS]>;
+
+    fn lookup_hash(&self, hash: u64) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        let _ = hash;
+        None
+    }
+
+    fn is_empty(&self) -> bool;
+}
+
+impl<V, S> StrategySource for HashMap<String, V, S>
+where
+    V: StrategyProbSlice + Sync,
+    S: std::hash::BuildHasher + Sync,
+{
+    #[inline]
+    fn lookup_key(&self, key: &str) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        self.get(key).map(StrategyProbSlice::copy_to_action_array)
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        HashMap::is_empty(self)
+    }
+}
+
+/** Zero-cost adapter exposing any generic `&HashMap<String, V>` (`V: AsRef<[f64]>`) as `StrategySource`. */
+pub struct RefStrategyMap<'a, V: AsRef<[f64]> + Sync>(pub &'a HashMap<String, V>);
+
+impl<V: AsRef<[f64]> + Sync> StrategySource for RefStrategyMap<'_, V> {
+    #[inline]
+    fn lookup_key(&self, key: &str) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        self.0.get(key).map(|v| {
+            let mut out = [0.0; HOLDEM_NUM_ACTIONS];
+            for (dst, &src) in out.iter_mut().zip(v.as_ref().iter()) {
+                *dst = src;
+            }
+            out
+        })
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<S: StrategySource + Send + Sync + ?Sized> StrategySource for std::sync::Arc<S> {
+    #[inline]
+    fn lookup_key(&self, key: &str) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        (**self).lookup_key(key)
+    }
+
+    #[inline]
+    fn lookup_hash(&self, hash: u64) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        (**self).lookup_hash(hash)
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        (**self).is_empty()
+    }
+}

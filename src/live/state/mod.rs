@@ -14,8 +14,40 @@ pub use super::round_tracker::LiveRoundTracker;
 use serde_json::Value;
 
 use super::protocol::{parse_card_str, parse_json_i32, parse_json_opt_i32};
-use crate::game::config::BIG_BLIND;
-use crate::game::holdem::Card;
+use crate::game::{
+    config::{BIG_BLIND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
+    holdem::Card,
+};
+
+#[inline]
+pub(crate) fn board_len_to_round_idx(board_len: usize) -> usize {
+    match board_len {
+        0 => 0,
+        3 => 1,
+        4 => 2,
+        _ => 3,
+    }
+}
+
+#[inline]
+pub(crate) fn board_len_to_round(board_len: usize) -> u8 {
+    match board_len {
+        0 => ROUND_PREFLOP,
+        3 => ROUND_FLOP,
+        4 => ROUND_TURN,
+        _ => ROUND_RIVER,
+    }
+}
+
+#[inline]
+pub(crate) fn extract_hand_id(state: &Value) -> u64 {
+    state
+        .get("hand_number")
+        .or_else(|| state.get("hand_id"))
+        .or_else(|| state.get("hand_count"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
 
 pub(super) fn extract_player_id(p: &Value) -> &str {
     p.get("id")

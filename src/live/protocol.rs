@@ -3,11 +3,16 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::game::config::{
-    ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
-    ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+use crate::{
+    PokerResult,
+    game::{
+        config::{
+            ALL_IN, ALLIN_GUARD_BB_MULT, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+        },
+        holdem::{Card, Rank, Suit},
+    },
 };
-use crate::game::holdem::{Card, Rank, Suit};
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct GuestResponse {
@@ -26,6 +31,100 @@ pub struct ActPayload {
     pub player_id: String,
     pub action: String,
     pub amount: i32,
+}
+
+/** Discrete terminal phase reported over the live WebSocket feed. */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalPhase {
+    Showdown,
+    Waiting,
+}
+
+/** Typed WebSocket message envelope replacing raw string lookups in session orchestration. */
+#[derive(Debug, Clone)]
+pub enum WsServerEvent {
+    Terminal {
+        phase: TerminalPhase,
+        hand_id: u64,
+        player_count: usize,
+        raw: Value,
+    },
+    ActiveState {
+        phase: String,
+        hand_id: u64,
+        raw: Value,
+    },
+    ServerError {
+        message: String,
+        raw: Value,
+    },
+    Other {
+        raw: Value,
+    },
+}
+
+#[derive(Deserialize, Debug)]
+struct WsEnvelope {
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    hand_id: Option<Value>,
+    #[serde(default)]
+    round_id: Option<Value>,
+    #[serde(default)]
+    players: Option<Vec<Value>>,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+impl WsServerEvent {
+    /** Parse a raw WebSocket JSON text frame into a typed `WsServerEvent`. */
+    pub fn parse(text: &str) -> PokerResult<Self> {
+        let raw: Value = serde_json::from_str(text)?;
+        let env: WsEnvelope = serde_json::from_value(raw.clone())?;
+        let hand_id = parse_json_opt_i32(env.hand_id.as_ref().or(env.round_id.as_ref()))
+            .filter(|&v| v > 0)
+            .map_or(0, |v| v as u64);
+        let player_count = env.players.as_ref().map_or(0, Vec::len);
+
+        if let Some(err_msg) = env.error {
+            return Ok(Self::ServerError {
+                message: err_msg,
+                raw,
+            });
+        }
+        if let Some(phase) = env.phase {
+            if phase.eq_ignore_ascii_case("Showdown") {
+                return Ok(Self::Terminal {
+                    phase: TerminalPhase::Showdown,
+                    hand_id,
+                    player_count,
+                    raw,
+                });
+            }
+            if phase.eq_ignore_ascii_case("Waiting") {
+                return Ok(Self::Terminal {
+                    phase: TerminalPhase::Waiting,
+                    hand_id,
+                    player_count,
+                    raw,
+                });
+            }
+            return Ok(Self::ActiveState {
+                phase,
+                hand_id,
+                raw,
+            });
+        }
+        if let Some(msg) = env.message
+            && msg.to_ascii_lowercase().contains("error")
+        {
+            return Ok(Self::ServerError { message: msg, raw });
+        }
+        Ok(Self::Other { raw })
+    }
 }
 
 pub fn parse_json_i32(v: Option<&Value>) -> i32 {
@@ -117,61 +216,115 @@ impl Default for ActionMapRequest<'_> {
     }
 }
 
+/** Pre-parsed server legal-action flags avoiding repeated case-insensitive linear scans. */
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LegalActions {
+    pub fold: bool,
+    pub check: bool,
+    pub call: bool,
+    pub raise: bool,
+    pub bet: bool,
+    pub has_all_in: bool,
+    pub has_allin: bool,
+}
+
+impl LegalActions {
+    #[inline]
+    pub(crate) fn parse(legal: &[String]) -> Self {
+        let mut flags = Self::default();
+        for tok in legal {
+            if tok.eq_ignore_ascii_case("fold") {
+                flags.fold = true;
+            } else if tok.eq_ignore_ascii_case("check") {
+                flags.check = true;
+            } else if tok.eq_ignore_ascii_case("call") {
+                flags.call = true;
+            } else if tok.eq_ignore_ascii_case("raise") {
+                flags.raise = true;
+            } else if tok.eq_ignore_ascii_case("bet") {
+                flags.bet = true;
+            } else if tok.eq_ignore_ascii_case("all_in") {
+                flags.has_all_in = true;
+            } else if tok.eq_ignore_ascii_case("allin") {
+                flags.has_allin = true;
+            }
+        }
+        flags
+    }
+
+    #[inline(always)]
+    pub(crate) fn any_allin(self) -> bool {
+        self.has_all_in || self.has_allin
+    }
+
+    #[inline(always)]
+    pub(crate) fn first_allin_token(self) -> Option<&'static str> {
+        if self.has_all_in {
+            Some("all_in")
+        } else if self.has_allin {
+            Some("allin")
+        } else {
+            None
+        }
+    }
+}
+
 /** Map CFR Action Index (0: FOLD, 1: CALL/CHECK, 2: `RAISE_MIN`, 3: `RAISE_THIRD_POT`, 4: `RAISE_HALF_POT`, 5: `ALL_IN`) to server legal string */
 pub fn map_action_index(req: &ActionMapRequest<'_>) -> Option<(String, i32)> {
     let mut ctx = *req;
     if ctx.table_bb <= 0 {
         ctx.table_bb = BIG_BLIND;
     }
+    let legal = LegalActions::parse(ctx.legal);
 
     match req.action_idx as u8 {
-        FOLD => map_fold_action(&ctx),
-        CALL_CHECK => map_call_check_action(&ctx),
-        RAISE_MIN..=RAISE_HALF_POT => map_raise_action(req.action_idx as u8, &ctx),
-        ALL_IN => map_allin_action(&ctx),
+        FOLD => map_fold_action(&ctx, legal),
+        CALL_CHECK => map_call_check_action(&ctx, legal),
+        RAISE_MIN..=RAISE_HALF_POT => map_raise_action(req.action_idx as u8, &ctx, legal),
+        ALL_IN => map_allin_action(&ctx, legal),
         _ => None,
     }
 }
 
-fn has_legal(legal: &[String], action: &str) -> bool {
+/** Case-insensitive check whether `action` is present in server-provided `legal` tokens. */
+#[inline]
+pub fn has_legal_action(legal: &[String], action: &str) -> bool {
     legal.iter().any(|l| l.eq_ignore_ascii_case(action))
 }
 
-fn map_fold_action(c: &ActionMapRequest<'_>) -> Option<(String, i32)> {
+fn map_fold_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Option<(String, i32)> {
     if c.to_call == 0 {
-        if has_legal(c.legal, "check") {
+        if legal.check {
             Some(("check".to_string(), 0))
-        } else if has_legal(c.legal, "fold") {
+        } else if legal.fold {
             Some(("fold".to_string(), 0))
         } else {
             None
         }
-    } else if has_legal(c.legal, "fold") {
+    } else if legal.fold {
         Some(("fold".to_string(), 0))
-    } else if has_legal(c.legal, "check") {
+    } else if legal.check {
         Some(("check".to_string(), 0))
     } else {
         None
     }
 }
 
-fn map_call_check_action(c: &ActionMapRequest<'_>) -> Option<(String, i32)> {
+fn map_call_check_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Option<(String, i32)> {
     if c.to_call > 0 {
-        if has_legal(c.legal, "call") {
+        if legal.call {
             Some(("call".to_string(), 0))
-        } else if has_legal(c.legal, "all_in") {
+        } else if let Some(ai) = legal.first_allin_token() {
             /* Action Bridge: when calling puts bot all-in and server only lists "all_in" */
-            Some(("all_in".to_string(), 0))
-        } else if has_legal(c.legal, "allin") {
-            Some(("allin".to_string(), 0))
-        } else if has_legal(c.legal, "check") {
+            Some((ai.to_string(), 0))
+        } else if legal.check {
             Some(("check".to_string(), 0))
         } else {
             None
         }
-    } else if has_legal(c.legal, "check") {
+    } else if legal.check {
         Some(("check".to_string(), 0))
-    } else if has_legal(c.legal, "call") {
+    } else if legal.call {
         Some(("call".to_string(), 0))
     } else {
         None
@@ -305,7 +458,11 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
     (amt, my_posted_bet)
 }
 
-fn map_raise_action(idx: u8, c: &ActionMapRequest<'_>) -> Option<(String, i32)> {
+fn map_raise_action(
+    idx: u8,
+    c: &ActionMapRequest<'_>,
+    legal: LegalActions,
+) -> Option<(String, i32)> {
     let (amt, my_posted_bet) = compute_raise_amount(idx, c);
     let max_total = c.my_chips + my_posted_bet;
     let leaves_tiny_postflop = c.round >= ROUND_FLOP
@@ -318,51 +475,45 @@ fn map_raise_action(idx: u8, c: &ActionMapRequest<'_>) -> Option<(String, i32)> 
         && (amt * 20 >= max_total * 11 || max_total - amt <= c.table_bb * 3);
     if is_preflop_commit_jam || leaves_tiny_postflop {
         /* If a raise commits >= 55% preflop or leaves <= 1 BB behind on postflop, jam all-in! */
-        if has_legal(c.legal, "all_in") {
-            return Some(("all_in".to_string(), 0));
-        } else if has_legal(c.legal, "allin") {
-            return Some(("allin".to_string(), 0));
-        } else if has_legal(c.legal, "raise") {
+        if let Some(ai) = legal.first_allin_token() {
+            return Some((ai.to_string(), 0));
+        } else if legal.raise {
             return Some(("raise".to_string(), max_total));
         }
     }
-    if has_legal(c.legal, "raise") {
+    if legal.raise {
         Some(("raise".to_string(), amt))
-    } else if has_legal(c.legal, "bet") {
+    } else if legal.bet {
         Some(("bet".to_string(), amt))
-    } else if has_legal(c.legal, "all_in") {
-        Some(("all_in".to_string(), 0))
-    } else if has_legal(c.legal, "allin") {
-        Some(("allin".to_string(), 0))
-    } else if c.to_call > 0 && has_legal(c.legal, "call") {
+    } else if let Some(ai) = legal.first_allin_token() {
+        Some((ai.to_string(), 0))
+    } else if c.to_call > 0 && legal.call {
         Some(("call".to_string(), 0))
-    } else if has_legal(c.legal, "check") {
+    } else if legal.check {
         Some(("check".to_string(), 0))
     } else {
         None
     }
 }
 
-fn map_allin_action(c: &ActionMapRequest<'_>) -> Option<(String, i32)> {
+fn map_allin_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Option<(String, i32)> {
     let my_posted_bet = c.current_bet.saturating_sub(c.to_call);
     let allin_amt = if c.my_chips > 0 {
         c.my_chips + my_posted_bet
     } else {
         (c.pot * 2).max(c.table_bb * 2)
     };
-    if c.to_call > 0 && c.my_chips > 0 && c.to_call >= c.my_chips && has_legal(c.legal, "call") {
+    if c.to_call > 0 && c.my_chips > 0 && c.to_call >= c.my_chips && legal.call {
         Some(("call".to_string(), 0))
-    } else if has_legal(c.legal, "all_in") {
-        Some(("all_in".to_string(), 0))
-    } else if has_legal(c.legal, "allin") {
-        Some(("allin".to_string(), 0))
-    } else if has_legal(c.legal, "raise") {
+    } else if let Some(ai) = legal.first_allin_token() {
+        Some((ai.to_string(), 0))
+    } else if legal.raise {
         Some(("raise".to_string(), allin_amt))
-    } else if has_legal(c.legal, "bet") {
+    } else if legal.bet {
         Some(("bet".to_string(), allin_amt))
-    } else if c.to_call > 0 && has_legal(c.legal, "call") {
+    } else if c.to_call > 0 && legal.call {
         Some(("call".to_string(), 0))
-    } else if has_legal(c.legal, "check") {
+    } else if legal.check {
         Some(("check".to_string(), 0))
     } else {
         None
@@ -413,7 +564,7 @@ pub fn pseudo_harmonic_action_weights(
         };
     }
 
-    let eff_bb = (allin_threshold / 35).max(1);
+    let eff_bb = (allin_threshold / ALLIN_GUARD_BB_MULT).max(1);
     let s_min = (pot / 3).max(eff_bb);
     let s_third = (pot * 3 / 5).max(s_min + eff_bb);
     let s_half = pot.max(s_third + eff_bb);

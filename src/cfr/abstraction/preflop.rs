@@ -2,7 +2,82 @@
  * Canonical Preflop Hand Indexing and Groups (Pairs, Suited, Offsuited).
  */
 
-use crate::game::holdem::{Card, Rank};
+use crate::game::{
+    config::NUM_PREFLOP_BUCKETS,
+    holdem::{Card, Rank},
+};
+
+/** Canonical names for all 169 preflop starting hands (`0..=12` pairs, `13..=90` suited, `91..=168` offsuited). */
+#[rustfmt::skip]
+pub const PREFLOP_NAMES: [&str; NUM_PREFLOP_BUCKETS] = [
+    /* Pairs (0..=12) */
+    "AA", "KK", "QQ", "JJ", "TT", "99", "88", "77", "66", "55", "44", "33", "22",
+    /* Suited (13..=90) */
+    "AKs", "AQs", "AJs", "ATs", "A9s", "A8s", "A7s", "A6s", "A5s", "A4s", "A3s", "A2s",
+    "KQs", "KJs", "KTs", "K9s", "K8s", "K7s", "K6s", "K5s", "K4s", "K3s", "K2s",
+    "QJs", "QTs", "Q9s", "Q8s", "Q7s", "Q6s", "Q5s", "Q4s", "Q3s", "Q2s",
+    "JTs", "J9s", "J8s", "J7s", "J6s", "J5s", "J4s", "J3s", "J2s",
+    "T9s", "T8s", "T7s", "T6s", "T5s", "T4s", "T3s", "T2s",
+    "98s", "97s", "96s", "95s", "94s", "93s", "92s",
+    "87s", "86s", "85s", "84s", "83s", "82s",
+    "76s", "75s", "74s", "73s", "72s",
+    "65s", "64s", "63s", "62s",
+    "54s", "53s", "52s",
+    "43s", "42s",
+    "32s",
+    /* Offsuited (91..=168) */
+    "AKo", "AQo", "AJo", "ATo", "A9o", "A8o", "A7o", "A6o", "A5o", "A4o", "A3o", "A2o",
+    "KQo", "KJo", "KTo", "K9o", "K8o", "K7o", "K6o", "K5o", "K4o", "K3o", "K2o",
+    "QJo", "QTo", "Q9o", "Q8o", "Q7o", "Q6o", "Q5o", "Q4o", "Q3o", "Q2o",
+    "JTo", "J9o", "J8o", "J7o", "J6o", "J5o", "J4o", "J3o", "J2o",
+    "T9o", "T8o", "T7o", "T6o", "T5o", "T4o", "T3o", "T2o",
+    "98o", "97o", "96o", "95o", "94o", "93o", "92o",
+    "87o", "86o", "85o", "84o", "83o", "82o",
+    "76o", "75o", "74o", "73o", "72o",
+    "65o", "64o", "63o", "62o",
+    "54o", "53o", "52o",
+    "43o", "42o",
+    "32o",
+];
+
+/** Zero-cost typed canonical preflop hand index (`0..=168`) with semantic predicates. */
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PreflopHand(pub usize);
+
+impl PreflopHand {
+    #[inline(always)]
+    pub const fn is_pair(self) -> bool {
+        self.0 <= 12
+    }
+
+    #[inline(always)]
+    pub const fn is_low_pair(self) -> bool {
+        self.0 >= 5 && self.0 <= 12
+    }
+
+    #[inline(always)]
+    pub const fn is_suited(self) -> bool {
+        self.0 >= 13 && self.0 < 91
+    }
+
+    #[inline(always)]
+    pub const fn is_offsuit(self) -> bool {
+        self.0 >= 91
+    }
+
+    /** Connected offsuit tier-6 hands (`98o`, `87o`, `76o`, `65o`, `54o`). */
+    #[inline(always)]
+    pub const fn is_connected_offsuit_tier6(self) -> bool {
+        matches!(self.0, 141 | 148 | 154 | 159 | 163)
+    }
+
+    /** Hands eligible for limp-punishing isolation (`0..=117`, `Q9o`, `J9o`, or connected offsuit tier-6). */
+    #[inline(always)]
+    pub const fn is_limp_punish_candidate(self) -> bool {
+        self.0 <= 117 || matches!(self.0, 125 | 134 | 141 | 148 | 154 | 159 | 163)
+    }
+}
 
 /** Canonical Preflop Hand Index (0..168) & Name ("AA", "AKs", "AKo", etc.) */
 pub fn preflop_bucket(c1: Card, c2: Card) -> (usize, &'static str) {
@@ -12,39 +87,16 @@ pub fn preflop_bucket(c1: Card, c2: Card) -> (usize, &'static str) {
         (c2.rank, c1.rank)
     };
 
-    let is_pair = r1 == r2;
-    let is_suited = c1.suit == c2.suit;
-
-    if is_pair {
-        let idx = (Rank::Ace as usize) - (r1 as usize);
-        let names = [
-            "AA", "KK", "QQ", "JJ", "TT", "99", "88", "77", "66", "55", "44", "33", "22",
-        ];
-        (idx, names[idx])
-    } else if is_suited {
-        /* 78 Suited Hands: AKs, AQs ... 32s */
-        let high = (Rank::Ace as usize) - (r1 as usize);
-        let low = (Rank::Ace as usize) - (r2 as usize);
-        /* Triangle index calculation */
-        let offset = 13;
-        let mut pair_count = 0;
-        for h in 0..high {
-            pair_count += 12 - h;
-        }
-        let idx = offset + pair_count + (low - high - 1);
-        (idx, suited_name(r1, r2))
+    let high = (Rank::Ace as usize) - (r1 as usize);
+    let low = (Rank::Ace as usize) - (r2 as usize);
+    let idx = if r1 == r2 {
+        high
     } else {
-        /* 78 Offsuited Hands: AKo, AQo ... 32o */
-        let high = (Rank::Ace as usize) - (r1 as usize);
-        let low = (Rank::Ace as usize) - (r2 as usize);
-        let offset = 13 + 78;
-        let mut pair_count = 0;
-        for h in 0..high {
-            pair_count += 12 - h;
-        }
-        let idx = offset + pair_count + (low - high - 1);
-        (idx, offsuited_name(r1, r2))
-    }
+        let pair_count = high * (25 - high) / 2;
+        let offset = if c1.suit == c2.suit { 13 } else { 13 + 78 };
+        offset + pair_count + (low - high - 1)
+    };
+    (idx, PREFLOP_NAMES[idx])
 }
 
 /** Canonical preflop hand strength tier (1..=8) based on Sklansky-Chubukov / HU & 6-max cash equity:
@@ -249,172 +301,4 @@ pub fn preflop_bucket_from_name(name: &str) -> Option<usize> {
         _ => return None,
     };
     Some(preflop_bucket(Card::new(r1, Suit::Spades), Card::new(r2, s2)).0)
-}
-
-fn suited_name(r1: Rank, r2: Rank) -> &'static str {
-    match (r1, r2) {
-        (Rank::Ace, Rank::King) => "AKs",
-        (Rank::Ace, Rank::Queen) => "AQs",
-        (Rank::Ace, Rank::Jack) => "AJs",
-        (Rank::Ace, Rank::Ten) => "ATs",
-        (Rank::Ace, Rank::Nine) => "A9s",
-        (Rank::Ace, Rank::Eight) => "A8s",
-        (Rank::Ace, Rank::Seven) => "A7s",
-        (Rank::Ace, Rank::Six) => "A6s",
-        (Rank::Ace, Rank::Five) => "A5s",
-        (Rank::Ace, Rank::Four) => "A4s",
-        (Rank::Ace, Rank::Three) => "A3s",
-        (Rank::Ace, Rank::Two) => "A2s",
-        (Rank::King, Rank::Queen) => "KQs",
-        (Rank::King, Rank::Jack) => "KJs",
-        (Rank::King, Rank::Ten) => "KTs",
-        (Rank::King, Rank::Nine) => "K9s",
-        (Rank::King, Rank::Eight) => "K8s",
-        (Rank::King, Rank::Seven) => "K7s",
-        (Rank::King, Rank::Six) => "K6s",
-        (Rank::King, Rank::Five) => "K5s",
-        (Rank::King, Rank::Four) => "K4s",
-        (Rank::King, Rank::Three) => "K3s",
-        (Rank::King, Rank::Two) => "K2s",
-        (Rank::Queen, Rank::Jack) => "QJs",
-        (Rank::Queen, Rank::Ten) => "QTs",
-        (Rank::Queen, Rank::Nine) => "Q9s",
-        (Rank::Queen, Rank::Eight) => "Q8s",
-        (Rank::Queen, Rank::Seven) => "Q7s",
-        (Rank::Queen, Rank::Six) => "Q6s",
-        (Rank::Queen, Rank::Five) => "Q5s",
-        (Rank::Queen, Rank::Four) => "Q4s",
-        (Rank::Queen, Rank::Three) => "Q3s",
-        (Rank::Queen, Rank::Two) => "Q2s",
-        (Rank::Jack, Rank::Ten) => "JTs",
-        (Rank::Jack, Rank::Nine) => "J9s",
-        (Rank::Jack, Rank::Eight) => "J8s",
-        (Rank::Jack, Rank::Seven) => "J7s",
-        (Rank::Jack, Rank::Six) => "J6s",
-        (Rank::Jack, Rank::Five) => "J5s",
-        (Rank::Jack, Rank::Four) => "J4s",
-        (Rank::Jack, Rank::Three) => "J3s",
-        (Rank::Jack, Rank::Two) => "J2s",
-        (Rank::Ten, Rank::Nine) => "T9s",
-        (Rank::Ten, Rank::Eight) => "T8s",
-        (Rank::Ten, Rank::Seven) => "T7s",
-        (Rank::Ten, Rank::Six) => "T6s",
-        (Rank::Ten, Rank::Five) => "T5s",
-        (Rank::Ten, Rank::Four) => "T4s",
-        (Rank::Ten, Rank::Three) => "T3s",
-        (Rank::Ten, Rank::Two) => "T2s",
-        (Rank::Nine, Rank::Eight) => "98s",
-        (Rank::Nine, Rank::Seven) => "97s",
-        (Rank::Nine, Rank::Six) => "96s",
-        (Rank::Nine, Rank::Five) => "95s",
-        (Rank::Nine, Rank::Four) => "94s",
-        (Rank::Nine, Rank::Three) => "93s",
-        (Rank::Nine, Rank::Two) => "92s",
-        (Rank::Eight, Rank::Seven) => "87s",
-        (Rank::Eight, Rank::Six) => "86s",
-        (Rank::Eight, Rank::Five) => "85s",
-        (Rank::Eight, Rank::Four) => "84s",
-        (Rank::Eight, Rank::Three) => "83s",
-        (Rank::Eight, Rank::Two) => "82s",
-        (Rank::Seven, Rank::Six) => "76s",
-        (Rank::Seven, Rank::Five) => "75s",
-        (Rank::Seven, Rank::Four) => "74s",
-        (Rank::Seven, Rank::Three) => "73s",
-        (Rank::Seven, Rank::Two) => "72s",
-        (Rank::Six, Rank::Five) => "65s",
-        (Rank::Six, Rank::Four) => "64s",
-        (Rank::Six, Rank::Three) => "63s",
-        (Rank::Six, Rank::Two) => "62s",
-        (Rank::Five, Rank::Four) => "54s",
-        (Rank::Five, Rank::Three) => "53s",
-        (Rank::Five, Rank::Two) => "52s",
-        (Rank::Four, Rank::Three) => "43s",
-        (Rank::Four, Rank::Two) => "42s",
-        (Rank::Three, Rank::Two) => "32s",
-        _ => "XXs",
-    }
-}
-
-fn offsuited_name(r1: Rank, r2: Rank) -> &'static str {
-    match (r1, r2) {
-        (Rank::Ace, Rank::King) => "AKo",
-        (Rank::Ace, Rank::Queen) => "AQo",
-        (Rank::Ace, Rank::Jack) => "AJo",
-        (Rank::Ace, Rank::Ten) => "ATo",
-        (Rank::Ace, Rank::Nine) => "A9o",
-        (Rank::Ace, Rank::Eight) => "A8o",
-        (Rank::Ace, Rank::Seven) => "A7o",
-        (Rank::Ace, Rank::Six) => "A6o",
-        (Rank::Ace, Rank::Five) => "A5o",
-        (Rank::Ace, Rank::Four) => "A4o",
-        (Rank::Ace, Rank::Three) => "A3o",
-        (Rank::Ace, Rank::Two) => "A2o",
-        (Rank::King, Rank::Queen) => "KQo",
-        (Rank::King, Rank::Jack) => "KJo",
-        (Rank::King, Rank::Ten) => "KTo",
-        (Rank::King, Rank::Nine) => "K9o",
-        (Rank::King, Rank::Eight) => "K8o",
-        (Rank::King, Rank::Seven) => "K7o",
-        (Rank::King, Rank::Six) => "K6o",
-        (Rank::King, Rank::Five) => "K5o",
-        (Rank::King, Rank::Four) => "K4o",
-        (Rank::King, Rank::Three) => "K3o",
-        (Rank::King, Rank::Two) => "K2o",
-        (Rank::Queen, Rank::Jack) => "QJo",
-        (Rank::Queen, Rank::Ten) => "QTo",
-        (Rank::Queen, Rank::Nine) => "Q9o",
-        (Rank::Queen, Rank::Eight) => "Q8o",
-        (Rank::Queen, Rank::Seven) => "Q7o",
-        (Rank::Queen, Rank::Six) => "Q6o",
-        (Rank::Queen, Rank::Five) => "Q5o",
-        (Rank::Queen, Rank::Four) => "Q4o",
-        (Rank::Queen, Rank::Three) => "Q3o",
-        (Rank::Queen, Rank::Two) => "Q2o",
-        (Rank::Jack, Rank::Ten) => "JTo",
-        (Rank::Jack, Rank::Nine) => "J9o",
-        (Rank::Jack, Rank::Eight) => "J8o",
-        (Rank::Jack, Rank::Seven) => "J7o",
-        (Rank::Jack, Rank::Six) => "J6o",
-        (Rank::Jack, Rank::Five) => "J5o",
-        (Rank::Jack, Rank::Four) => "J4o",
-        (Rank::Jack, Rank::Three) => "J3o",
-        (Rank::Jack, Rank::Two) => "J2o",
-        (Rank::Ten, Rank::Nine) => "T9o",
-        (Rank::Ten, Rank::Eight) => "T8o",
-        (Rank::Ten, Rank::Seven) => "T7o",
-        (Rank::Ten, Rank::Six) => "T6o",
-        (Rank::Ten, Rank::Five) => "T5o",
-        (Rank::Ten, Rank::Four) => "T4o",
-        (Rank::Ten, Rank::Three) => "T3o",
-        (Rank::Ten, Rank::Two) => "T2o",
-        (Rank::Nine, Rank::Eight) => "98o",
-        (Rank::Nine, Rank::Seven) => "97o",
-        (Rank::Nine, Rank::Six) => "96o",
-        (Rank::Nine, Rank::Five) => "95o",
-        (Rank::Nine, Rank::Four) => "94o",
-        (Rank::Nine, Rank::Three) => "93o",
-        (Rank::Nine, Rank::Two) => "92o",
-        (Rank::Eight, Rank::Seven) => "87o",
-        (Rank::Eight, Rank::Six) => "86o",
-        (Rank::Eight, Rank::Five) => "85o",
-        (Rank::Eight, Rank::Four) => "84o",
-        (Rank::Eight, Rank::Three) => "83o",
-        (Rank::Eight, Rank::Two) => "82o",
-        (Rank::Seven, Rank::Six) => "76o",
-        (Rank::Seven, Rank::Five) => "75o",
-        (Rank::Seven, Rank::Four) => "74o",
-        (Rank::Seven, Rank::Three) => "73o",
-        (Rank::Seven, Rank::Two) => "72o",
-        (Rank::Six, Rank::Five) => "65o",
-        (Rank::Six, Rank::Four) => "64o",
-        (Rank::Six, Rank::Three) => "63o",
-        (Rank::Six, Rank::Two) => "62o",
-        (Rank::Five, Rank::Four) => "54o",
-        (Rank::Five, Rank::Three) => "53o",
-        (Rank::Five, Rank::Two) => "52o",
-        (Rank::Four, Rank::Three) => "43o",
-        (Rank::Four, Rank::Two) => "42o",
-        (Rank::Three, Rank::Two) => "32o",
-        _ => "XXo",
-    }
 }

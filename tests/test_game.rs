@@ -1,13 +1,26 @@
-use lil_poker_mccfr::game::config::{
-    BIG_BLIND, PREFLOP_OPEN_MIN_TOTAL, RAISE_HALF_POT_FLOOR_RIVER, RAISE_HALF_POT_FLOOR_TURN,
-    RAISE_MIN_AMT, RAISE_THIRD_POT_FLOOR, SMALL_BLIND, STACK_SIZE,
-};
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
-    TexasHoldemGame,
+use lil_poker_mccfr::{
+    cfr::{StrategyLookupIndex, abstraction::preflop_bucket},
+    game::{
+        card::{Card as LeducCard, Rank as LeducRank, Suit as LeducSuit},
+        config::{
+            BIG_BLIND, PREFLOP_OPEN_MIN_TOTAL, RAISE_HALF_POT_FLOOR_RIVER,
+            RAISE_HALF_POT_FLOOR_TURN, RAISE_MIN_AMT, RAISE_THIRD_POT_FLOOR, SMALL_BLIND,
+            STACK_SIZE,
+        },
+        holdem::{
+            ALL_IN, CALL_CHECK, Card, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+            TexasHoldemGame,
+        },
+        leduc::LeducGame,
+    },
+    sim::{
+        HoldemBenchmarkConfig, HoldemStrategy, OpponentArchetype, SimStats,
+        run_holdem_benchmark_preloaded, sample_opponent_action,
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
+use std::collections::HashMap;
 
 #[test]
 fn test_holdem_game_actions_and_transitions() {
@@ -255,10 +268,6 @@ fn test_holdem_game_short_stack_parameterization() {
 
 #[test]
 fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
-    use lil_poker_mccfr::cfr::abstraction::preflop_bucket;
-    use lil_poker_mccfr::sim::{HoldemStrategy, OpponentArchetype, sample_opponent_action};
-    use std::collections::HashMap;
-
     let mut rng = SmallRng::seed_from_u64(777);
     let mut game = TexasHoldemGame::new_random(&mut rng);
     game = game.apply_action(RAISE_MIN);
@@ -313,4 +322,85 @@ fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
         act_self, ALL_IN,
         "15 BB `self` archetype must read S15| stack-prefixed blueprint branch"
     );
+}
+
+#[test]
+fn test_leduc_showdown_returns_and_sim_stats_metrics_and_preloaded_benchmark() {
+    let j_c = LeducCard {
+        rank: LeducRank::Jack,
+        suit: LeducSuit::Club,
+    };
+    let j_d = LeducCard {
+        rank: LeducRank::Jack,
+        suit: LeducSuit::Diamond,
+    };
+    let k_c = LeducCard {
+        rank: LeducRank::King,
+        suit: LeducSuit::Club,
+    };
+    let k_d = LeducCard {
+        rank: LeducRank::King,
+        suit: LeducSuit::Diamond,
+    };
+    let q_c = LeducCard {
+        rank: LeducRank::Queen,
+        suit: LeducSuit::Club,
+    };
+
+    /* Pair beats high card; higher rank beats lower rank; identical rank splits pot */
+    assert_eq!(
+        LeducGame::showdown_returns(j_c, k_c, j_d, [3, 3]),
+        [3.0, -3.0]
+    );
+    assert_eq!(
+        LeducGame::showdown_returns(k_c, j_c, q_c, [5, 5]),
+        [5.0, -5.0]
+    );
+    assert_eq!(
+        LeducGame::showdown_returns(k_c, k_d, q_c, [4, 4]),
+        [0.0, 0.0]
+    );
+
+    /* SimStats BB/100, SE BB/100, and 95% CI + zero/single-sample edge cases */
+    let empty_stats = SimStats::new();
+    assert_eq!(empty_stats.bb_per_100(100.0), 0.0);
+    assert_eq!(empty_stats.se_bb_per_100(100.0), 0.0);
+    assert_eq!(empty_stats.ci_95_bb100(100.0), (0.0, 0.0));
+
+    let mut single_stats = SimStats::new();
+    single_stats.record(50.0);
+    assert!((single_stats.bb_per_100(100.0) - 50.0).abs() < 1e-9);
+    assert_eq!(single_stats.se_bb_per_100(100.0), 0.0);
+
+    let mut stats = SimStats::new();
+    for x in [100.0, -100.0, 200.0, 0.0] {
+        stats.record(x);
+    }
+    let avg_bb100 = stats.bb_per_100(100.0);
+    let se_bb100 = stats.se_bb_per_100(100.0);
+    let (ci_lo, ci_hi) = stats.ci_95_bb100(100.0);
+    assert!((avg_bb100 - 50.0).abs() < 1e-9);
+    assert!(se_bb100.is_finite() && se_bb100 > 0.0);
+    assert!((ci_lo - (avg_bb100 - 1.96 * se_bb100)).abs() < 1e-9);
+    assert!((ci_hi - (avg_bb100 + 1.96 * se_bb100)).abs() < 1e-9);
+
+    /* run_holdem_benchmark_preloaded deterministic duplicate run */
+    let empty_strat: lil_poker_mccfr::sim::holdem::HoldemStrategy = HashMap::new();
+    let idx = StrategyLookupIndex::build_from_map(&empty_strat);
+    let res = run_holdem_benchmark_preloaded(
+        &HoldemBenchmarkConfig {
+            total_episodes: 4,
+            duplicate_mode: true,
+            opp_archetype: OpponentArchetype::Tag,
+            quiet: true,
+            seed: Some(42),
+            ..Default::default()
+        },
+        Some(&empty_strat),
+        Some(&idx),
+        None,
+    );
+    assert_eq!(res.total_deals, 4);
+    assert_eq!(res.total_hands, 8);
+    assert!(res.win_rate_bb100.is_finite() && res.se_bb100.is_finite());
 }

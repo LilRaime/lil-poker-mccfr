@@ -2,14 +2,19 @@
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, apply_pot_commit_rescue, drain_action_frac, first_action_idx};
-use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_TRIPS_MIN, BoardFlushTexture, PostflopBucket,
-    detect_board_texture, nash_open_push_max_bb, preflop_strength_tier,
+use super::helpers::{
+    action_idx, apply_pot_commit_rescue, drain_action_frac, drain_where_frac, first_action_idx,
+    split_mass_between, zero_and_sum,
 };
-use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
-    ROUND_TURN,
+use crate::{
+    cfr::abstraction::{
+        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_TRIPS_MIN, BoardFlushTexture, PostflopBucket,
+        detect_board_texture, nash_open_push_max_bb, preflop_strength_tier,
+    },
+    game::config::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
+        ROUND_RIVER, ROUND_TURN,
+    },
 };
 
 impl OpponentTracker {
@@ -19,7 +24,7 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        if ctx.is_passive_station && self.is_guard_enabled(GuardId::PassiveStationBoost) {
+        if ctx.profile.is_passive_station && self.is_guard_enabled(GuardId::PassiveStationBoost) {
             reasons.insert(GuardId::PassiveStationBoost);
             Self::apply_passive_station_boost(probs, ctx);
         }
@@ -43,7 +48,8 @@ impl OpponentTracker {
         if !ctx.is_preflop {
             return;
         }
-        let effective_hyper_agg = ctx.is_hyper_aggressor && !ctx.is_passive_postflop_aggressor;
+        let effective_hyper_agg =
+            ctx.profile.is_hyper_aggressor && !ctx.is_passive_postflop_aggressor;
         let max_steal_tier = if effective_hyper_agg {
             if ctx.active_opponents == 1 { 5 } else { 3 }
         } else if ctx.active_opponents == 1 {
@@ -59,28 +65,29 @@ impl OpponentTracker {
         if (10..=19).contains(&ctx.eff_stack_bb)
             && ctx.to_call > 0
             && ctx.to_call <= steal_max_call
-            && ctx.is_hyper_aggressor
+            && ctx.profile.is_hyper_aggressor
             && pf_tier_now <= 5
             && ctx.bucket >= 4
             && nash_open_push_max_bb(ctx.bucket, ctx.active_opponents) + 2 >= ctx.eff_stack_bb
             && self.is_guard_enabled(GuardId::PfButtonSteal)
         {
             if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN) {
-                reasons.insert(GuardId::PfButtonSteal);
-                let mut shifted = 0.0f64;
-                for (i, &a) in ctx.legal_actions.iter().enumerate() {
+                let drained = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
                     if a == CALL_CHECK || (RAISE_MIN..ALL_IN).contains(&a) {
-                        let s = probs[i] * 0.85;
-                        probs[i] -= s;
-                        shifted += s;
+                        0.85
+                    } else {
+                        0.0
                     }
+                });
+                if drained > 0.0 {
+                    probs[ai_i] += drained;
+                    reasons.insert(GuardId::PfButtonSteal);
                 }
-                probs[ai_i] += shifted;
             }
         } else if (25..=40).contains(&ctx.eff_stack_bb)
             && ctx.to_call > 0
             && ctx.to_call <= steal_max_call
-            && ctx.is_hyper_aggressor
+            && ctx.profile.is_hyper_aggressor
             && pf_tier_now == 1
             && ctx.bucket <= 1
             && self.is_guard_enabled(GuardId::PfSbAggressorTrap)
@@ -100,7 +107,8 @@ impl OpponentTracker {
                 && ctx.to_call <= ctx.bb * 3
                 && (10..=20).contains(&ctx.eff_stack_bb)
                 && (pf_tier_now <= 2
-                    || (pf_tier_now == 3 && (ctx.is_hyper_aggressor || ctx.eff_stack_bb <= 16)))
+                    || (pf_tier_now == 3
+                        && (ctx.profile.is_hyper_aggressor || ctx.eff_stack_bb <= 16)))
                 && self.is_guard_enabled(GuardId::PfButtonSteal)
             {
                 Self::apply_short_3bet_resteal_shove(probs, ctx, reasons);
@@ -138,21 +146,16 @@ impl OpponentTracker {
             || ctx.to_call > ctx.bb / 2
             || ctx.pot > ctx.bb * 2
             || ctx.eff_stack_bb <= 15
-            || ctx.is_passive_station
+            || ctx.profile.is_passive_station
         {
             return;
         }
         let Some(min_i) = action_idx(ctx.legal_actions, RAISE_MIN) else {
             return;
         };
-        let mut shifted = 0.0f64;
-        for (i, &a) in ctx.legal_actions.iter().enumerate() {
-            if a == RAISE_THIRD_POT || a == RAISE_HALF_POT {
-                shifted += probs[i];
-                probs[i] = 0.0;
-            }
-        }
-        probs[min_i] += shifted;
+        probs[min_i] += zero_and_sum(probs, ctx.legal_actions, |a| {
+            a == RAISE_THIRD_POT || a == RAISE_HALF_POT
+        });
     }
 
     fn apply_sb_aggressor_limp_trap(
@@ -163,18 +166,19 @@ impl OpponentTracker {
         let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) else {
             return;
         };
-        reasons.insert(GuardId::PfSbAggressorTrap);
-        let mut shifted = 0.0f64;
-        for (i, &a) in ctx.legal_actions.iter().enumerate() {
+        let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, p| {
             if a >= RAISE_MIN {
-                shifted += probs[i] * 0.85;
-                probs[i] *= 0.15;
-            } else if a == FOLD && probs[i] > 0.05 {
-                shifted += probs[i] * 0.70;
-                probs[i] *= 0.30;
+                0.85
+            } else if a == FOLD && p > 0.05 {
+                0.70
+            } else {
+                0.0
             }
+        });
+        if shifted > 0.0 {
+            probs[c_i] += shifted;
+            reasons.insert(GuardId::PfSbAggressorTrap);
         }
-        probs[c_i] += shifted;
     }
 
     fn apply_sb_button_steal_shift(
@@ -194,15 +198,15 @@ impl OpponentTracker {
         let is_deep_hu_tier6_sb = ctx.active_opponents == 1
             && pf_tier_now == 6
             && ctx.eff_stack_bb > 15
-            && (!ctx.is_hyper_aggressor || ctx.is_passive_postflop_aggressor);
+            && (!ctx.profile.is_hyper_aggressor || ctx.is_passive_postflop_aggressor);
         let force_sb_open_tier = ctx.to_call > 0
             && (pf_tier_now <= 4
                 || (pf_tier_now == 5 && ctx.eff_stack_bb > 15)
                 || is_deep_hu_tier6_sb);
         if !(force_sb_open_tier
             || passive_mass > 0.55
-            || ctx.is_passive_station
-            || ctx.is_tight_passive_bb)
+            || ctx.profile.is_passive_station
+            || ctx.profile.is_tight_passive_bb)
         {
             return;
         }
@@ -242,14 +246,14 @@ impl OpponentTracker {
             }
         } else if let Some(c_i) = call_idx {
             let allow_tier6_iso = ctx.active_opponents == 1
-                && ctx.is_frequent_sb_limper
+                && ctx.profile.is_frequent_sb_limper
                 && ctx.eff_stack_bb > 12
                 && pf_tier_now == 6
                 && (ctx.bucket <= 117
                     || matches!(ctx.bucket, 125 | 134 | 141 | 148 | 154 | 159 | 163));
             let limp_shift = if pf_tier_now <= 3 {
                 0.55
-            } else if pf_tier_now <= 5 && ctx.is_frequent_sb_limper {
+            } else if pf_tier_now <= 5 && ctx.profile.is_frequent_sb_limper {
                 0.50
             } else if pf_tier_now <= 5 && self.sb_total_hands >= 4 && self.sb_limp_ratio() > 0.25 {
                 0.40
@@ -328,20 +332,19 @@ impl OpponentTracker {
         let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN) else {
             return;
         };
-        reasons.insert(GuardId::PfButtonSteal);
-        let mut shifted = 0.0f64;
-        for (i, &a) in ctx.legal_actions.iter().enumerate() {
+        let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
             if a == RAISE_MIN || a == RAISE_THIRD_POT {
-                let s = probs[i] * 0.70;
-                probs[i] -= s;
-                shifted += s;
+                0.70
             } else if a == CALL_CHECK && ctx.eff_stack_bb <= 16 {
-                let s = probs[i] * 0.45;
-                probs[i] -= s;
-                shifted += s;
+                0.45
+            } else {
+                0.0
             }
+        });
+        if shifted > 0.0 {
+            probs[ai_i] += shifted;
+            reasons.insert(GuardId::PfButtonSteal);
         }
-        probs[ai_i] += shifted;
     }
 
     fn apply_fold_to_3bet_exploit(
@@ -352,9 +355,12 @@ impl OpponentTracker {
         let Some(r_i) = first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT]) else {
             return;
         };
-        reasons.insert(GuardId::PfButtonSteal);
-        probs[r_i] += drain_action_frac(probs, ctx.legal_actions, CALL_CHECK, 0.30)
+        let shifted = drain_action_frac(probs, ctx.legal_actions, CALL_CHECK, 0.30)
             + drain_action_frac(probs, ctx.legal_actions, FOLD, 0.25);
+        if shifted > 0.0 {
+            probs[r_i] += shifted;
+            reasons.insert(GuardId::PfButtonSteal);
+        }
     }
 
     fn apply_river_nut_blocker_bluff(
@@ -405,27 +411,20 @@ impl OpponentTracker {
         if probs[c_i] <= 0.40 {
             return;
         }
-        let tp_idx = action_idx(ctx.legal_actions, RAISE_THIRD_POT);
-        let hp_idx = action_idx(ctx.legal_actions, RAISE_HALF_POT);
-        let shift = probs[c_i] * 0.65;
-        match (tp_idx, hp_idx) {
-            (Some(t_i), Some(h_i)) => {
-                reasons.insert(GuardId::FlopWetSetValue);
-                probs[c_i] -= shift;
-                probs[t_i] += shift * 0.50;
-                probs[h_i] += shift * 0.50;
-            }
-            (Some(t_i), None) => {
-                reasons.insert(GuardId::FlopWetSetValue);
-                probs[c_i] -= shift;
-                probs[t_i] += shift;
-            }
-            (None, Some(h_i)) => {
-                reasons.insert(GuardId::FlopWetSetValue);
-                probs[c_i] -= shift;
-                probs[h_i] += shift;
-            }
-            (None, None) => {}
+        let has_target =
+            first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_HALF_POT]).is_some();
+        if has_target {
+            let shift = probs[c_i] * 0.65;
+            probs[c_i] -= shift;
+            split_mass_between(
+                probs,
+                ctx.legal_actions,
+                shift,
+                RAISE_THIRD_POT,
+                RAISE_HALF_POT,
+                0.50,
+            );
+            reasons.insert(GuardId::FlopWetSetValue);
         }
     }
 
@@ -461,7 +460,9 @@ impl OpponentTracker {
         reasons: &mut GuardSet,
     ) {
         let pb = ctx.post_bucket;
-        let is_aggro_opp = ctx.is_known_maniac || ctx.is_overbet_bluffer || ctx.is_hyper_aggressor;
+        let is_aggro_opp = ctx.profile.is_known_maniac
+            || ctx.profile.is_overbet_bluffer
+            || ctx.profile.is_hyper_aggressor;
         let eligible_hand = ctx.bucket >= 48
             || (ctx.bucket >= 47 && !ctx.is_paired_board)
             || pb.is_combo_draw()
@@ -507,7 +508,7 @@ impl OpponentTracker {
         }
         let pb = ctx.post_bucket;
         if ctx.round == ROUND_FLOP
-            && !ctx.is_passive_station
+            && !ctx.profile.is_passive_station
             && (pb.is_nut_or_combo_draw() || (pb.is_non_nut_draw() && ctx.pot < ctx.bb * 8))
             && let Some(hp_i) =
                 first_action_idx(ctx.legal_actions, &[RAISE_HALF_POT, RAISE_THIRD_POT])
@@ -534,14 +535,13 @@ impl OpponentTracker {
             return;
         }
         let turn_river_eligible = ctx.round >= ROUND_TURN
-            && !(ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN)
-            && (!ctx.is_dangerous_board
-                || pb.as_u8() >= PostflopBucket::CLEAN_UNPAIRED_STRAIGHT_MIN)
             && !pb.is_board_chop_or_idiot_straight()
             && (ctx.bucket >= BUCKET_TRIPS_MIN
                 || (!ctx.is_paired_board
                     && !ctx.is_dangerous_board
-                    && pb.as_u8() >= PostflopBucket::CLEAN_TWO_PAIR_MIN));
+                    && pb.as_u8() >= PostflopBucket::CLEAN_TWO_PAIR_MIN))
+            && (!ctx.is_dangerous_board
+                || pb.as_u8() >= PostflopBucket::CLEAN_UNPAIRED_STRAIGHT_MIN);
         if turn_river_eligible && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT) {
             let mut shifted = 0.0f64;
             if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
@@ -579,7 +579,7 @@ impl OpponentTracker {
     ) {
         if ctx.round != ROUND_RIVER
             || ctx.to_call != 0
-            || ctx.is_passive_station
+            || ctx.profile.is_passive_station
             || ctx.is_three_flush
             || ctx.is_four_board_danger
             || !self.is_guard_enabled(GuardId::RiverThinValueBet)

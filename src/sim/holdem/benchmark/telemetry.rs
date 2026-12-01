@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
-use crate::cfr::opponent_model::{GuardId, GuardSet, OpponentStyle, OpponentTracker};
-use crate::game::config::BIG_BLIND_F64;
-use crate::sim::stats::SimStats;
+use crate::{
+    cfr::{GuardId, GuardSet, OpponentTracker, opponent_model::OpponentStyle},
+    game::config::BIG_BLIND_F64,
+    sim::SimStats,
+};
 
 pub(super) fn record_guard_reasons(
     telemetry: &mut HashMap<GuardId, (u64, f64)>,

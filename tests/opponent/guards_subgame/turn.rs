@@ -2,10 +2,12 @@ use crate::opponent::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, Spot, make_aggro_maniac,
     make_overbet_bluffer,
 };
-use lil_poker_mccfr::cfr::opponent_model::{GuardId, OpponentTracker};
-use lil_poker_mccfr::game::config::HOLDEM_NUM_ACTIONS;
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+use lil_poker_mccfr::{
+    cfr::{GuardId, GuardSet, OpponentTracker},
+    game::{
+        config::HOLDEM_NUM_ACTIONS,
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -430,4 +432,54 @@ fn test_subgame_turn_draw_and_overbet_bluffer_defense() {
         "Bare 3rd pair facing 2x pot Turn overbet from non-extreme overbettor must fold (act={act_turn_3rd}, reasons={:?})",
         tr_turn_3rd.guard_reasons
     );
+}
+
+#[test]
+fn test_turn_strong_draw_non_clobber_and_guard_set_all() {
+    /* 1. Verify GuardSet::ALL & insert_spec_token coverage */
+    let mut manual_all = GuardSet::EMPTY;
+    for id in GuardId::ALL {
+        assert!(GuardSet::ALL.contains(id));
+        let is_all = manual_all
+            .insert_spec_token(id.as_str())
+            .expect("canonical guard token");
+        assert!(!is_all);
+    }
+    assert_eq!(manual_all, GuardSet::ALL);
+    let mut from_all_tok = GuardSet::EMPTY;
+    assert_eq!(from_all_tok.insert_spec_token("ALL"), Ok(true));
+    assert_eq!(from_all_tok, GuardSet::ALL);
+    assert!(from_all_tok.insert_spec_token("NOT_A_GUARD").is_err());
+
+    /* 2. Turn strong flush draw (bucket 20 in 15..=27) facing affordable bet must NOT fold in subgame or Tier-3 */
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(90_011);
+    let probs = [0.05, 0.90, 0.05, 0.0, 0.0, 0.0];
+    let draw_spot = Spot::post("As 5s", "Ks 9s 4d 2c")
+        .pot(400, 1600)
+        .stacks(100, 8000);
+    assert!((15..=27).contains(&draw_spot.bucket));
+
+    let (sub_counts, sub_reasons) =
+        draw_spot
+            .clone()
+            .subgame()
+            .sample(&neutral, &probs, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !sub_reasons.contains(GuardId::ShoveDefenseFold)
+            && !sub_reasons.contains(GuardId::RangeEquityShoveFold)
+            && !sub_reasons.contains(GuardId::TurnDrawOddsFold),
+        "Turn strong draw must not be folded by subgame defense guards (reasons: {sub_reasons:?})"
+    );
+    assert!(
+        sub_counts[CALL_CHECK as usize] >= 30,
+        "Subgame strong Turn FD should call affordable bet (counts: {sub_counts:?})"
+    );
+
+    let (t3_counts, t3_reasons) = draw_spot.sample(&neutral, &probs, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !t3_reasons.contains(GuardId::PostBarrelFold),
+        "Tier-3 barrel guard must not fold strong Turn draw (reasons: {t3_reasons:?})"
+    );
+    assert!(t3_counts[CALL_CHECK as usize] >= 30);
 }

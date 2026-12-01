@@ -29,14 +29,33 @@ jobs:
         with:
           prefix-key: "v2-generic-cpu"
 
+      - name: Enforce comment and lint hygiene
+        run: |
+          if grep -rnE '^[[:space:]]*//|#\[allow\(' src/ tests/ benches/; then
+            echo "Disallowed line comments or #[allow(...)] attributes found."
+            exit 1
+          fi
+
       - name: Check formatting
         run: cargo fmt --check
 
-      - name: Cargo check
+      - name: Cargo check (all targets)
         run: cargo check --all-targets
 
-      - name: Run clippy
+      - name: Cargo check (no-default-features)
+        run: cargo check --no-default-features --lib --bins
+
+      - name: Run clippy (all targets)
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run clippy (no-default-features)
+        run: cargo clippy --no-default-features --lib --bins -- -D warnings
+
+      - name: Build documentation cleanly
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+
+      - name: Compile benchmarks
+        run: cargo bench --no-run
 
       - name: Run tests
         run: cargo test --all-targets

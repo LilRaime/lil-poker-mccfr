@@ -3,38 +3,52 @@
  * Solves depth-limited subgame online at Turn/River nodes during live play.
  */
 
-use super::reach::{OpponentReachDistribution, ReachRequest};
-use super::traversal::TraversalCtx;
-use crate::cfr::abstraction::{
-    BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, hash_holdem_infoset_key,
-    hash_holdem_infoset_key_with_bucket, postflop_equity_bucket, postflop_extended_bucket,
+use super::reach::OpponentReachDistribution;
+use super::river::solve_exact_river;
+use super::root::{
+    build_reach_ranges, build_root_legal_actions, build_subgame_decks, compute_opp_prior_bias,
+    extract_hist_rounds, finalize_root_strategy, lookup_blueprint_root, make_warm_root,
 };
-use crate::cfr::node::InfosetNode;
-use crate::game::config::{
-    ALL_IN, BIG_BLIND, CALL_CHECK, DEFAULT_SUBGAME_ITERATIONS, FOLD, HOLDEM_NUM_ACTIONS,
-    MAX_RAISES_PER_ROUND, NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_ROUNDS, RAISE_HALF_POT,
-    RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN, STACK_SIZE,
-    SUBGAME_BET_PRESSURE, SUBGAME_POT_LG, SUBGAME_POT_MD, SUBGAME_POT_SM, SUBGAME_POT_XS,
+use super::traversal::{
+    ReadOnlySubgameStore, SubgameNodeStore, TraversalCtx, filter_subgame_legal_actions_buf,
 };
-use crate::game::holdem::{ALL_52_CARDS, Card, TexasHoldemGame};
+use crate::{
+    cfr::{
+        InfosetNode, StrategySource,
+        abstraction::{
+            hash_holdem_infoset_key, hash_holdem_infoset_key_with_bucket, postflop_equity_bucket,
+            postflop_equity_bucket_with_score, postflop_extended_bucket,
+            postflop_extended_bucket_from_base,
+        },
+        fallback::RefStrategyMap,
+    },
+    game::{
+        config::{
+            BIG_BLIND, CALL_CHECK, DEFAULT_SUBGAME_ITERATIONS, HOLDEM_NUM_ACTIONS, NUM_CARDS_DECK,
+            NUM_COMMUNITY_CARDS, NUM_ROUNDS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN, STACK_SIZE,
+            SUBGAME_BET_PRESSURE, SUBGAME_POT_LG, SUBGAME_POT_MD, SUBGAME_POT_SM, SUBGAME_POT_XS,
+        },
+        holdem::{ALL_52_CARDS, Card, TexasHoldemGame},
+    },
+};
 use dashmap::DashMap;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
-struct SubgameIterContext<'a> {
-    hole: &'a [Card; 2],
-    board: &'a [Card],
-    round: u8,
-    hist_rounds: &'a [crate::game::holdem::RoundHistory; NUM_ROUNDS],
-    contributions: [i32; 2],
-    raises_this_round: u8,
-    my_player: usize,
-    stack_size: i32,
-    board_only_deck: &'a [Card],
-    reach_dist: &'a OpponentReachDistribution,
-    hero_reach_opt: Option<&'a OpponentReachDistribution>,
+pub(super) struct SubgameIterContext<'a> {
+    pub(super) hole: &'a [Card; 2],
+    pub(super) board: &'a [Card],
+    pub(super) round: u8,
+    pub(super) hist_rounds: &'a [crate::game::holdem::RoundHistory; NUM_ROUNDS],
+    pub(super) contributions: [i32; 2],
+    pub(super) raises_this_round: u8,
+    pub(super) my_player: usize,
+    pub(super) stack_size: i32,
+    pub(super) board_only_deck: &'a [Card],
+    pub(super) reach_dist: &'a OpponentReachDistribution,
+    pub(super) hero_reach_opt: Option<&'a OpponentReachDistribution>,
 }
 
 /** Sample one iteration's hole cards, board runout, and precomputed street buckets.
@@ -45,6 +59,7 @@ struct SubgameIterContext<'a> {
 fn build_iteration_state(
     ctx: &SubgameIterContext<'_>,
     sample_hero_from_range: bool,
+    need_river_buckets: bool,
     rng: &mut SmallRng,
 ) -> (TexasHoldemGame, [[u8; 2]; 3], [u8; 2]) {
     let opp_hole = ctx.reach_dist.sample(rng);
@@ -72,56 +87,66 @@ fn build_iteration_state(
         (opp_hole, hero_hole)
     };
 
-    let mut deck_rem_cards = [ALL_52_CARDS[0]; NUM_CARDS_DECK];
-    let mut rem_count = 0;
-    for &c in ctx.board_only_deck {
-        if c != opp_hole[0] && c != opp_hole[1] && c != hero_hole[0] && c != hero_hole[1] {
-            deck_rem_cards[rem_count] = c;
-            rem_count += 1;
-        }
-    }
     let num_board_missing = NUM_COMMUNITY_CARDS.saturating_sub(ctx.board.len());
-    for i in 0..num_board_missing.min(rem_count) {
-        let j = rng.random_range(i..rem_count);
-        deck_rem_cards.swap(i, j);
-    }
-
     let mut full_board_5 = [ALL_52_CARDS[0]; NUM_COMMUNITY_CARDS];
     for (i, &c) in ctx.board.iter().take(NUM_COMMUNITY_CARDS).enumerate() {
         full_board_5[i] = c;
     }
-    for i in 0..num_board_missing.min(rem_count) {
-        full_board_5[ctx.board.len() + i] = deck_rem_cards[i];
-    }
 
-    let precomputed_buckets = [
-        [
-            postflop_equity_bucket(&p0_hole, &full_board_5[..3]) as u8,
-            postflop_equity_bucket(&p1_hole, &full_board_5[..3]) as u8,
-        ],
-        [
-            postflop_equity_bucket(&p0_hole, &full_board_5[..4]) as u8,
-            postflop_equity_bucket(&p1_hole, &full_board_5[..4]) as u8,
-        ],
-        [
-            postflop_equity_bucket(&p0_hole, &full_board_5[..5]) as u8,
-            postflop_equity_bucket(&p1_hole, &full_board_5[..5]) as u8,
-        ],
-    ];
-    let precomputed_ext_river = [
-        postflop_extended_bucket(&p0_hole, &full_board_5[..5]) as u8,
-        postflop_extended_bucket(&p1_hole, &full_board_5[..5]) as u8,
-    ];
+    let deck_remaining = if num_board_missing > 0 {
+        let mut deck_rem_cards = [ALL_52_CARDS[0]; NUM_CARDS_DECK];
+        let mut rem_count = 0;
+        for &c in ctx.board_only_deck {
+            if c != opp_hole[0] && c != opp_hole[1] && c != hero_hole[0] && c != hero_hole[1] {
+                deck_rem_cards[rem_count] = c;
+                rem_count += 1;
+            }
+        }
+        let deal_count = num_board_missing.min(rem_count);
+        for i in 0..deal_count {
+            let j = rng.random_range(i..rem_count);
+            deck_rem_cards.swap(i, j);
+            full_board_5[ctx.board.len() + i] = deck_rem_cards[i];
+        }
+        crate::game::holdem::DeckRemaining::from_slice(&deck_rem_cards[..deal_count])
+    } else {
+        crate::game::holdem::DeckRemaining::from_slice(&[])
+    };
 
     let s0 = crate::game::holdem::evaluate_7cards(&p0_hole, &full_board_5);
     let s1 = crate::game::holdem::evaluate_7cards(&p1_hole, &full_board_5);
-    let showdown_outcome = if s0 > s1 {
-        1
-    } else if s1 > s0 {
-        -1
+    let b_flop = if ctx.round <= ROUND_FLOP {
+        [
+            postflop_equity_bucket(&p0_hole, &full_board_5[..3]) as u8,
+            postflop_equity_bucket(&p1_hole, &full_board_5[..3]) as u8,
+        ]
     } else {
-        0
+        [0, 0]
     };
+    let b_turn = if ctx.round <= ROUND_TURN {
+        [
+            postflop_equity_bucket(&p0_hole, &full_board_5[..4]) as u8,
+            postflop_equity_bucket(&p1_hole, &full_board_5[..4]) as u8,
+        ]
+    } else {
+        [0, 0]
+    };
+    let (b_river, precomputed_ext_river) = if need_river_buckets {
+        let r0 = postflop_equity_bucket_with_score(&p0_hole, &full_board_5[..5], s0);
+        let r1 = postflop_equity_bucket_with_score(&p1_hole, &full_board_5[..5], s1);
+        (
+            [r0 as u8, r1 as u8],
+            [
+                postflop_extended_bucket_from_base(r0, &p0_hole, &full_board_5[..5], s0) as u8,
+                postflop_extended_bucket_from_base(r1, &p1_hole, &full_board_5[..5], s1) as u8,
+            ],
+        )
+    } else {
+        ([0, 0], [0, 0])
+    };
+    let precomputed_buckets = [b_flop, b_turn, b_river];
+
+    let showdown_outcome = s0.cmp(&s1) as i8;
     let is_wet_flop = full_board_5[0].suit == full_board_5[1].suit
         || full_board_5[1].suit == full_board_5[2].suit
         || full_board_5[0].suit == full_board_5[2].suit;
@@ -129,9 +154,7 @@ fn build_iteration_state(
     let game = TexasHoldemGame {
         hole: [p0_hole, p1_hole],
         board: crate::game::holdem::Board::from_slice(ctx.board),
-        deck_remaining: crate::game::holdem::DeckRemaining::from_slice(
-            &deck_rem_cards[..rem_count],
-        ),
+        deck_remaining,
         history: *ctx.hist_rounds,
         contributions: ctx.contributions,
         current_player: ctx.my_player,
@@ -167,10 +190,53 @@ pub struct OppStreetProfile {
     pub overbet_value_rate: Option<f64>,
 }
 
+/** Zero-overhead hasher for pre-hashed 64-bit FNV-1a infoset keys. */
+#[derive(Default)]
+pub struct IdentityHasher(u64);
+
+impl std::hash::Hasher for IdentityHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3) ^ (b as u64);
+        }
+    }
+
+    #[inline(always)]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+/** BuildHasher producing `IdentityHasher` for pre-hashed `u64` node maps. */
+#[derive(Default, Clone, Copy)]
+pub struct BuildIdentityHasher;
+
+impl std::hash::BuildHasher for BuildIdentityHasher {
+    type Hasher = IdentityHasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        IdentityHasher(0)
+    }
+}
+
+/** Single-threaded subgame node table keyed by pre-hashed 64-bit FNV-1a infoset keys. */
+pub type SubgameNodeMap = HashMap<u64, InfosetNode, BuildIdentityHasher>;
+
+/** Thread-safe parallel subgame node table keyed by pre-hashed 64-bit FNV-1a infoset keys. */
+pub(super) type SharedSubgameNodeMap = DashMap<u64, InfosetNode, BuildIdentityHasher>;
+
 /** Reusable context holding allocated `InfosetNode` maps and cross-street posterior ranges. */
 #[derive(Default)]
 pub struct SubgameContext {
-    pub nodes: HashMap<u64, InfosetNode>,
+    pub nodes: SubgameNodeMap,
+    pub(super) shared_nodes: Option<SharedSubgameNodeMap>,
     pub last_opp_reach: Option<super::reach::CachedStreetReach>,
     pub last_hero_reach: Option<super::reach::CachedStreetReach>,
 }
@@ -178,7 +244,8 @@ pub struct SubgameContext {
 impl SubgameContext {
     pub fn new() -> Self {
         SubgameContext {
-            nodes: HashMap::with_capacity(512),
+            nodes: HashMap::with_capacity_and_hasher(512, BuildIdentityHasher),
+            shared_nodes: None,
             last_opp_reach: None,
             last_hero_reach: None,
         }
@@ -187,12 +254,15 @@ impl SubgameContext {
     #[inline]
     pub fn clear(&mut self) {
         self.nodes.clear();
+        if let Some(shared) = self.shared_nodes.as_mut() {
+            shared.clear();
+        }
     }
 
     /** Clears both node table and cached posterior ranges when transitioning to a new hand. */
     #[inline]
     pub fn reset_hand(&mut self) {
-        self.nodes.clear();
+        self.clear();
         self.last_opp_reach = None;
         self.last_hero_reach = None;
     }
@@ -313,6 +383,16 @@ impl SubgameSolver {
         dynamic_iters.clamp(min_bound, max_bound)
     }
 
+    /** Solves subgame rooted at the given request state into a fixed action array without allocating. */
+    pub fn solve_arr<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
+        &self,
+        req: &SubgameRequest<'_>,
+        history: &H,
+        ctx: Option<&mut SubgameContext>,
+    ) -> [f64; HOLDEM_NUM_ACTIONS] {
+        self.solve_with_source_arr::<H, RefStrategyMap<'_, Vec<f64>>>(req, history, None, ctx)
+    }
+
     /** Solves subgame rooted at the given request state without an external strategy table. */
     pub fn solve<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
         &self,
@@ -320,20 +400,20 @@ impl SubgameSolver {
         history: &H,
         ctx: Option<&mut SubgameContext>,
     ) -> Vec<f64> {
-        self.solve_with_strategy::<H, Vec<f64>>(req, history, None, ctx)
+        self.solve_arr(req, history, ctx).to_vec()
     }
 
-    /** Solves subgame with optional blueprint-informed reach ranges and `AsRef<[f64]>` strategy table. */
-    pub fn solve_with_strategy<
+    /** Solves subgame with optional blueprint-informed reach ranges from any `StrategySource`. */
+    pub fn solve_with_source_arr<
         H: crate::cfr::abstraction::HistoryActions + ?Sized,
-        V: AsRef<[f64]> + Sync,
+        S: StrategySource + ?Sized,
     >(
         &self,
         req: &SubgameRequest<'_>,
         history: &H,
-        strategy_map: Option<&HashMap<String, V>>,
+        strategy_source: Option<&S>,
         ctx: Option<&mut SubgameContext>,
-    ) -> Vec<f64> {
+    ) -> [f64; HOLDEM_NUM_ACTIONS] {
         let mut local_ctx;
         let ctx = match ctx {
             Some(c) => c,
@@ -349,7 +429,7 @@ impl SubgameSolver {
 
         let (remaining_deck, board_only_deck) = build_subgame_decks(req.hole, req.board);
         if remaining_deck.len() < 2 {
-            let mut uniform = vec![0.0; HOLDEM_NUM_ACTIONS];
+            let mut uniform = [0.0; HOLDEM_NUM_ACTIONS];
             uniform[CALL_CHECK as usize] = 1.0;
             return uniform;
         }
@@ -358,7 +438,7 @@ impl SubgameSolver {
         let (reach_dist, hero_reach) = build_reach_ranges(
             req,
             history,
-            strategy_map,
+            strategy_source,
             &remaining_deck,
             &board_only_deck,
             ctx,
@@ -387,7 +467,7 @@ impl SubgameSolver {
         };
         let eff_stack_bb = self.stack_size / BIG_BLIND.max(1);
         let blueprint_root_opt = lookup_blueprint_root(
-            strategy_map,
+            strategy_source,
             req.hole,
             req.board,
             req.round,
@@ -430,115 +510,477 @@ impl SubgameSolver {
             eff_threads: self.threads.min(available_threads),
             seed,
         };
-        let solved_strategy = self.run_cfr_iterations(
-            &iter_ctx,
-            &run_params,
-            blueprint_root_opt.as_deref(),
-            &mut ctx.nodes,
-            &mut rng,
-        );
-
-        let (to_call, pot, legal) = build_root_legal_actions(
+        let (to_call, pot, legal_buf, legal_len) = build_root_legal_actions(
             req.contributions,
             req.my_player,
+            req.round,
             eff_stack,
             req.raises_this_round,
         );
+        if req.round == ROUND_RIVER
+            && req.board.len() == NUM_COMMUNITY_CARDS
+            && let Some(exact) = solve_exact_river(
+                &iter_ctx,
+                run_params.opp_prior_bias,
+                run_params.opp_profile,
+                blueprint_root_opt.as_ref(),
+                effective_iterations,
+            )
+        {
+            return finalize_root_strategy(
+                Some(exact.root_strategy),
+                blueprint_root_opt.as_ref(),
+                &iter_ctx,
+                to_call,
+                pot,
+                &exact.root_legal[..exact.root_legal_len],
+                true,
+            );
+        }
+
+        let solved_strategy = self.run_cfr_iterations(
+            &iter_ctx,
+            &run_params,
+            blueprint_root_opt.as_ref(),
+            ctx,
+            &mut rng,
+        );
+
         finalize_root_strategy(
             solved_strategy,
-            blueprint_root_opt.as_deref(),
+            blueprint_root_opt.as_ref(),
             &iter_ctx,
             to_call,
             pot,
-            &legal,
+            &legal_buf[..legal_len],
+            false,
         )
+    }
+
+    /** Solves subgame with optional blueprint-informed reach ranges into a fixed stack array. */
+    pub fn solve_with_strategy_arr<
+        H: crate::cfr::abstraction::HistoryActions + ?Sized,
+        V: AsRef<[f64]> + Sync,
+    >(
+        &self,
+        req: &SubgameRequest<'_>,
+        history: &H,
+        strategy_map: Option<&HashMap<String, V>>,
+        ctx: Option<&mut SubgameContext>,
+    ) -> [f64; HOLDEM_NUM_ACTIONS] {
+        let adapted = strategy_map.map(RefStrategyMap);
+        self.solve_with_source_arr(req, history, adapted.as_ref(), ctx)
+    }
+
+    /** Solves subgame with optional blueprint-informed reach ranges and `AsRef<[f64]>` strategy table. */
+    pub fn solve_with_strategy<
+        H: crate::cfr::abstraction::HistoryActions + ?Sized,
+        V: AsRef<[f64]> + Sync,
+    >(
+        &self,
+        req: &SubgameRequest<'_>,
+        history: &H,
+        strategy_map: Option<&HashMap<String, V>>,
+        ctx: Option<&mut SubgameContext>,
+    ) -> Vec<f64> {
+        self.solve_with_strategy_arr(req, history, strategy_map, ctx)
+            .to_vec()
+    }
+
+    fn run_worker_iterations<S: SubgameNodeStore>(
+        &self,
+        iter_ctx: &SubgameIterContext<'_>,
+        params: &SubgameRunParams,
+        num_iters: usize,
+        player_offset: usize,
+        mut store: S,
+        rng: &mut SmallRng,
+    ) {
+        let need_river_buckets = iter_ctx.round >= ROUND_TURN || params.effective_max_depth >= 2;
+        let burn_in = if num_iters >= 20 { num_iters / 5 } else { 0 };
+        for iter_idx in 0..num_iters {
+            let updating_player = (iter_idx + player_offset) % 2;
+            let sample_hero_from_range =
+                updating_player != iter_ctx.my_player || ((iter_idx / 2) % 2) == 1;
+            let (game, precomputed_buckets, precomputed_ext_river) =
+                build_iteration_state(iter_ctx, sample_hero_from_range, need_river_buckets, rng);
+            let weight = if iter_idx >= burn_in {
+                (iter_idx - burn_in + 1) as f64
+            } else {
+                0.0
+            };
+
+            let traversal_ctx = TraversalCtx {
+                start_round: iter_ctx.round,
+                effective_max_depth: params.effective_max_depth,
+                root_hash: params.root_hash,
+                my_player: iter_ctx.my_player,
+                opp_prior_bias: params.opp_prior_bias,
+                opp_profile: params.opp_profile,
+                updating_player,
+                weight,
+                precomputed_buckets,
+                precomputed_ext_river,
+            };
+            self.cfr_traverse(&game, &traversal_ctx, &mut store, rng);
+        }
     }
 
     fn run_cfr_iterations(
         &self,
         iter_ctx: &SubgameIterContext<'_>,
         params: &SubgameRunParams,
-        blueprint_root_opt: Option<&[f64]>,
-        nodes: &mut HashMap<u64, InfosetNode>,
+        blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
+        ctx: &mut SubgameContext,
         rng: &mut SmallRng,
-    ) -> Option<Vec<f64>> {
+    ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
         /* Run local CFR+ iterations:
          * - When updating Opponent: always sample Hero from hero_reach (no hole-card leak!).
          * - When updating Hero: alternate exact *hole (dense root convergence) and hero_reach. */
-        if params.eff_threads > 1 && params.effective_iterations >= 200 {
+        if params.eff_threads > 1 && params.effective_iterations >= 600 {
             let num_threads = params.eff_threads.min(8);
             let iters_per_thread = params.effective_iterations.div_ceil(num_threads);
-            let shared_nodes: DashMap<u64, InfosetNode> =
-                DashMap::with_capacity_and_shard_amount(512, 64);
+            let shared_nodes = ctx.shared_nodes.get_or_insert_with(|| {
+                DashMap::with_capacity_and_hasher_and_shard_amount(512, BuildIdentityHasher, 64)
+            });
 
             if let Some(bp_probs) = blueprint_root_opt {
                 shared_nodes.insert(params.root_hash, make_warm_root(bp_probs));
             }
 
+            let shared_ref: &SharedSubgameNodeMap = shared_nodes;
             (0..num_threads).into_par_iter().for_each(|t_id| {
                 let t_seed = params
                     .seed
                     .wrapping_add((t_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
                     .wrapping_add(0x517c_c1b7_2722_0a95);
                 let mut t_rng = SmallRng::seed_from_u64(t_seed);
-
-                for iter_idx in 0..iters_per_thread {
-                    let updating_player = (iter_idx + t_id) % 2;
-                    let sample_hero_from_range =
-                        updating_player != iter_ctx.my_player || ((iter_idx / 2) % 2) == 1;
-                    let (game, precomputed_buckets, precomputed_ext_river) =
-                        build_iteration_state(iter_ctx, sample_hero_from_range, &mut t_rng);
-
-                    let ctx = TraversalCtx {
-                        start_round: iter_ctx.round,
-                        effective_max_depth: params.effective_max_depth,
-                        root_hash: params.root_hash,
-                        my_player: iter_ctx.my_player,
-                        opp_prior_bias: params.opp_prior_bias,
-                        opp_profile: params.opp_profile,
-                        updating_player,
-                        weight: (iter_idx + 1) as f64,
-                        precomputed_buckets,
-                        precomputed_ext_river,
-                    };
-                    self.cfr_shared(&game, &ctx, &shared_nodes, &mut t_rng);
-                }
+                self.run_worker_iterations(
+                    iter_ctx,
+                    params,
+                    iters_per_thread,
+                    t_id,
+                    shared_ref,
+                    &mut t_rng,
+                );
             });
 
-            shared_nodes
+            shared_ref
                 .get(&params.root_hash)
-                .map(|n| n.value().get_average_strategy())
+                .map(|n| n.value().get_average_strategy_arr())
         } else {
             if let Some(bp_probs) = blueprint_root_opt {
-                nodes.insert(params.root_hash, make_warm_root(bp_probs));
+                ctx.nodes.insert(params.root_hash, make_warm_root(bp_probs));
             }
-
-            for iter_idx in 0..params.effective_iterations {
-                let updating_player = iter_idx % 2;
-                let sample_hero_from_range =
-                    updating_player != iter_ctx.my_player || ((iter_idx / 2) % 2) == 1;
-                let (game, precomputed_buckets, precomputed_ext_river) =
-                    build_iteration_state(iter_ctx, sample_hero_from_range, rng);
-
-                let ctx = TraversalCtx {
-                    start_round: iter_ctx.round,
-                    effective_max_depth: params.effective_max_depth,
-                    root_hash: params.root_hash,
-                    my_player: iter_ctx.my_player,
-                    opp_prior_bias: params.opp_prior_bias,
-                    opp_profile: params.opp_profile,
-                    updating_player,
-                    weight: (iter_idx + 1) as f64,
-                    precomputed_buckets,
-                    precomputed_ext_river,
-                };
-                self.cfr_local(&game, &ctx, nodes, rng);
-            }
-            nodes
+            self.run_worker_iterations(
+                iter_ctx,
+                params,
+                params.effective_iterations,
+                0,
+                &mut ctx.nodes,
+                rng,
+            );
+            ctx.nodes
                 .get(&params.root_hash)
-                .map(super::super::node::InfosetNode::get_average_strategy)
+                .map(super::super::node::InfosetNode::get_average_strategy_arr)
         }
     }
+
+    /** Evaluates empirical counterfactual best-response gap at the subgame root after solving. */
+    pub fn evaluate_root_convergence<
+        H: crate::cfr::abstraction::HistoryActions + ?Sized,
+        S: StrategySource + ?Sized,
+    >(
+        &self,
+        req: &SubgameRequest<'_>,
+        history: &H,
+        strategy_source: Option<&S>,
+        ctx: Option<&mut SubgameContext>,
+    ) -> SubgameExploitabilityReport {
+        const EVAL_SAMPLES: usize = 512;
+
+        let mut local_ctx;
+        let ctx_ref = match ctx {
+            Some(c) => c,
+            None => {
+                local_ctx = SubgameContext::new();
+                &mut local_ctx
+            }
+        };
+
+        let saved_opp_reach = ctx_ref.last_opp_reach.clone();
+        let saved_hero_reach = ctx_ref.last_hero_reach.clone();
+        let effective_iterations = self.compute_budget(req.round, req.contributions, req.my_player);
+        let eff_stack = self
+            .stack_size
+            .max(req.contributions[0])
+            .max(req.contributions[1]);
+        let (to_call, pot, _legal_buf, _legal_len) = build_root_legal_actions(
+            req.contributions,
+            req.my_player,
+            req.round,
+            eff_stack,
+            req.raises_this_round,
+        );
+        let hist_rounds = extract_hist_rounds(history);
+        let opp_prior_bias = compute_opp_prior_bias(req.opp_vpip, req.opp_pfr);
+
+        if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {
+            let solve_start = std::time::Instant::now();
+            ctx_ref.clear();
+            let (remaining_deck, board_only_deck) = build_subgame_decks(req.hole, req.board);
+            if remaining_deck.len() < 2 {
+                return SubgameExploitabilityReport {
+                    iterations: effective_iterations,
+                    solve_ms: solve_start.elapsed().as_secs_f64() * 1_000.0,
+                    ..Default::default()
+                };
+            }
+            let (reach_dist, hero_reach) = build_reach_ranges(
+                req,
+                history,
+                strategy_source,
+                &remaining_deck,
+                &board_only_deck,
+                ctx_ref,
+            );
+            let cur_round_act_len = history
+                .actions_in_round((req.round.saturating_sub(1)) as usize)
+                .len();
+            ctx_ref.last_opp_reach = Some(reach_dist.to_cached_reach_at_action(
+                req.round,
+                1 - req.my_player,
+                req.board,
+                cur_round_act_len,
+            ));
+            ctx_ref.last_hero_reach = Some(hero_reach.to_cached_reach_at_action(
+                req.round,
+                req.my_player,
+                req.board,
+                cur_round_act_len,
+            ));
+            let eff_stack_bb = self.stack_size / BIG_BLIND.max(1);
+            let blueprint_root_opt = lookup_blueprint_root(
+                strategy_source,
+                req.hole,
+                req.board,
+                req.round,
+                history,
+                eff_stack_bb,
+            );
+            let iter_ctx = SubgameIterContext {
+                hole: &req.hole,
+                board: req.board,
+                round: req.round,
+                hist_rounds: &hist_rounds,
+                contributions: req.contributions,
+                raises_this_round: req.raises_this_round,
+                my_player: req.my_player,
+                stack_size: eff_stack,
+                board_only_deck: &board_only_deck,
+                reach_dist: &reach_dist,
+                hero_reach_opt: Some(&hero_reach),
+            };
+            if let Some(exact) = solve_exact_river(
+                &iter_ctx,
+                opp_prior_bias,
+                req.opp_profile,
+                blueprint_root_opt.as_ref(),
+                effective_iterations,
+            ) {
+                let legal = &exact.root_legal[..exact.root_legal_len];
+                let root_probs = finalize_root_strategy(
+                    Some(exact.root_strategy),
+                    blueprint_root_opt.as_ref(),
+                    &iter_ctx,
+                    to_call,
+                    pot,
+                    legal,
+                    true,
+                );
+                let solve_ms = solve_start.elapsed().as_secs_f64() * 1_000.0;
+                let mut best_response_ev_chips = f64::NEG_INFINITY;
+                let mut prob_sum = 0.0f64;
+                for &a in legal {
+                    let ev = exact.root_action_evs[a as usize];
+                    if ev > best_response_ev_chips {
+                        best_response_ev_chips = ev;
+                    }
+                    prob_sum += root_probs[a as usize].max(0.0);
+                }
+                let mut root_ev_chips = 0.0f64;
+                for &a in legal {
+                    let ev = exact.root_action_evs[a as usize];
+                    let w = if prob_sum > 1e-12 {
+                        root_probs[a as usize].max(0.0) / prob_sum
+                    } else {
+                        1.0 / legal.len().max(1) as f64
+                    };
+                    root_ev_chips += w * ev;
+                }
+                let root_regret_bb =
+                    (best_response_ev_chips - root_ev_chips).max(0.0) / BIG_BLIND.max(1) as f64;
+                return SubgameExploitabilityReport {
+                    root_ev_chips,
+                    best_response_ev_chips,
+                    root_regret_bb,
+                    iterations: effective_iterations,
+                    solve_ms,
+                };
+            }
+            /* Restore prior reach state before falling back to generic path */
+            ctx_ref.last_opp_reach = saved_opp_reach.clone();
+            ctx_ref.last_hero_reach = saved_hero_reach.clone();
+        }
+
+        let solve_start = std::time::Instant::now();
+        let root_probs = self.solve_with_source_arr(req, history, strategy_source, Some(ctx_ref));
+        let solve_ms = solve_start.elapsed().as_secs_f64() * 1_000.0;
+
+        let (remaining_deck, board_only_deck) = build_subgame_decks(req.hole, req.board);
+        if remaining_deck.len() < 2 {
+            return SubgameExploitabilityReport {
+                iterations: effective_iterations,
+                solve_ms,
+                ..Default::default()
+            };
+        }
+
+        let eval_ctx_reach = SubgameContext {
+            last_opp_reach: saved_opp_reach,
+            last_hero_reach: saved_hero_reach,
+            ..SubgameContext::new()
+        };
+        let (reach_dist, hero_reach) = build_reach_ranges(
+            req,
+            history,
+            strategy_source,
+            &remaining_deck,
+            &board_only_deck,
+            &eval_ctx_reach,
+        );
+
+        let root_hash = if req.round == ROUND_RIVER {
+            let root_ext = postflop_extended_bucket(&req.hole, req.board) as u8;
+            hash_holdem_infoset_key_with_bucket(&req.hole, root_ext, req.round, history)
+        } else {
+            hash_holdem_infoset_key(&req.hole, req.board, req.round, history)
+        };
+        let available_threads =
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let eff_threads = self.threads.min(available_threads);
+        let root_pot = req.contributions[0] + req.contributions[1];
+        let effective_max_depth = if req.round == ROUND_FLOP && root_pot < BIG_BLIND * 8 {
+            self.max_depth_streets.min(1)
+        } else {
+            self.max_depth_streets
+        };
+        let seed = compute_subgame_seed(req.hole, req.board, req.round, req.contributions);
+        let iter_ctx = SubgameIterContext {
+            hole: &req.hole,
+            board: req.board,
+            round: req.round,
+            hist_rounds: &hist_rounds,
+            contributions: req.contributions,
+            raises_this_round: req.raises_this_round,
+            my_player: req.my_player,
+            stack_size: eff_stack,
+            board_only_deck: &board_only_deck,
+            reach_dist: &reach_dist,
+            hero_reach_opt: Some(&hero_reach),
+        };
+
+        let mut ro_store = if eff_threads > 1 && effective_iterations >= 600 {
+            if let Some(ref shared) = ctx_ref.shared_nodes {
+                ReadOnlySubgameStore::Shared(shared)
+            } else {
+                ReadOnlySubgameStore::Local(&ctx_ref.nodes)
+            }
+        } else {
+            ReadOnlySubgameStore::Local(&ctx_ref.nodes)
+        };
+
+        let mut action_ev_sum = [0.0f64; HOLDEM_NUM_ACTIONS];
+        let mut eval_rng = SmallRng::seed_from_u64(seed ^ 0xA5A5_5A5A_1234_5678);
+        let need_river_buckets = req.round >= ROUND_TURN || effective_max_depth >= 2;
+        let (sample_game0, _, _) =
+            build_iteration_state(&iter_ctx, false, need_river_buckets, &mut eval_rng);
+        let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
+        let legal_len =
+            filter_subgame_legal_actions_buf(&sample_game0, req.my_player, &mut legal_buf);
+        let legal = &legal_buf[..legal_len];
+        if legal.is_empty() {
+            return SubgameExploitabilityReport {
+                iterations: effective_iterations,
+                solve_ms,
+                ..Default::default()
+            };
+        }
+
+        let mut eval_rng = SmallRng::seed_from_u64(seed ^ 0xA5A5_5A5A_1234_5678);
+        for _ in 0..EVAL_SAMPLES {
+            let (game, precomputed_buckets, precomputed_ext_river) =
+                build_iteration_state(&iter_ctx, false, need_river_buckets, &mut eval_rng);
+            let eval_ctx = TraversalCtx {
+                start_round: req.round,
+                effective_max_depth,
+                root_hash,
+                my_player: req.my_player,
+                opp_prior_bias,
+                opp_profile: req.opp_profile,
+                updating_player: req.my_player,
+                weight: 0.0,
+                precomputed_buckets,
+                precomputed_ext_river,
+            };
+            for &a in legal {
+                let next_game = game.apply_action(a);
+                action_ev_sum[a as usize] +=
+                    self.cfr_traverse(&next_game, &eval_ctx, &mut ro_store, &mut eval_rng);
+            }
+        }
+
+        let mut best_response_ev_chips = f64::NEG_INFINITY;
+        let mut prob_sum = 0.0f64;
+        for &a in legal {
+            let ev = action_ev_sum[a as usize] / EVAL_SAMPLES as f64;
+            if ev > best_response_ev_chips {
+                best_response_ev_chips = ev;
+            }
+            prob_sum += root_probs[a as usize].max(0.0);
+        }
+
+        let mut root_ev_chips = 0.0f64;
+        for &a in legal {
+            let ev = action_ev_sum[a as usize] / EVAL_SAMPLES as f64;
+            let w = if prob_sum > 1e-12 {
+                root_probs[a as usize].max(0.0) / prob_sum
+            } else {
+                1.0 / legal.len() as f64
+            };
+            root_ev_chips += w * ev;
+        }
+        let root_regret_bb =
+            (best_response_ev_chips - root_ev_chips).max(0.0) / BIG_BLIND.max(1) as f64;
+
+        SubgameExploitabilityReport {
+            root_ev_chips,
+            best_response_ev_chips,
+            root_regret_bb,
+            iterations: effective_iterations,
+            solve_ms,
+        }
+    }
+}
+
+/** Diagnostic report measuring root convergence and local counterfactual best-response gap. */
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SubgameExploitabilityReport {
+    pub root_ev_chips: f64,
+    pub best_response_ev_chips: f64,
+    pub root_regret_bb: f64,
+    pub iterations: usize,
+    pub solve_ms: f64,
 }
 
 struct SubgameRunParams {
@@ -571,252 +1013,4 @@ fn compute_subgame_seed(
     }
     seed ^= (contributions[0] as u64).wrapping_shl(16) ^ (contributions[1] as u64);
     seed ^ (round as u64).wrapping_shl(32)
-}
-
-fn compute_opp_prior_bias(opp_vpip: Option<f64>, opp_pfr: Option<f64>) -> Option<(f64, f64)> {
-    /* Lightweight node-locking bias (fold_mult, raise_mult) for Opponent child priors */
-    match (opp_vpip, opp_pfr) {
-        (Some(_v), Some(p)) if p > 0.45 => Some((0.75, 1.45)), /* Maniac: folds less, raises more */
-        (Some(v), Some(p)) if v > 0.68 && p < 0.22 => Some((0.65, 0.70)), /* Station: calls more */
-        (Some(v), _) if v < 0.25 => Some((1.40, 0.85)),        /* Nit/Rock: folds more */
-        _ => None,
-    }
-}
-
-fn make_warm_root(bp_probs: &[f64]) -> InfosetNode {
-    let root_node = InfosetNode::new(HOLDEM_NUM_ACTIONS);
-    root_node.accumulate_strategy(bp_probs, 25.0);
-    let init_regrets: Vec<f64> = bp_probs.iter().map(|&p| p * 50.0).collect();
-    root_node.update_regrets_cfr_plus(&init_regrets);
-    root_node
-}
-
-fn build_root_legal_actions(
-    contributions: [i32; 2],
-    my_player: usize,
-    eff_stack: i32,
-    raises_this_round: u8,
-) -> (i32, i32, Vec<u8>) {
-    let opp = 1 - my_player;
-    let to_call = (contributions[opp] - contributions[my_player]).max(0);
-    let pot = contributions[0] + contributions[1];
-    let any_allin = contributions[opp] >= eff_stack || contributions[my_player] >= eff_stack;
-    let mut legal = if any_allin {
-        if to_call > 0 {
-            vec![FOLD, CALL_CHECK]
-        } else {
-            vec![CALL_CHECK]
-        }
-    } else if raises_this_round >= MAX_RAISES_PER_ROUND {
-        if to_call > 0 {
-            vec![FOLD, CALL_CHECK, ALL_IN]
-        } else {
-            vec![CALL_CHECK, ALL_IN]
-        }
-    } else if to_call > 0 {
-        vec![
-            FOLD,
-            CALL_CHECK,
-            RAISE_MIN,
-            RAISE_THIRD_POT,
-            RAISE_HALF_POT,
-            ALL_IN,
-        ]
-    } else {
-        vec![
-            CALL_CHECK,
-            RAISE_MIN,
-            RAISE_THIRD_POT,
-            RAISE_HALF_POT,
-            ALL_IN,
-        ]
-    };
-    if legal.contains(&ALL_IN) && legal.iter().any(|&a| (RAISE_MIN..ALL_IN).contains(&a)) {
-        let rem_stack = (eff_stack - contributions[my_player]).max(0);
-        let rem_after_call = (rem_stack - to_call).max(0);
-        let pot_after_call = pot.max(1) + to_call;
-        if rem_after_call > pot_after_call * 3 {
-            legal.retain(|&a| a != ALL_IN);
-        }
-    }
-    (to_call, pot, legal)
-}
-
-fn apply_safe_resolving(
-    mut solved: Vec<f64>,
-    fallback: &[f64; HOLDEM_NUM_ACTIONS],
-    hole: [Card; 2],
-    board: &[Card],
-    to_call: i32,
-    legal: &[u8],
-) -> Vec<f64> {
-    /* Safe Resolving (Burch et al. 2014): blend solved policy with robust GTO fallback bounds */
-    let current_bucket = postflop_equity_bucket(&hole, board);
-    let is_air_or_board_pair = current_bucket < BUCKET_STRONG_DRAW_MIN
-        || current_bucket == BUCKET_WEAK_PAIR_MIN
-        || current_bucket == 29;
-    if is_air_or_board_pair {
-        solved[ALL_IN as usize] = 0.0;
-        if to_call > 0
-            && (current_bucket < BUCKET_STRONG_DRAW_MIN || current_bucket == BUCKET_WEAK_PAIR_MIN)
-        {
-            for r_act in RAISE_MIN..=ALL_IN {
-                solved[r_act as usize] = 0.0;
-            }
-        }
-    }
-    let (solved_w, fb_w) = if is_air_or_board_pair {
-        if to_call == 0 {
-            (0.65, 0.35)
-        } else {
-            (0.40, 0.60)
-        }
-    } else {
-        (0.88, 0.12)
-    };
-    let mut resolved = vec![0.0f64; HOLDEM_NUM_ACTIONS];
-    let mut sum = 0.0f64;
-    for &a in legal {
-        let idx = a as usize;
-        let val = (solved_w * solved[idx] + fb_w * fallback[idx]).max(0.0);
-        resolved[idx] = val;
-        sum += val;
-    }
-    if sum > 1e-9 {
-        let inv = 1.0 / sum;
-        for &a in legal {
-            resolved[a as usize] *= inv;
-        }
-    }
-    resolved
-}
-
-fn lookup_blueprint_root<H: crate::cfr::abstraction::HistoryActions + ?Sized, V: AsRef<[f64]>>(
-    strategy_map: Option<&HashMap<String, V>>,
-    hole: [Card; 2],
-    board: &[Card],
-    round: u8,
-    history: &H,
-    eff_stack_bb: i32,
-) -> Option<Vec<f64>> {
-    strategy_map.and_then(|smap| {
-        crate::cfr::fallback::lookup_strategy_hierarchical_owned_with_stack(
-            |k| smap.get(k).map(|v| v.as_ref().to_vec()),
-            &hole,
-            board,
-            round,
-            history,
-            eff_stack_bb,
-        )
-    })
-}
-
-fn finalize_root_strategy(
-    solved_strategy: Option<Vec<f64>>,
-    blueprint_root_opt: Option<&[f64]>,
-    iter_ctx: &SubgameIterContext<'_>,
-    to_call: i32,
-    pot: i32,
-    legal: &[u8],
-) -> Vec<f64> {
-    let fallback = if let Some(bp) = blueprint_root_opt {
-        let mut arr = [0.0f64; HOLDEM_NUM_ACTIONS];
-        for (i, &v) in bp.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
-            arr[i] = v;
-        }
-        arr
-    } else {
-        crate::cfr::fallback::get_holdem_fallback_strategy(&crate::cfr::fallback::FallbackRequest {
-            hole: *iter_ctx.hole,
-            board: iter_ctx.board,
-            round: iter_ctx.round,
-            to_call,
-            pot,
-            legal,
-            ..Default::default()
-        })
-    };
-
-    if let Some(solved) = solved_strategy {
-        apply_safe_resolving(
-            solved,
-            &fallback,
-            *iter_ctx.hole,
-            iter_ctx.board,
-            to_call,
-            legal,
-        )
-    } else {
-        fallback.to_vec()
-    }
-}
-
-fn build_subgame_decks(hole: [Card; 2], board: &[Card]) -> (Vec<Card>, Vec<Card>) {
-    let remaining_deck = ALL_52_CARDS
-        .iter()
-        .copied()
-        .filter(|c| !hole.contains(c) && !board.contains(c))
-        .collect();
-    let board_only_deck = ALL_52_CARDS
-        .iter()
-        .copied()
-        .filter(|c| !board.contains(c))
-        .collect();
-    (remaining_deck, board_only_deck)
-}
-
-fn build_reach_ranges<H, V>(
-    req: &SubgameRequest<'_>,
-    history: &H,
-    strategy_map: Option<&HashMap<String, V>>,
-    remaining_deck: &[Card],
-    board_only_deck: &[Card],
-    ctx: &SubgameContext,
-) -> (OpponentReachDistribution, OpponentReachDistribution)
-where
-    H: crate::cfr::abstraction::HistoryActions + ?Sized,
-    V: AsRef<[f64]>,
-{
-    let reach_dist = OpponentReachDistribution::build_with_prior(
-        &ReachRequest {
-            remaining_deck,
-            board: req.board,
-            round: req.round,
-            target_player: Some(1 - req.my_player),
-            active_player: Some(req.my_player),
-            opp_vpip: req.opp_vpip,
-            opp_pfr: req.opp_pfr,
-            opp_aggression: req.opp_aggression,
-        },
-        history,
-        strategy_map,
-        ctx.last_opp_reach.as_ref(),
-    );
-    let hero_reach = OpponentReachDistribution::build_with_prior(
-        &ReachRequest {
-            remaining_deck: board_only_deck,
-            board: req.board,
-            round: req.round,
-            target_player: Some(req.my_player),
-            active_player: Some(req.my_player),
-            opp_vpip: None,
-            opp_pfr: None,
-            opp_aggression: None,
-        },
-        history,
-        strategy_map,
-        ctx.last_hero_reach.as_ref(),
-    );
-    (reach_dist, hero_reach)
-}
-
-fn extract_hist_rounds<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
-    history: &H,
-) -> [crate::game::holdem::RoundHistory; NUM_ROUNDS] {
-    [
-        crate::game::holdem::RoundHistory::from_slice(history.actions_in_round(0)),
-        crate::game::holdem::RoundHistory::from_slice(history.actions_in_round(1)),
-        crate::game::holdem::RoundHistory::from_slice(history.actions_in_round(2)),
-        crate::game::holdem::RoundHistory::from_slice(history.actions_in_round(3)),
-    ]
 }

@@ -1,17 +1,20 @@
 use super::{board, hole};
-use lil_poker_mccfr::cfr::abstraction::{
-    nash_open_push_max_bb, postflop_equity_bucket, preflop_bucket,
+use lil_poker_mccfr::{
+    cfr::{
+        DecisionTrace, GuardId, OpponentTracker, StrategyLookupIndex, SubgameContext,
+        SubgameSolver,
+        abstraction::{nash_open_push_max_bb, postflop_equity_bucket, preflop_bucket},
+    },
+    game::{
+        config::{RAISE_HALF_POT, RAISE_THIRD_POT},
+        holdem::{ALL_IN, CALL_CHECK, Card, FOLD, NUM_ROUNDS, RAISE_MIN, RoundHistory},
+    },
+    live::{
+        ActionTranslationBlend, LiveDecisionRequest, decide_action, decide_action_traced,
+        derive_legal_actions, parse_live_state,
+    },
 };
-use lil_poker_mccfr::cfr::fallback::StrategyLookupIndex;
-use lil_poker_mccfr::cfr::opponent_model::{DecisionTrace, GuardId, OpponentTracker};
-use lil_poker_mccfr::cfr::subgame::{SubgameContext, SubgameSolver};
-use lil_poker_mccfr::game::config::{RAISE_HALF_POT, RAISE_THIRD_POT};
-use lil_poker_mccfr::game::holdem::{
-    ALL_IN, CALL_CHECK, Card, FOLD, NUM_ROUNDS, RAISE_MIN, RoundHistory,
-};
-use lil_poker_mccfr::live::decision::{LiveDecisionRequest, decide_action, decide_action_traced};
-use lil_poker_mccfr::live::protocol::ActionTranslationBlend;
-use lil_poker_mccfr::live::state::derive_legal_actions;
+use serde_json::json;
 use std::collections::HashMap;
 
 fn legal_list(acts: &[&str]) -> Vec<String> {
@@ -396,4 +399,54 @@ fn test_live_decision_pseudo_harmonic_linear_interpolation() {
             assert_eq!(act, exp_act, "low_weight {low_weight}");
         }
     }
+}
+
+#[test]
+fn test_decision_seat_position_and_pot_odds_bps() {
+    let tracker = OpponentTracker::new();
+    let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let legal = legal_list(&["fold", "call", "raise"]);
+
+    let mut req = base_req(hole("As Kd"), &[], &legal, 1000, 500);
+    let (_, _, tr_facing) = decide_action_traced(&req, &strategy_map, &tracker, None);
+    assert_eq!(tr_facing.pot_odds_bps, 3333);
+
+    req.to_call = 0;
+    let (_, _, tr_free) = decide_action_traced(&req, &strategy_map, &tracker, None);
+    assert_eq!(tr_free.pot_odds_bps, 0);
+
+    let payload = json!({
+        "phase": "Preflop",
+        "pot": 150,
+        "current_bet": 100,
+        "big_blind": 100,
+        "small_blind": 50,
+        "dealer_seat": 5,
+        "active_player_id": "hero",
+        "players": [
+            { "id": "p_sb", "seat": 0, "name": "SB", "bet": 50, "chips": 9950, "is_small_blind": true },
+            { "id": "p_bb", "seat": 1, "name": "BB", "bet": 100, "chips": 9900, "is_big_blind": true },
+            { "id": "hero", "seat": 2, "name": "Hero", "hole": ["Kd", "Tc"], "bet": 0, "chips": 10000 },
+            { "id": "p_mp", "seat": 3, "name": "MP", "bet": 0, "chips": 10000 },
+            { "id": "p_co", "seat": 4, "name": "CO", "bet": 0, "chips": 10000 },
+            { "id": "p_btn", "seat": 5, "name": "BTN", "bet": 0, "chips": 10000 }
+        ],
+        "legal_actions": ["fold", "call", "raise"]
+    });
+    let snap = parse_live_state(&payload, "hero").expect("parse 6-max seat_position");
+    assert_eq!(snap.seat_position, 0);
+
+    let mut utg_req = base_req(
+        snap.hole,
+        &snap.board,
+        &snap.legal_actions,
+        snap.pot,
+        snap.to_call,
+    );
+    utg_req.active_opponents = snap.active_opponents;
+    utg_req.seat_position = Some(snap.seat_position);
+    utg_req.my_chips = snap.my_chips;
+    let (act, _, tr_utg) = decide_action_traced(&utg_req, &strategy_map, &tracker, None);
+    assert_eq!(act, "fold");
+    assert!(tr_utg.guard_reasons.contains(GuardId::MultiwayAdapt));
 }
