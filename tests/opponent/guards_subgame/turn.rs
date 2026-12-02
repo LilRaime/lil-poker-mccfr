@@ -135,6 +135,24 @@ fn test_subgame_turn_shove_and_overbet_folds() {
             &CALL_HEAVY,
             "Bottom pair must fold to turn all-in at 26.9% pot odds",
         ),
+        (
+            Spot::post("Ad 6h", "8d As 5c 2s")
+                .pot(5000, 10000)
+                .stacks(200, 6000),
+            &neutral,
+            &LEGAL_FULL,
+            &CALL_HEAVY,
+            "Weak-kicker Top Pair without redraw must fold to giant Turn raise in bloated pot",
+        ),
+        (
+            Spot::post("5c 9c", "7c Kc 2d Th")
+                .pot(1332, 3600)
+                .stacks(200, 8000),
+            &neutral,
+            &LEGAL_FULL,
+            &CALL_HEAVY,
+            "Non-nut Turn flush draw facing >= 6 BB raise at 27% pot odds must fold",
+        ),
     ];
 
     for (spot, tracker, legal, probs, msg) in cases {
@@ -235,6 +253,26 @@ fn test_subgame_turn_caps_and_pot_control() {
             &PROBS_OPEN_JAM,
             ALL_IN,
             "Turn OESD on paired board must cap open-jam ALL_IN",
+        ),
+        (
+            Spot::post("Ad 6h", "8d As 5c 2s")
+                .pot(0, 1600)
+                .stacks(200, 9000),
+            &neutral,
+            &LEGAL_OPEN,
+            &OVERBET_HEAVY,
+            RAISE_HALF_POT,
+            "Dry weak-kicker Top Pair must cap 135% Turn overbet RAISE_HALF_POT",
+        ),
+        (
+            Spot::post("Qd 4h", "9d 8s Qh 7c")
+                .pot(0, 1200)
+                .stacks(150, 9000),
+            &neutral,
+            &LEGAL_OPEN,
+            &OVERBET_HEAVY,
+            RAISE_HALF_POT,
+            "Vulnerable weak-kicker Top Pair must cap 135% Turn overbet RAISE_HALF_POT",
         ),
     ];
 

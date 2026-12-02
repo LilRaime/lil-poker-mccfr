@@ -442,6 +442,19 @@ fn test_river_paired_two_pair_reraise_cap_and_heavy_overbet_mid_pair_fold() {
         tr_4th.guard_reasons
     );
 
+    /* Vulnerable non-top Two Pair on 3-flush river folds to >= 2x pot overbet-raise */
+    let s_vuln_2p = Spot::post("Qd 6h", "Qh 6c As 5c 9c")
+        .pot(4053, 5929)
+        .stacks(150, 5000)
+        .subgame();
+    assert_eq!(s_vuln_2p.bucket, 59);
+    let (act_2p, tr_2p) = s_vuln_2p.once(&neutral, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_2p == FOLD && tr_2p.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Vulnerable Two Pair on 3-flush river facing >= 2x pot raise must fold (act={act_2p}, reasons={:?})",
+        tr_2p.guard_reasons
+    );
+
     /* 4. Connected paired-board River Trips in subgame maintains strong value-betting floor */
     let s_trips = Spot::post("6h 9h", "Td Js 4d 9c 9s")
         .pot(0, 1200)

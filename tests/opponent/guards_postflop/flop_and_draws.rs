@@ -276,6 +276,15 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         r_gs.contains(GuardId::OverbetBluffCatch) && c_gs[CALL_CHECK as usize] >= 25,
         "Flop gutshot facing 1.5x overbet vs overbet spammer must rescue calls ({c_gs:?}, {r_gs:?})"
     );
+    let (act_air, tr_air) = Spot::post("Ac 5c", "Qd 8s Jd")
+        .pot(1500, 2500)
+        .stacks(150, 9000)
+        .once(&overbet, &call_heavy, &LEGAL_FULL, &mut rng);
+    assert_eq!(
+        act_air, FOLD,
+        "Pure Ace-high air without any draw facing 150% flop overbet must fold even vs overbet bluffer (reasons: {:?})",
+        tr_air.guard_reasons
+    );
 }
 
 #[test]

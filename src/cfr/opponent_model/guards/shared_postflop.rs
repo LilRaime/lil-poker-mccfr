@@ -5,8 +5,8 @@ use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{action_idx, first_action_idx, force_action, zero_and_sum};
 use crate::{
     cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TRIPS_MIN,
-        BUCKET_WEAK_PAIR_MIN, PostflopBucket, detect_draws_detailed,
+        BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
+        BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, detect_draws_detailed,
     },
     game::{
         config::{
@@ -125,6 +125,8 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_draw_odds_fold(
     } else if pb.as_u8() >= PostflopBucket::FLUSH_OESD_DRAW_MIN {
         if ctx.profile.is_overbet_bluffer {
             ctx.tuning.turn_draw_fold_pot_odds_min
+        } else if pb.as_u8() <= PostflopBucket::NON_NUT_DRAW_MAX && ctx.to_call >= ctx.bb * 6 {
+            0.24
         } else {
             0.28
         }
@@ -323,6 +325,21 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
                     changed = true;
                 }
                 probs[c_i] = new_c;
+            }
+        }
+    } else if ctx.round == ROUND_TURN
+        && pb.in_range(BUCKET_TOP_PAIR_MIN as u8, PostflopBucket::DRY_WEAK_TOP_PAIR)
+        && !ctx.profile.is_passive_station
+    {
+        let overbet_w = zero_and_sum(probs, ctx.legal_actions, |a| {
+            a == RAISE_HALF_POT || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
+        });
+        if overbet_w > 0.0 {
+            changed = true;
+            if let Some(t_i) =
+                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
+            {
+                probs[t_i] += overbet_w;
             }
         }
     }

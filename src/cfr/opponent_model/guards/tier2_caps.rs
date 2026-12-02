@@ -91,8 +91,9 @@ impl OpponentTracker {
                             && pb.is_air_or_weak_draw()
                             && (ctx.my_chips <= 0 || ctx.to_call * 5 < ctx.my_chips))
                         || (ctx.profile.is_overbet_bluffer
-                            && pb.as_u8() >= PostflopBucket::STRONG_ACE_KING_MIN
-                            && ctx.pot_odds <= 0.40
+                            && ((pb.as_u8() >= PostflopBucket::STRONG_ACE_KING_MIN
+                                && ctx.pot_odds <= 0.32)
+                                || (ctx.bucket >= 13 && ctx.pot_odds <= 0.34))
                             && (ctx.my_chips <= 0 || ctx.to_call * 4 < ctx.my_chips)));
                 let overpriced = !is_flop_small_overcard_float
                     && ((ctx.round < ROUND_RIVER

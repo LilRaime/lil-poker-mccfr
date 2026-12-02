@@ -7,8 +7,8 @@ use super::guards::{
 use super::tracker::OpponentTracker;
 use crate::{
     cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN,
-        PostflopBucket, preflop_strength_tier,
+        BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_DRAW_MIN,
+        BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
@@ -262,9 +262,13 @@ impl OpponentTracker {
             BUCKET_STRONG_DRAW_MIN
         };
         let min_flop_catch_b = if heavy_flop_shove { 37 } else { 29 };
+        let min_flop_float_b = if ctx.pot_odds <= 0.32 {
+            PostflopBucket::STRONG_ACE_KING_MIN as usize
+        } else {
+            BUCKET_WEAK_DRAW_MIN
+        };
         let is_flop_overbet_float = !heavy_flop_shove
-            && (PostflopBucket::STRONG_ACE_KING_MIN as usize..BUCKET_WEAK_PAIR_MIN)
-                .contains(&ctx.bucket)
+            && (min_flop_float_b..BUCKET_WEAK_PAIR_MIN).contains(&ctx.bucket)
             && ctx.to_call <= ctx.bb * 12
             && ctx.pot_odds <= 0.40
             && (ctx.my_chips == 0 || ctx.to_call * 4 < ctx.my_chips)
