@@ -3,13 +3,12 @@ use lil_poker_mccfr::{
     game::{
         card::{Card as LeducCard, Rank as LeducRank, Suit as LeducSuit},
         config::{
-            BIG_BLIND, PREFLOP_OPEN_MIN_TOTAL, RAISE_HALF_POT_FLOOR_RIVER,
-            RAISE_HALF_POT_FLOOR_TURN, RAISE_MIN_AMT, RAISE_THIRD_POT_FLOOR, SMALL_BLIND,
-            STACK_SIZE,
+            BIG_BLIND, PREFLOP_OPEN_HALF_TOTAL, PREFLOP_OPEN_MIN_TOTAL, PREFLOP_OPEN_THIRD_TOTAL,
+            ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{
             ALL_IN, CALL_CHECK, Card, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
-            TexasHoldemGame,
+            TexasHoldemGame, compute_action_contribution,
         },
         leduc::LeducGame,
     },
@@ -78,11 +77,7 @@ fn test_holdem_raise_third_pot_and_all_in() {
     assert!(short_legal.contains(&ALL_IN));
 
     let g1 = short_game.apply_action(RAISE_THIRD_POT);
-    let expected_raise = ((SMALL_BLIND + BIG_BLIND) / 3).max(RAISE_THIRD_POT_FLOOR);
-    assert_eq!(
-        g1.contributions[0],
-        SMALL_BLIND + (BIG_BLIND - SMALL_BLIND) + expected_raise
-    );
+    assert_eq!(g1.contributions[0], PREFLOP_OPEN_THIRD_TOTAL);
 
     let g2 = g1.apply_action(ALL_IN);
     assert_eq!(g2.contributions[1], 2000);
@@ -174,13 +169,13 @@ fn test_geometric_street_aware_bet_sizing() {
         "BB (player 1) must act first on Turn"
     );
 
-    /* On Turn: P1 applies RAISE_HALF_POT (polarized 150% pot overbet) */
+    /* On Turn: P1 applies RAISE_HALF_POT (polarized 135% pot overbet) */
     let turn_pot = game.contributions[0] + game.contributions[1];
     let turn_g = game.apply_action(RAISE_HALF_POT);
     assert_eq!(
         turn_g.contributions[1] - game.contributions[1],
-        (turn_pot * 3 / 2).max(RAISE_HALF_POT_FLOOR_TURN),
-        "Turn RAISE_HALF_POT must be 150% pot overbet"
+        (turn_pot * 27 / 20).max(BIG_BLIND),
+        "Turn RAISE_HALF_POT must be 135% pot overbet"
     );
 
     /* P1 and P0 transition to River (round 4) */
@@ -199,7 +194,7 @@ fn test_geometric_street_aware_bet_sizing() {
     let river_bet = river_g.contributions[1] - game.contributions[1];
     assert_eq!(
         river_bet,
-        (river_pot * 3 / 2).max(RAISE_HALF_POT_FLOOR_RIVER),
+        (river_pot * 3 / 2).max(BIG_BLIND),
         "River RAISE_HALF_POT must be 150% pot overbet"
     );
 
@@ -209,6 +204,47 @@ fn test_geometric_street_aware_bet_sizing() {
     assert_eq!(pf_open.contributions[0], 250);
     let pf_3bet = pf_open.apply_action(RAISE_THIRD_POT);
     assert_eq!(pf_3bet.contributions[1], 875);
+
+    /* Strict monotonicity across all preflop/postflop spots (dry & wet, opening & raising) */
+    let cases = [
+        ([50, 100], 0, ROUND_PREFLOP, 0, false),
+        ([250, 100], 1, ROUND_PREFLOP, 1, false),
+        ([250, 875], 0, ROUND_PREFLOP, 2, false),
+        ([600, 600], 1, ROUND_FLOP, 0, false),
+        ([600, 600], 1, ROUND_FLOP, 0, true),
+        ([600, 1000], 0, ROUND_FLOP, 1, false),
+        ([600, 1000], 0, ROUND_FLOP, 1, true),
+        ([1200, 1200], 1, ROUND_TURN, 0, false),
+        ([1200, 2000], 0, ROUND_TURN, 1, false),
+        ([2000, 2000], 1, ROUND_RIVER, 0, false),
+        ([2000, 3200], 0, ROUND_RIVER, 1, false),
+    ];
+    for (contribs, p, round, raises, wet) in cases {
+        let (c_min, _) =
+            compute_action_contribution(RAISE_MIN, contribs, p, round, raises, STACK_SIZE, wet);
+        let (c_third, _) = compute_action_contribution(
+            RAISE_THIRD_POT,
+            contribs,
+            p,
+            round,
+            raises,
+            STACK_SIZE,
+            wet,
+        );
+        let (c_half, _) = compute_action_contribution(
+            RAISE_HALF_POT,
+            contribs,
+            p,
+            round,
+            raises,
+            STACK_SIZE,
+            wet,
+        );
+        assert!(
+            c_min < c_third && c_third < c_half,
+            "Non-monotonic sizing at round={round} raises={raises} wet={wet}: min={c_min}, third={c_third}, half={c_half}"
+        );
+    }
 }
 
 #[test]
@@ -220,14 +256,27 @@ fn test_preflop_2_5bb_open_raise() {
     assert_eq!(game.contributions[0], SMALL_BLIND);
     assert_eq!(game.contributions[1], BIG_BLIND);
 
-    /* P0 opens with RAISE_MIN -> commits exactly 2.5x BB = 250 chips */
+    /* P0 opens with RAISE_MIN -> commits 2.5x BB = 250; THIRD -> 3.0x = 300; HALF -> 3.5x = 350 */
     let g1 = game.apply_action(RAISE_MIN);
     assert_eq!(g1.contributions[0], PREFLOP_OPEN_MIN_TOTAL);
     assert_eq!(g1.contributions[0], 250);
+    assert_eq!(game.apply_action(RAISE_THIRD_POT).contributions[0], 300);
+    assert_eq!(
+        game.apply_action(RAISE_HALF_POT).contributions[0],
+        PREFLOP_OPEN_HALF_TOTAL
+    );
 
-    /* P1 faces 250 chips (diff = 150). P1 3-bets with RAISE_MIN -> 100 + 150 + 200 = 450 chips */
+    /* P1 faces 250 chips: MIN = 3.0x (750), THIRD = 3.5x (875), HALF = 4.25x (1062) */
     let g2 = g1.apply_action(RAISE_MIN);
-    assert_eq!(g2.contributions[1], 250 + RAISE_MIN_AMT);
+    assert_eq!(g2.contributions[1], 750);
+    assert_eq!(g1.apply_action(RAISE_THIRD_POT).contributions[1], 875);
+    assert_eq!(g1.apply_action(RAISE_HALF_POT).contributions[1], 1062);
+
+    /* P0 faces 875 3-bet: MIN = 2.1x (1837), THIRD = 2.4x (2100), HALF = 2.8x (2450) */
+    let g3 = g1.apply_action(RAISE_THIRD_POT);
+    assert_eq!(g3.apply_action(RAISE_MIN).contributions[0], 1837);
+    assert_eq!(g3.apply_action(RAISE_THIRD_POT).contributions[0], 2100);
+    assert_eq!(g3.apply_action(RAISE_HALF_POT).contributions[0], 2450);
 }
 
 #[test]

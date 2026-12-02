@@ -218,7 +218,7 @@ fn test_subgame_child_prior_and_symmetric_hero_reach() {
     ];
     let history = [vec![1u8, 1u8], vec![1u8, 1u8], vec![], vec![]];
 
-    let solver = SubgameSolver::new(80);
+    let solver = SubgameSolver::new(250);
     let mut ctx = SubgameContext::new();
     let probs = solver.solve(
         &SubgameRequest {

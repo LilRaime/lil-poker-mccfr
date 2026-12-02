@@ -2,13 +2,11 @@
 pub use crate::game::config::{
     ALL_IN, BIG_BLIND_F64, CALL_CHECK, DEFAULT_SUBGAME_ITERATIONS, FOLD, HOLDEM_NUM_ACTIONS,
     MAX_ROUND_ACTIONS, NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_EQUITY_BUCKETS, NUM_HOLE_CARDS,
-    NUM_PLAYERS, NUM_PREFLOP_BUCKETS, NUM_RANKS, NUM_ROUNDS, NUM_SUITS, PREFLOP_OPEN_MIN_TOTAL,
-    RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+    NUM_PLAYERS, NUM_PREFLOP_BUCKETS, NUM_RANKS, NUM_ROUNDS, NUM_SUITS, PREFLOP_OPEN_HALF_TOTAL,
+    PREFLOP_OPEN_MIN_TOTAL, PREFLOP_OPEN_THIRD_TOTAL, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
 };
 use crate::game::config::{
-    BIG_BLIND, MAX_RAISES_PER_ROUND, RAISE_HALF_POT_FLOOR_DRY, RAISE_HALF_POT_FLOOR_RIVER,
-    RAISE_HALF_POT_FLOOR_TURN, RAISE_HALF_POT_FLOOR_WET, RAISE_MIN_AMT, RAISE_THIRD_POT_FLOOR,
-    ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+    BIG_BLIND, MAX_RAISES_PER_ROUND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
 };
 
 /** Populates `out` with the legal action codes for the given betting state and returns count. */
@@ -96,70 +94,60 @@ pub fn compute_action_contribution(
     is_wet_flop: bool,
 ) -> (i32, bool) {
     let opp = 1 - current_player;
+    let opp_contrib = contributions[opp];
     let my_contrib = contributions[current_player];
-    let diff = (contributions[opp] - my_contrib).max(0);
+    let diff = (opp_contrib - my_contrib).max(0);
     let pot = contributions[0] + contributions[1];
     let pot_with_call = pot + diff;
+    let legal_min_inc = diff.max(BIG_BLIND);
+    let legal_min_total = opp_contrib + legal_min_inc;
 
-    match action {
-        CALL_CHECK => ((my_contrib + diff).min(stack_cap), false),
-        RAISE_MIN => {
-            let raise_amt = if round == ROUND_PREFLOP && raises_this_round == 0 {
-                /* Preflop initial open-raise: 2.5x BB (250 chips total) */
-                PREFLOP_OPEN_MIN_TOTAL
-                    .saturating_sub(my_contrib + diff)
-                    .max(BIG_BLIND)
-            } else if round == ROUND_PREFLOP {
-                RAISE_MIN_AMT
-            } else if diff > 0 {
-                /* Postflop small bet / thin value / stab: 33% pot */
-                (pot_with_call / 3).max(RAISE_MIN_AMT)
-            } else {
-                (pot_with_call / 3).max(BIG_BLIND)
-            };
-            ((my_contrib + diff + raise_amt).min(stack_cap), true)
-        }
+    if action == CALL_CHECK {
+        return ((my_contrib + diff).min(stack_cap), false);
+    }
+    if action == ALL_IN {
+        return (stack_cap, true);
+    }
+
+    if round == ROUND_PREFLOP {
+        let target_total = match (action, raises_this_round) {
+            (RAISE_MIN, 0) => PREFLOP_OPEN_MIN_TOTAL.max(legal_min_total),
+            (RAISE_THIRD_POT, 0) => PREFLOP_OPEN_THIRD_TOTAL.max(legal_min_total),
+            (RAISE_HALF_POT, 0) => PREFLOP_OPEN_HALF_TOTAL.max(legal_min_total),
+            (RAISE_MIN, 1) => (opp_contrib * 3).max(legal_min_total),
+            (RAISE_THIRD_POT, 1) => (opp_contrib * 7 / 2).max(legal_min_total),
+            (RAISE_HALF_POT, 1) => (opp_contrib * 17 / 4).max(legal_min_total),
+            (RAISE_MIN, _) => (opp_contrib * 21 / 10).max(legal_min_total),
+            (RAISE_THIRD_POT, _) => (opp_contrib * 12 / 5).max(legal_min_total),
+            (RAISE_HALF_POT, _) => (opp_contrib * 14 / 5).max(legal_min_total),
+            _ => unreachable!(),
+        };
+        return (target_total.min(stack_cap), true);
+    }
+
+    let raise_amt = match action {
+        RAISE_MIN => (pot_with_call / 3).max(legal_min_inc),
         RAISE_THIRD_POT => {
-            let raise_amt = if round == ROUND_PREFLOP && raises_this_round == 0 {
-                (pot_with_call / 3).max(RAISE_THIRD_POT_FLOOR)
-            } else if round == ROUND_PREFLOP {
-                /* Preflop 3-bet / re-raise target: 3.5x opponent bet */
-                let target_total = contributions[opp] * 7 / 2;
-                target_total
-                    .saturating_sub(my_contrib + diff)
-                    .max(RAISE_THIRD_POT_FLOOR)
-            } else if diff > 0 {
-                /* Postflop raise: 60% pot */
-                (pot_with_call * 3 / 5).max(RAISE_THIRD_POT_FLOOR)
+            if round == ROUND_FLOP && !is_wet_flop {
+                (pot_with_call * 2 / 3).max(legal_min_inc)
             } else {
-                /* Postflop standard c-bet / barrel: 60% pot */
-                (pot_with_call * 3 / 5).max(BIG_BLIND * 2)
-            };
-            ((my_contrib + diff + raise_amt).min(stack_cap), true)
+                (pot_with_call * 3 / 4).max(legal_min_inc)
+            }
         }
         RAISE_HALF_POT => {
-            let is_wet = round == ROUND_FLOP && is_wet_flop;
-            let raise_amt = if round == ROUND_RIVER {
-                /* River: Polarized 150% pot overbet */
-                (pot_with_call * 3 / 2).max(RAISE_HALF_POT_FLOOR_RIVER)
+            if round == ROUND_RIVER {
+                (pot_with_call * 3 / 2).max(legal_min_inc)
             } else if round == ROUND_TURN {
-                /* Turn: Polarized 150% pot overbet for maximum value/semi-bluff pressure */
-                (pot_with_call * 3 / 2).max(RAISE_HALF_POT_FLOOR_TURN)
-            } else if is_wet {
-                /* Flop (wet): 100% pot polarized bet */
-                pot_with_call.max(RAISE_HALF_POT_FLOOR_WET)
-            } else if round == ROUND_FLOP {
-                /* Flop (dry): 75% pot bet */
-                (pot_with_call * 3 / 4).max(RAISE_HALF_POT_FLOOR_DRY)
+                (pot_with_call * 27 / 20).max(legal_min_inc)
+            } else if round == ROUND_FLOP && is_wet_flop {
+                (pot_with_call * 11 / 10).max(legal_min_inc)
             } else {
-                /* Preflop large bet: 50% pot */
-                (pot_with_call / 2).max(RAISE_HALF_POT_FLOOR_DRY)
-            };
-            ((my_contrib + diff + raise_amt).min(stack_cap), true)
+                pot_with_call.max(legal_min_inc)
+            }
         }
-        ALL_IN => (stack_cap, true),
         _ => unreachable!(),
-    }
+    };
+    ((my_contrib + diff + raise_amt).min(stack_cap), true)
 }
 
 /** Returns true when a street's action sequence has reached a check-check or bet-call closure. */

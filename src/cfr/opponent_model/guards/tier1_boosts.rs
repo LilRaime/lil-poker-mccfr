@@ -51,7 +51,15 @@ impl OpponentTracker {
         let effective_hyper_agg =
             ctx.profile.is_hyper_aggressor && !ctx.is_passive_postflop_aggressor;
         let max_steal_tier = if effective_hyper_agg {
-            if ctx.active_opponents == 1 { 5 } else { 3 }
+            if ctx.active_opponents == 1 {
+                if ctx.profile.is_extreme_shove_bot {
+                    4
+                } else {
+                    5
+                }
+            } else {
+                3
+            }
         } else if ctx.active_opponents == 1 {
             6
         } else if ctx.active_opponents == 2 {
@@ -201,7 +209,9 @@ impl OpponentTracker {
             && (!ctx.profile.is_hyper_aggressor || ctx.is_passive_postflop_aggressor);
         let force_sb_open_tier = ctx.to_call > 0
             && (pf_tier_now <= 4
-                || (pf_tier_now == 5 && ctx.eff_stack_bb > 15)
+                || (pf_tier_now == 5
+                    && ctx.eff_stack_bb > 15
+                    && !ctx.profile.is_extreme_shove_bot)
                 || is_deep_hu_tier6_sb);
         if !(force_sb_open_tier
             || passive_mass > 0.55

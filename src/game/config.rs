@@ -54,15 +54,17 @@ pub const HOLDEM_NUM_ACTIONS: usize = 6;
 
 pub const DEFAULT_SUBGAME_ITERATIONS: usize = 2500;
 
-/* ── Raise Sizing Floors ──────────────────────────────────── */
+/* ── Raise Sizing & Preflop Open Targets ──────────────────── */
 
-pub const RAISE_MIN_AMT: i32 = BIG_BLIND * 4;
+pub const RAISE_MIN_AMT: i32 = BIG_BLIND;
 pub const PREFLOP_OPEN_MIN_TOTAL: i32 = BIG_BLIND * 5 / 2;
-pub const RAISE_THIRD_POT_FLOOR: i32 = BIG_BLIND * 3;
-pub const RAISE_HALF_POT_FLOOR_DRY: i32 = BIG_BLIND * 4;
-pub const RAISE_HALF_POT_FLOOR_WET: i32 = BIG_BLIND * 5;
-pub const RAISE_HALF_POT_FLOOR_TURN: i32 = BIG_BLIND * 6;
-pub const RAISE_HALF_POT_FLOOR_RIVER: i32 = BIG_BLIND * 8;
+pub const PREFLOP_OPEN_THIRD_TOTAL: i32 = BIG_BLIND * 3;
+pub const PREFLOP_OPEN_HALF_TOTAL: i32 = BIG_BLIND * 7 / 2;
+pub const RAISE_THIRD_POT_FLOOR: i32 = BIG_BLIND * 2;
+pub const RAISE_HALF_POT_FLOOR_DRY: i32 = BIG_BLIND * 2;
+pub const RAISE_HALF_POT_FLOOR_WET: i32 = BIG_BLIND * 5 / 2;
+pub const RAISE_HALF_POT_FLOOR_TURN: i32 = BIG_BLIND * 3;
+pub const RAISE_HALF_POT_FLOOR_RIVER: i32 = BIG_BLIND * 3;
 
 /* ── Betting Round Limits ─────────────────────────────────── */
 

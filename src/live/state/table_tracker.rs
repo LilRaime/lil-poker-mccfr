@@ -159,15 +159,34 @@ pub struct LiveTableTracker {
     pub small_blind: i32,
 }
 
-fn classify_live_bet_action(delta: i32, pot: i32, bb: i32, is_allin: bool) -> u8 {
+fn classify_live_bet_action(
+    delta: i32,
+    total_bet: i32,
+    pot: i32,
+    bb: i32,
+    round: u8,
+    is_pf_open: bool,
+    is_allin: bool,
+) -> u8 {
     if is_allin || delta >= (bb * ALLIN_GUARD_BB_MULT).max(1) {
-        ALL_IN
-    } else if delta >= (pot / 2).max(bb) {
-        RAISE_HALF_POT
-    } else if delta >= (pot / 3).max(bb) {
-        RAISE_THIRD_POT
+        return ALL_IN;
+    }
+    if is_pf_open {
+        if total_bet * 4 <= bb * 11 {
+            return RAISE_MIN;
+        } else if total_bet * 4 <= bb * 13 {
+            return RAISE_THIRD_POT;
+        } else if total_bet * 2 <= bb * 9 {
+            return RAISE_HALF_POT;
+        }
+    }
+    let thresh = (bb * ALLIN_GUARD_BB_MULT).max(bb * 2);
+    let b =
+        crate::live::protocol::pseudo_harmonic_action_weights_for_round(delta, pot, thresh, round);
+    if b.low_weight >= 0.5 {
+        b.low_action
     } else {
-        RAISE_MIN
+        b.high_action
     }
 }
 
@@ -397,8 +416,17 @@ impl LiveTableTracker {
                 st.pf_pfr = true;
                 st.pf_raises_made = st.pf_raises_made.saturating_add(1);
             }
+            let is_pf_open = self.round_idx == 0 && self.pf_raise_count == 1;
             let pre_bet_pot = (pot - delta).max(bb);
-            let act = classify_live_bet_action(delta, pre_bet_pot, bb, now_allin);
+            let act = classify_live_bet_action(
+                delta,
+                p_bet,
+                pre_bet_pot,
+                bb,
+                round_num,
+                is_pf_open,
+                now_allin,
+            );
             tracker.record_action_street_detailed(act, round_num, facing_bet, delta, pre_bet_pot);
             self.street_max_bet = p_bet;
         } else {

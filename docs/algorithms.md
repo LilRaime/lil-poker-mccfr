@@ -103,7 +103,7 @@ RUSTFLAGS="-Ctarget-cpu=native -Cprofile-use=/tmp/pgo-data/merged.profdata" \
 
 ### Geometric Street-Aware Bet Sizing (`src/game/holdem/actions.rs`, `src/game/holdem/state.rs`)
 Actions use discrete index codes `FOLD = 0`, `CALL_CHECK = 1`, `RAISE_MIN = 2`, `RAISE_THIRD_POT = 3`, `RAISE_HALF_POT = 4`, `ALL_IN = 5`:
-* Preflop opens size around `2.5x BB`, dry flops ~50% pot, wet flops/turns ~75% pot, and turn/river `RAISE_HALF_POT` scales to ~150% polarized overbets.
+* Preflop sizes follow a strictly monotonic ladder: opens at `2.5x / 3.0x / 3.5x BB`, 3-bets at `3.0x / 3.5x / 4.25x` opponent's bet, and 4-bets+ at `2.1x / 2.4x / 2.8x`. Postflop sizes scale cleanly by street and board texture (`33% / 66% / 100%` on dry flops, `33% / 75% / 110%` on wet flops, `33% / 75% / 135%` on turns, and `33% / 75% / 150%` on rivers).
 * `calculate_geometric_bet_size` computes stack-committing multipliers across `streets_left`:
 
 $$

@@ -71,9 +71,9 @@ impl OpponentTracker {
             true
         } else if is_sb_open
             && !ctx.profile.is_tight_passive_bb
-            && ctx.eff_stack_bb <= 35
             && ((ctx.profile.is_extreme_shove_bot && pf_tier >= 6)
-                || (ctx.profile.is_known_maniac
+                || (ctx.eff_stack_bb <= 35
+                    && ctx.profile.is_known_maniac
                     && (pf_tier == 8
                         || (pf_tier == 7 && ctx.bucket >= 120 && ctx.eff_stack_bb <= 25))))
             && nash_open_push_max_bb(ctx.bucket, ctx.active_opponents) < ctx.eff_stack_bb

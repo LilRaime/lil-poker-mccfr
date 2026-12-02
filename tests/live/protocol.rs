@@ -1,10 +1,14 @@
 use lil_poker_mccfr::{
-    game::holdem::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+    game::{
+        config::{ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+        },
     },
     live::{
         ActionMapRequest, map_action_index, parse_card_str, parse_json_i32,
-        pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights, pseudo_harmonic_prob,
+        pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights,
+        pseudo_harmonic_action_weights_for_round, pseudo_harmonic_prob,
     },
 };
 use rand::SeedableRng;
@@ -159,7 +163,7 @@ fn test_live_map_action_index_round() {
         action_idx: RAISE_HALF_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: 4,
+        round: ROUND_RIVER,
         ..Default::default()
     })
     .expect("river bet sizing");
@@ -168,76 +172,101 @@ fn test_live_map_action_index_round() {
         "River bet sizing must scale to 150% pot overbet"
     );
 
-    /* On Turn (round 3), RAISE_HALF_POT should be polarized 150% pot overbet (1500 chips) */
+    /* On Turn (round 3), RAISE_HALF_POT should be polarized 135% pot overbet (1350 chips) */
     let (_, amt_turn) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_HALF_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: 3,
+        round: ROUND_TURN,
         ..Default::default()
     })
     .expect("turn bet sizing");
     assert_eq!(
-        amt_turn, 1500,
-        "Turn bet sizing must scale to 150% pot overbet"
+        amt_turn, 1350,
+        "Turn bet sizing must scale to 135% pot overbet"
     );
 
-    /* On Flop (round 2): 33% RAISE_MIN (333), 60% RAISE_THIRD_POT (600), 75% dry (750), 100% wet (1000) */
+    /* On Flop (round 2): 33% RAISE_MIN (333), 66% dry / 75% wet RAISE_THIRD_POT (666 / 750), 100% dry / 110% wet RAISE_HALF_POT (1000 / 1100) */
     let (_, amt_flop_33) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_MIN as usize,
         legal: &legal,
         pot: 1000,
-        round: 2,
+        round: ROUND_FLOP,
         ..Default::default()
     })
     .expect("flop 33% sizing");
     assert_eq!(amt_flop_33, 333);
 
-    let (_, amt_flop_60) = map_action_index(&ActionMapRequest {
+    let (_, amt_flop_66_dry) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_THIRD_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: 2,
+        round: ROUND_FLOP,
+        is_wet: false,
         ..Default::default()
     })
-    .expect("flop 60% sizing");
-    assert_eq!(amt_flop_60, 600);
+    .expect("flop 66% dry sizing");
+    let (_, amt_flop_75_wet) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_THIRD_POT as usize,
+        legal: &legal,
+        pot: 1000,
+        round: ROUND_FLOP,
+        is_wet: true,
+        ..Default::default()
+    })
+    .expect("flop 75% wet sizing");
+    assert_eq!(amt_flop_66_dry, 666);
+    assert_eq!(amt_flop_75_wet, 750);
 
     let (_, amt_flop_dry) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_HALF_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: 2,
+        round: ROUND_FLOP,
         is_wet: false,
         ..Default::default()
     })
-    .expect("flop dry 75% sizing");
+    .expect("flop dry 100% sizing");
     let (_, amt_flop_wet) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_HALF_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: 2,
+        round: ROUND_FLOP,
         is_wet: true,
         ..Default::default()
     })
-    .expect("flop wet 100% sizing");
-    assert_eq!(amt_flop_dry, 750);
-    assert_eq!(amt_flop_wet, 1000);
+    .expect("flop wet 110% sizing");
+    assert_eq!(amt_flop_dry, 1000);
+    assert_eq!(amt_flop_wet, 1100);
 
-    /* HU Preflop 3.5x 3-bet against 250 open (100 BB stack) -> 875 total */
-    let (_, hu_3bet_amt) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_THIRD_POT as usize,
+    /* HU Preflop 3.5x 3-bet via RAISE_THIRD_POT and 4.25x via RAISE_HALF_POT */
+    let hu_3bet_base = ActionMapRequest {
         legal: &legal,
         to_call: 150,
         pot: 350,
-        round: 1,
+        round: ROUND_PREFLOP,
         table_bb: 100,
         my_chips: 9900,
         current_bet: 250,
         ..Default::default()
+    };
+    let (_, hu_3bet_min) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        ..hu_3bet_base
+    })
+    .expect("HU 3.0x 3bet");
+    let (_, hu_3bet_amt) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_THIRD_POT as usize,
+        ..hu_3bet_base
     })
     .expect("HU 3.5x 3bet");
-    assert_eq!(hu_3bet_amt, 875);
+    let (_, hu_3bet_half) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_HALF_POT as usize,
+        ..hu_3bet_base
+    })
+    .expect("HU 4.25x 3bet");
+    assert_eq!((hu_3bet_min, hu_3bet_amt, hu_3bet_half), (750, 875, 1062));
+    assert!(hu_3bet_min < hu_3bet_amt && hu_3bet_amt < hu_3bet_half);
 }
 
 #[test]
@@ -284,7 +313,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         "Limped 6-max ISO raise should be 3.5x BB (1400), not bloated by multiway limps"
     );
 
-    /* 2. Multiway 3-bet: bb=400, open current_bet=1200 + 2 callers -> pot=4200, to_call=1200 -> 3.0x of 1200 = 3600 */
+    /* 2. Multiway 3-bet: bb=400, open current_bet=1200 + 2 callers -> pot=4200, to_call=1200 -> 4.25x of 1200 = 5100 */
     let (_, mw_3bet_amt) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_HALF_POT as usize,
         legal: &legal,
@@ -298,26 +327,40 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
     })
     .expect("map multiway 3bet");
     assert_eq!(
-        mw_3bet_amt, 3600,
-        "Multiway 3-bet vs 1200 open must scale off current_bet=1200 (3600), not inflated pot"
+        mw_3bet_amt, 5100,
+        "Multiway 3-bet vs 1200 open must scale off current_bet=1200 (5100), not inflated pot"
     );
 
-    /* 3. Compact 2.2x preflop 4-bet sizing when opp_bet_pf > 5 BB (1400 -> 3080, not 3850) */
-    let (_, four_bet_amt) = map_action_index(&ActionMapRequest {
-        action_idx: lil_poker_mccfr::game::holdem::RAISE_THIRD_POT as usize,
+    /* 3. Compact 2.4x preflop 4-bet sizing when opp_bet_pf > 5 BB (1400 -> 3360, strictly monotonic across MIN/THIRD/HALF) */
+    let four_bet_req = ActionMapRequest {
         legal: &legal,
         to_call: 1150,
         pot: 1650,
         is_wet: false,
-        round: 1,
+        round: ROUND_PREFLOP,
         table_bb: 100,
         my_chips: 10600,
         current_bet: 1400,
+        ..Default::default()
+    };
+    let (_, four_bet_min) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        ..four_bet_req
     })
-    .expect("map 4-bet");
+    .expect("map 4-bet min");
+    let (_, four_bet_amt) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_THIRD_POT as usize,
+        ..four_bet_req
+    })
+    .expect("map 4-bet third");
+    let (_, four_bet_half) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_HALF_POT as usize,
+        ..four_bet_req
+    })
+    .expect("map 4-bet half");
     assert_eq!(
-        four_bet_amt, 3080,
-        "Preflop 4-bet vs 1400 (14 BB) must size compactly at 2.2x (3080), got {four_bet_amt}"
+        (four_bet_min, four_bet_amt, four_bet_half),
+        (2940, 3360, 3920)
     );
 }
 
@@ -391,4 +434,9 @@ fn test_pseudo_harmonic_weights_smooth_overbet_interpolation() {
         b_bigger_overbet.low_weight < b_overbet.low_weight,
         "Larger overbet must shift weight monotonically toward ALL_IN"
     );
+
+    /* River pseudo-harmonic anchors align 150% pot exactly with RAISE_HALF_POT */
+    let b_river_150 = pseudo_harmonic_action_weights_for_round(1500, 1000, 8000, ROUND_RIVER);
+    assert_eq!(b_river_150.low_action, RAISE_HALF_POT);
+    assert_eq!(b_river_150.low_weight, 1.0);
 }

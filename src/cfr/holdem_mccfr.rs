@@ -235,6 +235,7 @@ impl HoldemMCCFRSolver {
             (l, c) => l.min(c).min(dcfr_epoch),
         }
         .max(1);
+        let width = iterations.to_string().len();
         let mut done = 0u64;
         let mut last_checkpoint = 0u64;
         let mut last_log = 0u64;
@@ -392,15 +393,12 @@ impl HoldemMCCFRSolver {
                     }
                 };
 
-                tracing::info!(
-                    done = done,
-                    total = iterations,
-                    pct = format_args!("{pct:.1}"),
-                    infosets = self.table.len(),
-                    k_iters_per_s = format_args!("{:.0}", iter_per_s / 1000.0),
-                    elapsed = %fmt_secs(elapsed),
-                    eta = %fmt_secs(eta_secs),
-                    "MCCFR training progress"
+                eprintln!(
+                    "  [{done:>width$}/{iterations} | {pct:5.1}%]  infosets={:>7}  speed={:.0}k/s  elapsed={}  eta={}",
+                    self.table.len(),
+                    iter_per_s / 1000.0,
+                    fmt_secs(elapsed),
+                    fmt_secs(eta_secs),
                 );
             }
 

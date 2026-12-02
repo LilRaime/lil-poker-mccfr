@@ -312,6 +312,64 @@ fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
             "HU SB {cards} at 30 BB vs hyper-aggressor must open ({raises}/80)"
         );
     }
+
+    /* Mid-VPIP (~48% VPIP / ~48% PFR / >50% raise) shove-bot is detected and stops forced Tier-6 HU SB steals at 100 BB */
+    let mut shove_bot = OpponentTracker::new();
+    for i in 0..50 {
+        if i < 24 {
+            shove_bot.record_action(RAISE_MIN, true);
+            shove_bot.record_action_street(RAISE_HALF_POT, 2, false);
+        } else {
+            shove_bot.record_action(FOLD, false);
+        }
+        shove_bot.end_hand();
+    }
+    let shove_prof = shove_bot.tactical_profile();
+    assert!(
+        shove_prof.is_known_maniac
+            && shove_prof.is_extreme_shove_bot
+            && shove_prof.is_hyper_aggressor,
+        "48% PFR / >50% raise shove-bot must trigger maniac/shove/hyper flags: {shove_prof:?}"
+    );
+    let act_t6_deep = Spot::preflop("9c 6c")
+        .pot(50, 150)
+        .stacks(100, 10_000)
+        .once(&shove_bot, &limp_mixed, &legal_sb, &mut rng)
+        .0;
+    assert_eq!(
+        act_t6_deep, FOLD,
+        "Tier-6 SB steal must fold at 100 BB vs shove-bot"
+    );
+    let raises_66_deep = raise_count(
+        &Spot::preflop("6h 6c")
+            .pot(50, 150)
+            .stacks(100, 10_000)
+            .sample(&shove_bot, &limp_mixed, &legal_sb, 80, &mut rng)
+            .0,
+    );
+    assert!(
+        raises_66_deep >= 50,
+        "Tier-4 SB 66 must still open at 100 BB vs shove-bot ({raises_66_deep}/80)"
+    );
+
+    /* Balanced TAG/LAG (~30% VPIP / ~25% PFR / ~28% raise) must NOT trigger is_extreme_shove_bot */
+    let mut tag_lag = OpponentTracker::new();
+    for i in 0..40 {
+        if i < 10 {
+            tag_lag.record_action(RAISE_MIN, true);
+            tag_lag.record_action_street(CALL_CHECK, 2, false);
+        } else if i < 12 {
+            tag_lag.record_action(CALL_CHECK, true);
+            tag_lag.record_action_street(FOLD, 2, true);
+        } else {
+            tag_lag.record_action(FOLD, false);
+        }
+        tag_lag.end_hand();
+    }
+    assert!(
+        !tag_lag.tactical_profile().is_extreme_shove_bot,
+        "Balanced 30% VPIP / 25% PFR must not trigger is_extreme_shove_bot"
+    );
 }
 
 #[test]

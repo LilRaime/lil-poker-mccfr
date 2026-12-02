@@ -6,7 +6,7 @@ use lil_poker_mccfr::{
     },
     game::{
         config::RAISE_MIN,
-        holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, Rank, RoundHistory},
+        holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, RAISE_THIRD_POT, Rank, RoundHistory},
     },
     live::{
         EmergencyFallbackRequest, LiveDecisionRequest, LiveRoundTracker, LiveTableTracker,
@@ -125,11 +125,11 @@ fn test_derive_legal_actions_and_live_state_without_legal_actions() {
 fn test_live_street_transition_closes_preflop_for_rich_keys() {
     let mut tracker = LiveRoundTracker::new();
     tracker.reset_hand(1);
-    tracker.record_bot_action("raise", 200, 150);
-    assert_eq!(tracker.live_history[0].as_slice(), &[RAISE_HALF_POT]);
+    tracker.record_bot_action("raise", 250, 150);
+    assert_eq!(tracker.live_history[0].as_slice(), &[RAISE_MIN]);
     assert_eq!(tracker.update_street(3), 1);
     let pf = tracker.live_history[0].as_slice();
-    assert_eq!(pf, &[RAISE_HALF_POT, CALL_CHECK]);
+    assert_eq!(pf, &[RAISE_MIN, CALL_CHECK]);
 
     let (h, b) = (hole("As Kh"), board("Ac 7d 2h"));
     let rich_key = get_holdem_infoset_key_rich(&h, &b, 2, &tracker.live_history);
@@ -140,6 +140,27 @@ fn test_live_street_transition_closes_preflop_for_rich_keys() {
     let found =
         lookup_strategy_hierarchical(|k| strat_map.get(k), &h, &b, 2, &tracker.live_history);
     assert!(found.is_some());
+
+    /* Round-trip self-action recording across preflop opens and postflop sizing tiers */
+    let mut rt = LiveRoundTracker::new();
+    for (open_amt, expected) in [
+        (250, RAISE_MIN),
+        (300, RAISE_THIRD_POT),
+        (350, RAISE_HALF_POT),
+    ] {
+        rt.reset_hand(open_amt as u64);
+        rt.record_bot_action("raise", open_amt, 150);
+        assert_eq!(rt.live_history[0].as_slice(), &[expected]);
+    }
+    rt.reset_hand(99);
+    assert_eq!(rt.update_street(5), 3); /* River */
+    rt.record_bot_action_with_bet("bet", 333, 1000, 0);
+    rt.record_bot_action_with_bet("bet", 750, 1000, 0);
+    rt.record_bot_action_with_bet("bet", 1500, 1000, 0);
+    assert_eq!(
+        rt.live_history[3].as_slice(),
+        &[RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT]
+    );
 }
 
 #[test]

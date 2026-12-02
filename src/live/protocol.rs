@@ -331,52 +331,11 @@ fn map_call_check_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Optio
     }
 }
 
-fn compute_half_pot_raise(
-    c: &ActionMapRequest<'_>,
-    is_unopened_or_limped_pf: bool,
-    is_preflop_4bet_plus: bool,
-    opp_bet_pf: i32,
-    min_raise: i32,
-    base_bet: i32,
-) -> i32 {
-    let bb = c.table_bb;
-    let preflop_open_min_total = (bb * 5 / 2).max(bb * 2);
-    if is_unopened_or_limped_pf {
-        (bb * 7 / 2).max(preflop_open_min_total)
-    } else if is_preflop_4bet_plus {
-        (opp_bet_pf * 23 / 10).max(min_raise)
-    } else if c.round == ROUND_PREFLOP && c.to_call > 0 {
-        if c.pot <= opp_bet_pf * 2 {
-            (opp_bet_pf * 7 / 2).max(min_raise)
-        } else {
-            (opp_bet_pf * 3)
-                .min(opp_bet_pf + c.pot)
-                .max(opp_bet_pf * 11 / 4)
-                .max(min_raise)
-        }
-    } else {
-        let s = if c.round == ROUND_RIVER && base_bet == 0 {
-            (c.pot * 3 / 2).max((bb * 5 / 2).max(bb))
-        } else if c.round == ROUND_TURN && base_bet == 0 {
-            (c.pot * 3 / 2).max((bb * 2).max(bb))
-        } else if c.round >= ROUND_TURN {
-            c.pot.max((bb * 2).max(bb))
-        } else if c.is_wet {
-            c.pot.max((bb * 3 / 2).max(bb))
-        } else {
-            (c.pot * 3 / 4).max(bb)
-        };
-        if base_bet > 0 {
-            (base_bet + s).max(min_raise)
-        } else {
-            s.max(min_raise)
-        }
-    }
-}
-
 fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
     let bb = c.table_bb;
     let preflop_open_min_total = (bb * 5 / 2).max(bb * 2);
+    let preflop_open_third_total = (bb * 3).max(preflop_open_min_total);
+    let preflop_open_half_total = (bb * 7 / 2).max(preflop_open_third_total);
 
     let is_unopened_or_limped_pf = c.round == ROUND_PREFLOP
         && if c.current_bet > 0 {
@@ -413,47 +372,63 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
     let is_preflop_4bet_plus =
         c.round == ROUND_PREFLOP && !is_unopened_or_limped_pf && opp_bet_pf > bb * 5;
 
-    let amt = match idx {
+    if c.round == ROUND_PREFLOP {
+        let amt = if is_unopened_or_limped_pf {
+            match idx {
+                RAISE_HALF_POT => preflop_open_half_total,
+                RAISE_THIRD_POT => preflop_open_third_total,
+                _ => preflop_open_min_total,
+            }
+        } else if is_preflop_4bet_plus {
+            let num = match idx {
+                RAISE_HALF_POT => 14,  /* 2.8x */
+                RAISE_THIRD_POT => 12, /* 2.4x */
+                _ => 21,               /* 2.1x */
+            };
+            let den = if idx == RAISE_MIN { 10 } else { 5 };
+            (opp_bet_pf * num / den).max(min_raise)
+        } else if c.to_call > 0 {
+            match idx {
+                RAISE_HALF_POT => (opp_bet_pf * 17 / 4).max(min_raise),
+                RAISE_THIRD_POT => (opp_bet_pf * 7 / 2).max(min_raise),
+                _ => (opp_bet_pf * 3).max(min_raise),
+            }
+        } else {
+            match idx {
+                RAISE_HALF_POT => (base_bet + bb * 3).max(min_raise),
+                RAISE_THIRD_POT => (base_bet + bb * 2).max(min_raise),
+                _ => (base_bet + bb).max(min_raise),
+            }
+        };
+        return (amt, my_posted_bet);
+    }
+
+    let pot_with_call = c.pot + c.to_call;
+    let inc = match idx {
+        RAISE_HALF_POT => {
+            if c.round == ROUND_RIVER {
+                (pot_with_call * 3 / 2).max(bb)
+            } else if c.round == ROUND_TURN {
+                (pot_with_call * 27 / 20).max(bb)
+            } else if c.is_wet {
+                (pot_with_call * 11 / 10).max(bb)
+            } else {
+                pot_with_call.max(bb)
+            }
+        }
         RAISE_THIRD_POT => {
-            if is_unopened_or_limped_pf {
-                (bb * 3).max(preflop_open_min_total)
-            } else if is_preflop_4bet_plus {
-                (opp_bet_pf * 11 / 5).max(min_raise)
-            } else if c.round == ROUND_PREFLOP && c.to_call > 0 {
-                (opp_bet_pf * 7 / 2).max(min_raise)
+            if c.round <= ROUND_FLOP && !c.is_wet {
+                (pot_with_call * 2 / 3).max(bb)
             } else {
-                let s = (c.pot * 3 / 5).max(bb);
-                if base_bet > 0 {
-                    (base_bet + s).max(min_raise)
-                } else {
-                    s.max(min_raise)
-                }
+                (pot_with_call * 3 / 4).max(bb)
             }
         }
-        RAISE_HALF_POT => compute_half_pot_raise(
-            c,
-            is_unopened_or_limped_pf,
-            is_preflop_4bet_plus,
-            opp_bet_pf,
-            min_raise,
-            base_bet,
-        ),
-        _ => {
-            if is_unopened_or_limped_pf {
-                preflop_open_min_total
-            } else if is_preflop_4bet_plus {
-                (opp_bet_pf * 21 / 10).max(min_raise)
-            } else if c.round == ROUND_PREFLOP && c.to_call > 0 {
-                (opp_bet_pf * 3).max(min_raise)
-            } else if c.round == ROUND_PREFLOP {
-                (base_bet + bb).max(min_raise)
-            } else if c.to_call > 0 {
-                let s = ((c.pot + c.to_call) / 3).max(bb);
-                (c.to_call + s).max(min_raise)
-            } else {
-                (c.pot / 3).max(min_raise)
-            }
-        }
+        _ => (pot_with_call / 3).max(bb),
+    };
+    let amt = if base_bet > 0 {
+        (base_bet + inc).max(min_raise)
+    } else {
+        inc.max(min_raise)
     };
     (amt, my_posted_bet)
 }
@@ -548,13 +523,13 @@ pub struct ActionTranslationBlend {
     pub low_weight: f64,
 }
 
-/** Deterministic Pseudo-Harmonic action translation returning `(low_action, high_action, low_weight)`.
- * Smoothly interpolates `100%+` overbets between `RAISE_HALF_POT` and `ALL_IN` without clamping `100%–150%`. */
+/** Deterministic Pseudo-Harmonic action translation parameterized by street (`ROUND_*`). */
 #[inline]
-pub fn pseudo_harmonic_action_weights(
+pub fn pseudo_harmonic_action_weights_for_round(
     bet_amt: i32,
     pot: i32,
     allin_threshold: i32,
+    round: u8,
 ) -> ActionTranslationBlend {
     if bet_amt >= allin_threshold {
         return ActionTranslationBlend {
@@ -566,8 +541,13 @@ pub fn pseudo_harmonic_action_weights(
 
     let eff_bb = (allin_threshold / ALLIN_GUARD_BB_MULT).max(1);
     let s_min = (pot / 3).max(eff_bb);
-    let s_third = (pot * 3 / 5).max(s_min + eff_bb);
-    let s_half = pot.max(s_third + eff_bb);
+    let (s_third_num, s_third_den, s_half_num, s_half_den) = match round {
+        ROUND_RIVER => (3, 4, 3, 2),
+        ROUND_TURN => (3, 4, 27, 20),
+        _ => (7, 10, 21, 20),
+    };
+    let s_third = (pot * s_third_num / s_third_den).max(s_min + eff_bb);
+    let s_half = (pot * s_half_num / s_half_den).max(s_third + eff_bb);
 
     if bet_amt <= s_min {
         ActionTranslationBlend {
@@ -595,6 +575,16 @@ pub fn pseudo_harmonic_action_weights(
             low_weight: pseudo_harmonic_prob(bet_amt, s_half, s_cap, pot),
         }
     }
+}
+
+/** Deterministic Pseudo-Harmonic action translation returning `(low_action, high_action, low_weight)`. */
+#[inline]
+pub fn pseudo_harmonic_action_weights(
+    bet_amt: i32,
+    pot: i32,
+    allin_threshold: i32,
+) -> ActionTranslationBlend {
+    pseudo_harmonic_action_weights_for_round(bet_amt, pot, allin_threshold, ROUND_FLOP)
 }
 
 /** Pseudo-Harmonic action translation: maps an arbitrary continuous bet amount into
