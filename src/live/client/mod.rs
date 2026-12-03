@@ -90,10 +90,32 @@ mod runtime {
         endpoints: LiveEndpoints,
         client: reqwest::Client,
         subgame_search: bool,
+        game_log: bool,
         controller: SessionController,
         subgame_solver: Arc<SubgameSolver>,
         strategy_index: Arc<StrategyLookupIndex>,
         compact_strategy: Arc<CompactStrategy>,
+    }
+
+    fn format_raw_pct(bps: &[u16; 6]) -> [u16; 6] {
+        [
+            (bps[0] + 50) / 100,
+            (bps[1] + 50) / 100,
+            (bps[2] + 50) / 100,
+            (bps[3] + 50) / 100,
+            (bps[4] + 50) / 100,
+            (bps[5] + 50) / 100,
+        ]
+    }
+
+    fn game_log_env_enabled(default_val: bool) -> bool {
+        match std::env::var("LIL_GAME_LOG") {
+            Ok(raw) => {
+                let v = raw.trim();
+                !(v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"))
+            }
+            Err(_) => default_val,
+        }
     }
 
     impl LiveSession {
@@ -161,6 +183,55 @@ mod runtime {
             );
             let (hole_str, board_str) = format_hand_cards(turn.snapshot.hole, &turn.snapshot.board);
             let latency_ms = started.elapsed().as_millis() as u64;
+
+            if self.game_log {
+                let rp = format_raw_pct(&trace.raw_probs_bps);
+                let src = if trace.used_subgame { "subgame" } else { "bp" };
+                let (style, _) = turn.tracker.classify_style();
+                let vpip_pct = turn.tracker.vpip_ratio() * 100.0;
+                let pfr_pct = turn.tracker.pfr_ratio() * 100.0;
+                let pos_str = if turn.snapshot.active_opponents == 1 {
+                    if turn.snapshot.my_player == 0 {
+                        "SB".to_string()
+                    } else {
+                        "BB".to_string()
+                    }
+                } else {
+                    format!("S{}", turn.snapshot.seat_position)
+                };
+                let board_disp = if board_str.is_empty() {
+                    "-"
+                } else {
+                    board_str.as_str()
+                };
+                println!(
+                    "[GAME] h={} s={} pos={} hole={} board={} pot={} call={} stack={} bb={} b={} src={} raw=[{},{},{},{},{},{}] act={}({}) guards={:?} opp={}({:.0}/{:.0}) ms={}",
+                    turn.snapshot.hand_id,
+                    turn.snapshot.phase,
+                    pos_str,
+                    hole_str,
+                    board_disp,
+                    turn.snapshot.pot,
+                    turn.snapshot.to_call,
+                    turn.eff_chips,
+                    turn.snapshot.big_blind.max(1),
+                    trace.bucket,
+                    src,
+                    rp[0],
+                    rp[1],
+                    rp[2],
+                    rp[3],
+                    rp[4],
+                    rp[5],
+                    chosen_action,
+                    amount,
+                    trace.guard_reasons,
+                    style,
+                    vpip_pct,
+                    pfr_pct,
+                    latency_ms,
+                );
+            }
 
             tracing::info!(
                 hand_id = turn.snapshot.hand_id,
@@ -319,6 +390,12 @@ mod runtime {
 
             let status = r.status();
             let err_text = r.text().await.unwrap_or_default();
+            if self.game_log {
+                println!(
+                    "[GAME_REJECT] h={} act={}({}) status={} err={}",
+                    snapshot.hand_id, chosen_action, amount, status, err_text
+                );
+            }
             tracing::warn!(
                 hand_id = snapshot.hand_id,
                 action = %chosen_action,
@@ -449,6 +526,24 @@ mod runtime {
         }
     }
 
+    /** Configuration options for [`run_live_bot_with_options`]. */
+    #[derive(Debug, Clone)]
+    pub struct LiveBotOptions {
+        pub subgame_search: bool,
+        pub game_log: bool,
+        pub guard_tuning: GuardTuning,
+    }
+
+    impl Default for LiveBotOptions {
+        fn default() -> Self {
+            Self {
+                subgame_search: true,
+                game_log: true,
+                guard_tuning: GuardTuning::default(),
+            }
+        }
+    }
+
     /** Connects with custom `GuardTuning` and an external `shutdown` signal for clean profile flush. */
     pub async fn run_live_bot_with_shutdown(
         url: &str,
@@ -459,6 +554,35 @@ mod runtime {
         guard_tuning: GuardTuning,
         shutdown: Arc<AtomicBool>,
     ) -> PokerResult<()> {
+        run_live_bot_with_options(
+            url,
+            room,
+            name,
+            strategy_path,
+            LiveBotOptions {
+                subgame_search,
+                game_log: game_log_env_enabled(true),
+                guard_tuning,
+            },
+            shutdown,
+        )
+        .await
+    }
+
+    /** Connects with explicit [`LiveBotOptions`] and external `shutdown` signal. */
+    pub async fn run_live_bot_with_options(
+        url: &str,
+        room: &str,
+        name: &str,
+        strategy_path: &str,
+        opts: LiveBotOptions,
+        shutdown: Arc<AtomicBool>,
+    ) -> PokerResult<()> {
+        let LiveBotOptions {
+            subgame_search,
+            game_log,
+            guard_tuning,
+        } = opts;
         tracing::info!(
             url = %url,
             room = %room,
@@ -484,6 +608,7 @@ mod runtime {
             endpoints: LiveEndpoints::new(url, room),
             client,
             subgame_search,
+            game_log: game_log_env_enabled(game_log),
             controller: SessionController::new(player_id, DEFAULT_PROFILES_PATH, guard_tuning),
             subgame_solver: Arc::new(SubgameSolver::default()),
             strategy_index: Arc::new(strategy_index),
@@ -611,4 +736,6 @@ mod runtime {
 }
 
 #[cfg(feature = "live-client")]
-pub use runtime::{run_live_bot, run_live_bot_with_shutdown};
+pub use runtime::{
+    LiveBotOptions, run_live_bot, run_live_bot_with_options, run_live_bot_with_shutdown,
+};

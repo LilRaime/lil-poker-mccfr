@@ -12,7 +12,7 @@ use clap::Parser;
 use lil_poker_mccfr::{
     PokerResult,
     cfr::GuardTuning,
-    live::run_live_bot_with_shutdown,
+    live::{LiveBotOptions, run_live_bot_with_options},
     logging::{LogFormat, init_logging, parse_log_level},
     sim::resolve_holdem_strategy_path,
 };
@@ -79,6 +79,16 @@ struct Args {
     /** Emit single-line structured JSON logs instead of pretty text */
     #[arg(long, default_value_t = false)]
     log_json: bool,
+
+    /** Print compact one-line `[GAME]` decision logs to stdout (`--game-log false` to disable) */
+    #[arg(
+        long,
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        action = clap::ArgAction::Set
+    )]
+    game_log: bool,
 }
 
 #[tokio::main]
@@ -122,13 +132,16 @@ async fn main() -> PokerResult<()> {
         })
     };
 
-    run_live_bot_with_shutdown(
+    run_live_bot_with_options(
         &args.url,
         &args.room,
         &args.name,
         &strategy_path,
-        args.subgame_search,
-        guard_tuning,
+        LiveBotOptions {
+            subgame_search: args.subgame_search,
+            game_log: args.game_log,
+            guard_tuning,
+        },
         shutdown,
     )
     .await

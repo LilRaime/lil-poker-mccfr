@@ -94,6 +94,8 @@ pub struct DecisionTrace {
     pub pot_odds_bps: u16,
     pub raw_top_action: u8,
     pub final_action: u8,
+    pub used_subgame: bool,
+    pub raw_probs_bps: [u16; HOLDEM_NUM_ACTIONS],
     pub guard_reasons: GuardSet,
 }
 
@@ -175,12 +177,18 @@ impl OpponentTracker {
             self.apply_post_selection_guards(req, eff_my_chips, bb, &mut chosen, &mut reasons);
         }
 
+        let mut raw_probs_bps = [0u16; HOLDEM_NUM_ACTIONS];
+        for (dst, &p) in raw_probs_bps.iter_mut().zip(req.raw_probs.iter()) {
+            *dst = (p.clamp(0.0, 1.0) * 10_000.0).round() as u16;
+        }
         let trace = DecisionTrace {
             bucket: req.bucket,
             round: req.round,
             pot_odds_bps: (pot_odds.clamp(0.0, 1.0) * 10_000.0).round() as u16,
             raw_top_action,
             final_action: chosen,
+            used_subgame: req.from_subgame,
+            raw_probs_bps,
             guard_reasons: reasons,
         };
         (chosen, trace)

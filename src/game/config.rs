@@ -52,7 +52,7 @@ pub const HOLDEM_NUM_ACTIONS: usize = 6;
 
 /* ── Solver & Runtime Defaults ───────────────────────────── */
 
-pub const DEFAULT_SUBGAME_ITERATIONS: usize = 2500;
+pub const DEFAULT_SUBGAME_ITERATIONS: usize = 5000;
 
 /* ── Raise Sizing & Preflop Open Targets ──────────────────── */
 

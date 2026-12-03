@@ -136,14 +136,14 @@ fn leaf_policy_propensities(b_base: usize, b_ext: usize, round: u8, pol: usize) 
             POLICY_TIGHT_FOLD => (0.45, 0.10),
             POLICY_STATION_CALL => (0.50, 0.01),
             POLICY_AGGRESSIVE => (0.88, 0.02),
-            _ => (0.65, 0.02),
+            _ => (0.72, 0.02),
         }
     } else if b_base >= BUCKET_TOP_PAIR_MIN {
         match pol {
             POLICY_TIGHT_FOLD => (0.20, 0.35),
             POLICY_STATION_CALL => (0.22, 0.08),
-            POLICY_AGGRESSIVE => (0.62, 0.12),
-            _ => (0.38, 0.16),
+            POLICY_AGGRESSIVE => (0.72, 0.12),
+            _ => (0.50, 0.16),
         }
     } else if round < ROUND_RIVER
         && (BUCKET_STRONG_DRAW_MIN..BUCKET_WEAK_PAIR_MIN).contains(&b_base)
@@ -215,7 +215,7 @@ pub(super) fn evaluate_continuation_leaf_payoff(
     let (bet1, fold1) = leaf_policy_propensities(b1_base, b1_ext, game.round, p1_pol);
 
     let street_mult = if game.round <= ROUND_TURN { 1.25 } else { 1.0 };
-    let base_bet_size = (pot * 0.45).min(eff_rem * 0.65);
+    let base_bet_size = (pot * 0.55).min(eff_rem * 0.70);
     let showdown_sign = if ret0 > 0.0 {
         1.0
     } else if ret0 < 0.0 {
@@ -225,12 +225,12 @@ pub(super) fn evaluate_continuation_leaf_payoff(
     };
 
     /* P0 (SB/BTN = IP) bets with position realization multiplier 1.08x */
-    let eff_bet0 = bet0 * 1.08 * 0.35 * street_mult;
+    let eff_bet0 = bet0 * 1.08 * 0.48 * street_mult;
     let ip_delta =
         eff_bet0 * (fold1 * ((pot - c0) - ret0) + (1.0 - fold1) * showdown_sign * base_bet_size);
 
     /* P1 (BB = OOP) leads/bets with remaining frequency `(1 - 0.5*bet0)` and OOP 0.92x multiplier */
-    let eff_bet1 = bet1 * (1.0 - 0.5 * bet0) * 0.92 * 0.35 * street_mult;
+    let eff_bet1 = bet1 * (1.0 - 0.5 * bet0) * 0.92 * 0.48 * street_mult;
     let oop_delta =
         eff_bet1 * (fold0 * (-c0 - ret0) + (1.0 - fold0) * showdown_sign * base_bet_size);
 

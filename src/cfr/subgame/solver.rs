@@ -824,6 +824,7 @@ impl SubgameSolver {
                     root_ev_chips,
                     best_response_ev_chips,
                     root_regret_bb,
+                    root_probs,
                     iterations: effective_iterations,
                     solve_ms,
                 };
@@ -967,6 +968,7 @@ impl SubgameSolver {
             root_ev_chips,
             best_response_ev_chips,
             root_regret_bb,
+            root_probs,
             iterations: effective_iterations,
             solve_ms,
         }
@@ -979,6 +981,7 @@ pub struct SubgameExploitabilityReport {
     pub root_ev_chips: f64,
     pub best_response_ev_chips: f64,
     pub root_regret_bb: f64,
+    pub root_probs: [f64; HOLDEM_NUM_ACTIONS],
     pub iterations: usize,
     pub solve_ms: f64,
 }

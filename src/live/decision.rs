@@ -294,6 +294,7 @@ fn try_extreme_pot_commit_rescue(
         raw_top_action: CALL_CHECK,
         final_action: CALL_CHECK,
         guard_reasons: GuardSet::from_id(GuardId::PotCommitDecisionRescue),
+        ..Default::default()
     };
     let tok = if s.legal_flags.call {
         "call"
@@ -332,6 +333,7 @@ fn try_short_stack_nash_decision(
         raw_top_action: short_act,
         final_action: short_act,
         guard_reasons: GuardSet::from_id(reason),
+        ..Default::default()
     };
     match short_act {
         ALL_IN => {

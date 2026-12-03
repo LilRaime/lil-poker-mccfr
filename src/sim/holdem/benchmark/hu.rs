@@ -17,7 +17,8 @@ use crate::{
     },
     game::{
         config::{
-            BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS, STACK_SIZE,
+            BIG_BLIND, BIG_BLIND_F64, DEFAULT_SUBGAME_ITERATIONS, NUM_COMMUNITY_CARDS,
+            NUM_HOLE_CARDS, NUM_PLAYERS, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT,
         },
         holdem::TexasHoldemGame,
     },
@@ -42,6 +43,8 @@ pub struct HoldemBenchmarkConfig<'a> {
     pub disabled_guards: GuardSet,
     pub guard_tuning: GuardTuning,
     pub stack_size: i32,
+    pub subgame_iterations: usize,
+    pub subgame_flop_trigger_pot: i32,
 }
 
 impl Default for HoldemBenchmarkConfig<'_> {
@@ -61,6 +64,8 @@ impl Default for HoldemBenchmarkConfig<'_> {
             disabled_guards: GuardSet::EMPTY,
             guard_tuning: GuardTuning::default(),
             stack_size: STACK_SIZE,
+            subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
+            subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
         }
     }
 }
@@ -394,7 +399,7 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
     opp_tracker.set_exploit_factor(cfg.exploit_factor);
     opp_tracker.set_disabled_guard_set(cfg.disabled_guards);
     opp_tracker.set_guard_tuning(cfg.guard_tuning);
-    let subgame_solver = SubgameSolver::default();
+    let subgame_solver = SubgameSolver::new(cfg.subgame_iterations.max(1));
 
     let dyn_strategy = strategy.map(|s| s as &dyn StrategySource);
     let dyn_opp = opp_strategy.map(|s| s as &dyn StrategySource);
@@ -406,6 +411,7 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
         opp_strategy: dyn_opp,
         subgame_solver: Some(&subgame_solver),
         enable_subgame_search: cfg.enable_subgame_search,
+        subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
         delay_ms: cfg.delay_ms,
         show_logs: false,
         label: "",

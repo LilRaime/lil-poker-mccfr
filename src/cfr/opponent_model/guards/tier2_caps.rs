@@ -160,7 +160,7 @@ impl OpponentTracker {
                 && !ctx.is_three_flush
                 && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot);
             let allow_compact_hu_3bet_cbet =
-                clean_hu_3bet_cbet && ctx.pot >= ctx.bb * 12 && pb.is_air_or_weak_draw();
+                clean_hu_3bet_cbet && ctx.pot >= ctx.bb * 8 && pb.is_air_or_weak_draw();
             let air_cap_blocked = if clean_hu_3bet_cbet {
                 !allow_compact_hu_3bet_cbet && pb.as_u8() < PostflopBucket::STRONG_OVERCARDS_MIN
             } else {
@@ -320,7 +320,10 @@ impl OpponentTracker {
         }
 
         /* Turn/River facing a bet: never probe-raise or check-raise with marginal hands or non-straights on 4-board danger */
-        if ((ctx.round == ROUND_TURN && pb.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN)
+        if ((ctx.round == ROUND_TURN
+            && ((ctx.bucket < BUCKET_OVERPAIR_MIN && !pb.is_combo_draw())
+                || (pb.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
+                    && (ctx.to_call >= ctx.bb * 4 || ctx.is_paired_board || ctx.is_three_flush))))
             || (ctx.round >= ROUND_TURN
                 && ctx.is_four_board_danger
                 && ctx.bucket < BUCKET_STRAIGHT_MIN))

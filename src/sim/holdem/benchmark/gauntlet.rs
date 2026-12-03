@@ -6,7 +6,7 @@ use super::hu::{HoldemBenchmarkConfig, run_holdem_benchmark_preloaded};
 use super::telemetry::print_guard_telemetry;
 use crate::{
     cfr::{GuardId, GuardSet, GuardTuning, StrategyLookupIndex, StrategySource},
-    game::config::{BIG_BLIND, STACK_SIZE},
+    game::config::{BIG_BLIND, DEFAULT_SUBGAME_ITERATIONS, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT},
     sim::OpponentArchetype,
 };
 
@@ -21,6 +21,8 @@ pub struct GauntletConfig<'a> {
     pub guard_tuning: GuardTuning,
     pub quiet: bool,
     pub stack_size: i32,
+    pub subgame_iterations: usize,
+    pub subgame_flop_trigger_pot: i32,
 }
 
 impl Default for GauntletConfig<'_> {
@@ -35,6 +37,8 @@ impl Default for GauntletConfig<'_> {
             guard_tuning: GuardTuning::default(),
             quiet: false,
             stack_size: STACK_SIZE,
+            subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
+            subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
         }
     }
 }
@@ -100,6 +104,8 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
                 disabled_guards: cfg.disabled_guards,
                 guard_tuning: cfg.guard_tuning,
                 stack_size,
+                subgame_iterations: cfg.subgame_iterations,
+                subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
                 ..Default::default()
             },
             strategy,

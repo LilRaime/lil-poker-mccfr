@@ -37,6 +37,7 @@ pub struct SimHandConfig<'a> {
     pub opp_strategy: Option<&'a dyn StrategySource>,
     pub subgame_solver: Option<&'a SubgameSolver>,
     pub enable_subgame_search: bool,
+    pub subgame_flop_trigger_pot: i32,
     pub delay_ms: u64,
     pub show_logs: bool,
     pub label: &'a str,
@@ -52,6 +53,7 @@ impl Default for SimHandConfig<'_> {
             opp_strategy: None,
             subgame_solver: None,
             enable_subgame_search: false,
+            subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
             delay_ms: 0,
             show_logs: false,
             label: "",
@@ -271,7 +273,7 @@ fn compute_bot_raw_probs(
     let subgame_ctx = &mut state.subgame_ctx;
     let used_subgame = cfg.enable_subgame_search
         && (game.round >= ROUND_TURN
-            || (game.round == ROUND_FLOP && pot >= SUBGAME_FLOP_TRIGGER_POT));
+            || (game.round == ROUND_FLOP && pot >= cfg.subgame_flop_trigger_pot));
     let raw_probs = if used_subgame {
         let obs_vpip = if opp_tracker.total_hands >= 6 || opp_tracker.is_overbet_bluffer() {
             Some(opp_tracker.vpip_ratio())
@@ -406,6 +408,7 @@ fn select_bot_sim_action(
                 raw_top_action: short_act,
                 final_action: short_act,
                 guard_reasons: GuardSet::from_id(short_reason),
+                ..Default::default()
             },
         )
     } else {

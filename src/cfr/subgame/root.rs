@@ -65,14 +65,14 @@ pub(super) fn build_root_legal_actions(
 fn apply_safe_resolving(
     mut solved: [f64; HOLDEM_NUM_ACTIONS],
     fallback: &[f64; HOLDEM_NUM_ACTIONS],
-    hole: [Card; 2],
-    board: &[Card],
+    iter_ctx: &SubgameIterContext<'_>,
     to_call: i32,
     legal: &[u8],
     is_exact_river: bool,
 ) -> [f64; HOLDEM_NUM_ACTIONS] {
     /* Safe Resolving (Burch et al. 2014): blend solved policy with robust GTO fallback bounds */
-    let current_bucket = postflop_equity_bucket(&hole, board);
+    let current_bucket = postflop_equity_bucket(iter_ctx.hole, iter_ctx.board);
+    let round = iter_ctx.round;
     let is_air_or_board_pair = current_bucket < BUCKET_STRONG_DRAW_MIN
         || current_bucket == BUCKET_WEAK_PAIR_MIN
         || current_bucket == PostflopBucket::THREE_FLUSH_BOTTOM_PAIR as usize;
@@ -104,6 +104,8 @@ fn apply_safe_resolving(
         } else {
             (0.40, 0.60)
         }
+    } else if round == ROUND_FLOP {
+        (0.72, 0.28)
     } else {
         (0.88, 0.12)
     };
@@ -167,15 +169,7 @@ pub(super) fn finalize_root_strategy(
     };
 
     if let Some(solved) = solved_strategy {
-        apply_safe_resolving(
-            solved,
-            &fallback,
-            *iter_ctx.hole,
-            iter_ctx.board,
-            to_call,
-            legal,
-            is_exact_river,
-        )
+        apply_safe_resolving(solved, &fallback, iter_ctx, to_call, legal, is_exact_river)
     } else {
         fallback
     }

@@ -221,7 +221,7 @@ impl OpponentTracker {
             let is_hu_min_open_playable_t8 = ctx.active_opponents == 1
                 && ctx.to_call * 2 <= ctx.bb * 3
                 && ctx.pot <= ctx.bb * 4
-                && ctx.pot_odds <= 0.28
+                && ctx.pot_odds <= 0.305
                 && matches!(ctx.bucket, 121..=123 | 128..=132 | 136..=138 | 144);
             let is_offsuit_trash_vs_3bet =
                 ctx.pot >= ctx.bb * 6 && ctx.to_call >= ctx.bb * 2 && pf.is_offsuit();
@@ -266,7 +266,15 @@ impl OpponentTracker {
             && (pf_tier == 6 || (96..=99).contains(&ctx.bucket))
         {
             reasons.insert(GuardId::PfDisciplineGuard);
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
+            let is_hu_srp_t6_playable = ctx.active_opponents == 1
+                && ctx.pot < ctx.bb * 6
+                && pf_tier == 6
+                && ctx.bucket <= 140;
+            let shifted = if is_hu_srp_t6_playable {
+                zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT)
+            } else {
+                zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN)
+            };
             let is_hu_connected_tier6_defend = ctx.active_opponents == 1
                 && ctx.pot < ctx.bb * 6
                 && ctx.to_call <= ctx.bb * 2
