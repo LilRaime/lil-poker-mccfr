@@ -289,6 +289,7 @@ impl OpponentTracker {
         let flop_pair_cap_max = if ctx.profile.is_known_maniac
             || ctx.profile.is_overbet_bluffer
             || ctx.profile.is_hyper_aggressor
+            || (self.flop_cbet_opps >= 4 && self.flop_cbet_freq() >= 0.65)
         {
             45
         } else {

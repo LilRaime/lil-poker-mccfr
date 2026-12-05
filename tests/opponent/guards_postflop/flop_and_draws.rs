@@ -375,3 +375,20 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
         "Bloated flop raise war with bare one pair must cap 4-bet shoves (counts: {war_counts:?})"
     );
 }
+
+#[test]
+fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(20_261_205);
+    let call_heavy = [0.05, 0.85, 0.05, 0.05, 0.0, 0.0];
+    let nfd = Spot::post("As 5s", "Ks 9s 4d")
+        .pot(300, 900)
+        .stacks(100, 9_500);
+    assert!((22..=27).contains(&nfd.bucket));
+    let (counts, reasons) = nfd.sample(&neutral, &call_heavy, &LEGAL_FULL, 80, &mut rng);
+    let r_cnt = raises(&counts);
+    assert!(
+        reasons.contains(GuardId::FlopValueCheckRaise) && r_cnt >= 25,
+        "Flop NFD facing <= 4 BB bet must boost semi-bluff check-raises (counts: {counts:?}, reasons: {reasons:?})"
+    );
+}

@@ -521,3 +521,35 @@ fn test_turn_strong_draw_non_clobber_and_guard_set_all() {
     );
     assert!(t3_counts[CALL_CHECK as usize] >= 30);
 }
+
+#[test]
+fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
+    const SUBGAME_CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.13, 0.74, 0.05, 0.03, 0.03, 0.02];
+    const SUBGAME_MIXED_CONT: [f64; HOLDEM_NUM_ACTIONS] = [0.32, 0.38, 0.07, 0.12, 0.05, 0.06];
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(20_261_205);
+
+    /* 1. Turn pair + flush redraw facing non-all-in 2x pot turn bet must follow subgame continue */
+    let pair_redraw = Spot::post("Kh 4h", "Qh 2h 4s 3d")
+        .pot(2_400, 3_600)
+        .stacks(150, 9_330)
+        .subgame();
+    assert_eq!(pair_redraw.bucket, 38);
+    let (c_pr, r_pr) = pair_redraw.sample(&neutral, &SUBGAME_CALL_HEAVY, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_pr.contains(GuardId::ShoveDefenseFold) && c_pr[CALL_CHECK as usize] >= 30,
+        "Turn pair + flush redraw must not trigger ShoveDefenseFold (counts: {c_pr:?}, reasons: {r_pr:?})"
+    );
+
+    /* 2. Paired-board Top Pair facing pot-sized non-all-in turn bet (pot_odds <= 0.36) must not auto-fold */
+    let paired_tp = Spot::post("Qd 8s", "5c 4h 8d 4c")
+        .pot(1_500, 3_000)
+        .stacks(100, 8_150)
+        .subgame();
+    assert_eq!(paired_tp.bucket, 42);
+    let (c_tp, r_tp) = paired_tp.sample(&neutral, &SUBGAME_MIXED_CONT, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_tp.contains(GuardId::ShoveDefenseFold) && c_tp[CALL_CHECK as usize] >= 25,
+        "Paired-board Top Pair vs non-all-in turn bet must not trigger ShoveDefenseFold (counts: {c_tp:?}, reasons: {r_tp:?})"
+    );
+}

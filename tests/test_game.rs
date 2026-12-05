@@ -198,18 +198,18 @@ fn test_geometric_street_aware_bet_sizing() {
         "River RAISE_HALF_POT must be 150% pot overbet"
     );
 
-    /* Preflop 3.5x 3-bet via RAISE_THIRD_POT against 2.5x open (250 -> 875 total) */
+    /* Preflop 3.5x 3-bet via RAISE_THIRD_POT against 2.25x open (225 -> 787 total) */
     let pf_game = TexasHoldemGame::new_random(&mut rng);
     let pf_open = pf_game.apply_action(RAISE_MIN);
-    assert_eq!(pf_open.contributions[0], 250);
+    assert_eq!(pf_open.contributions[0], 225);
     let pf_3bet = pf_open.apply_action(RAISE_THIRD_POT);
-    assert_eq!(pf_3bet.contributions[1], 875);
+    assert_eq!(pf_3bet.contributions[1], 787);
 
     /* Strict monotonicity across all preflop/postflop spots (dry & wet, opening & raising) */
     let cases = [
         ([50, 100], 0, ROUND_PREFLOP, 0, false),
-        ([250, 100], 1, ROUND_PREFLOP, 1, false),
-        ([250, 875], 0, ROUND_PREFLOP, 2, false),
+        ([225, 100], 1, ROUND_PREFLOP, 1, false),
+        ([225, 787], 0, ROUND_PREFLOP, 2, false),
         ([600, 600], 1, ROUND_FLOP, 0, false),
         ([600, 600], 1, ROUND_FLOP, 0, true),
         ([600, 1000], 0, ROUND_FLOP, 1, false),
@@ -248,7 +248,7 @@ fn test_geometric_street_aware_bet_sizing() {
 }
 
 #[test]
-fn test_preflop_2_5bb_open_raise() {
+fn test_preflop_2_25bb_open_raise() {
     let mut rng = SmallRng::seed_from_u64(42);
     let game = TexasHoldemGame::new_random(&mut rng);
 
@@ -256,27 +256,27 @@ fn test_preflop_2_5bb_open_raise() {
     assert_eq!(game.contributions[0], SMALL_BLIND);
     assert_eq!(game.contributions[1], BIG_BLIND);
 
-    /* P0 opens with RAISE_MIN -> commits 2.5x BB = 250; THIRD -> 3.0x = 300; HALF -> 3.5x = 350 */
+    /* P0 opens with RAISE_MIN -> commits 2.25x BB = 225; THIRD -> 3.0x = 300; HALF -> 3.5x = 350 */
     let g1 = game.apply_action(RAISE_MIN);
     assert_eq!(g1.contributions[0], PREFLOP_OPEN_MIN_TOTAL);
-    assert_eq!(g1.contributions[0], 250);
+    assert_eq!(g1.contributions[0], 225);
     assert_eq!(game.apply_action(RAISE_THIRD_POT).contributions[0], 300);
     assert_eq!(
         game.apply_action(RAISE_HALF_POT).contributions[0],
         PREFLOP_OPEN_HALF_TOTAL
     );
 
-    /* P1 faces 250 chips: MIN = 3.0x (750), THIRD = 3.5x (875), HALF = 4.25x (1062) */
+    /* P1 faces 225 chips: MIN = 3.0x (675), THIRD = 3.5x (787), HALF = 4.25x (956) */
     let g2 = g1.apply_action(RAISE_MIN);
-    assert_eq!(g2.contributions[1], 750);
-    assert_eq!(g1.apply_action(RAISE_THIRD_POT).contributions[1], 875);
-    assert_eq!(g1.apply_action(RAISE_HALF_POT).contributions[1], 1062);
+    assert_eq!(g2.contributions[1], 675);
+    assert_eq!(g1.apply_action(RAISE_THIRD_POT).contributions[1], 787);
+    assert_eq!(g1.apply_action(RAISE_HALF_POT).contributions[1], 956);
 
-    /* P0 faces 875 3-bet: MIN = 2.1x (1837), THIRD = 2.4x (2100), HALF = 2.8x (2450) */
+    /* P0 faces 787 3-bet: MIN = 2.1x (1652), THIRD = 2.4x (1888), HALF = 2.8x (2203) */
     let g3 = g1.apply_action(RAISE_THIRD_POT);
-    assert_eq!(g3.apply_action(RAISE_MIN).contributions[0], 1837);
-    assert_eq!(g3.apply_action(RAISE_THIRD_POT).contributions[0], 2100);
-    assert_eq!(g3.apply_action(RAISE_HALF_POT).contributions[0], 2450);
+    assert_eq!(g3.apply_action(RAISE_MIN).contributions[0], 1652);
+    assert_eq!(g3.apply_action(RAISE_THIRD_POT).contributions[0], 1888);
+    assert_eq!(g3.apply_action(RAISE_HALF_POT).contributions[0], 2203);
 }
 
 #[test]

@@ -6,7 +6,8 @@ use super::helpers::{action_idx, first_action_idx, force_action, zero_and_sum};
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, detect_draws_detailed,
+        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        detect_draws_detailed,
     },
     game::{
         config::{
@@ -188,7 +189,24 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
             }
         }
     }
-    if ctx.is_four_board_danger && ctx.bucket < BUCKET_STRAIGHT_MIN {
+    if ctx.from_subgame
+        && ctx.is_four_straight_board
+        && !ctx.is_four_flush_board
+        && ctx.bucket >= BUCKET_TWO_PAIR_MIN
+        && ctx.bucket < BUCKET_STRAIGHT_MIN
+    {
+        let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
+            a == RAISE_HALF_POT || a == ALL_IN
+        });
+        if oversized > 0.0 {
+            changed = true;
+            if let Some(t_i) =
+                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
+            {
+                probs[t_i] += oversized;
+            }
+        }
+    } else if ctx.is_four_board_danger && ctx.bucket < BUCKET_STRAIGHT_MIN {
         let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
         if shifted > 0.0 {
             changed = true;
@@ -233,11 +251,24 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
         } else {
             ctx.bb * 18
         };
+        let confirmed_street_overfolder = ctx.active_opponents == 1
+            && !ctx.is_three_flush
+            && !ctx.is_four_board_danger
+            && !ctx.profile.is_passive_station
+            && !ctx.profile.is_sticky_caller
+            && ((ctx.round == ROUND_TURN
+                && tracker.turn_cbet_faced >= 4
+                && tracker.smoothed_turn_fold_to_cbet() >= 0.52)
+                || (ctx.round == ROUND_RIVER
+                    && !ctx.is_paired_board
+                    && tracker.river_bet_faced >= 4
+                    && tracker.smoothed_river_fold_to_bet() >= 0.52));
         let should_cap_bluff = (ctx.profile.is_passive_station
             || ctx.profile.is_sticky_caller
             || ctx.active_opponents >= 2
             || ctx.pot >= air_pot_cap
             || (ctx.is_three_flush && pb.is_air_or_weak_draw()))
+            && !confirmed_street_overfolder
             && !ctx.has_river_nut_blocker;
         if should_cap_bluff {
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);

@@ -40,7 +40,7 @@ fn translate_live_bet(
 
 #[inline]
 fn classify_preflop_open_total(total_bet: i32, bb: i32) -> Option<u8> {
-    if total_bet * 4 <= bb * 11 {
+    if total_bet * 8 <= bb * 21 {
         Some(RAISE_MIN)
     } else if total_bet * 4 <= bb * 13 {
         Some(RAISE_THIRD_POT)
@@ -478,11 +478,17 @@ impl LiveRoundTracker {
             return (raw_contribs, raises);
         }
         let my_c = raw_contribs[snapshot.my_player];
-        let opp_c = raw_contribs[1 - snapshot.my_player];
+        let opp_c_raw = raw_contribs[1 - snapshot.my_player];
+        let eff_to_call = if eff_my_chips > 0 {
+            snapshot.to_call.min(eff_my_chips)
+        } else {
+            snapshot.to_call
+        };
+        let opp_c = opp_c_raw.min(my_c + eff_to_call);
         let eff_rem = crate::cfr::opponent_model::effective_remaining_chips(
             eff_my_chips,
             snapshot.opp_chips,
-            snapshot.to_call,
+            eff_to_call,
         );
         let table_bb = self.resolve_tracker_bb(snapshot);
         let max_c = my_c.max(opp_c);

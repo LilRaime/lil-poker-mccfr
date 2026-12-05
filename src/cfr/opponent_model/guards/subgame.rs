@@ -140,6 +140,12 @@ impl OpponentTracker {
                     && ctx.pot_odds >= 0.36
                     && ctx.bucket < BUCKET_TOP_PAIR_MIN
                     && !pb.has_pair_redraw()));
+        let exempt_paired_turn_tp = ctx.is_paired_board
+            && ctx.bucket >= 42
+            && !ctx.is_allin_call
+            && ctx.pot_odds <= 0.36
+            && (ctx.my_chips == 0 || ctx.to_call * 2 < ctx.my_chips)
+            && !is_extreme_overbet_jam;
         let is_turn_one_pair_jam = is_turn_structural_weak_jam
             || (ctx.round == ROUND_TURN
                 && !pb.is_strong_draw()
@@ -147,10 +153,15 @@ impl OpponentTracker {
                 && ((is_extreme_overbet_jam
                     && pb.as_u8() < PostflopBucket::VULNERABLE_TWO_PAIR_MAX)
                     || (ctx.is_paired_board
-                        && pb.as_u8() < PostflopBucket::HIGH_VULNERABLE_OVERPAIR)
+                        && pb.as_u8() < PostflopBucket::HIGH_VULNERABLE_OVERPAIR
+                        && !exempt_paired_turn_tp)
                     || (ctx.is_three_flush && ctx.bucket <= BUCKET_OVERPAIR_MIN)
-                    || (!ctx.profile.is_known_maniac && ctx.bucket < BUCKET_TOP_PAIR_MIN)
                     || (!ctx.profile.is_known_maniac
+                        && !exempt_paired_turn_tp
+                        && ctx.bucket < BUCKET_TOP_PAIR_MIN
+                        && (!pb.has_pair_redraw() || ctx.pot_odds >= 0.44))
+                    || (!ctx.profile.is_known_maniac
+                        && !exempt_paired_turn_tp
                         && ctx.to_call >= ctx.bb * 15
                         && ctx.pot_odds >= 0.30
                         && ctx.pot >= ctx.bb * 30

@@ -402,6 +402,81 @@ fn test_strategy_delay_frac_clamping_and_iter_weight() {
 
     let w_post = HoldemMCCFRSolver::iter_weight(false, 100, 100, 900.0, 50);
     assert!((w_post - (1.0 / 900.0)).abs() < 1e-12);
+
+    /* Zero strategy_sum must fall back to positive regret-matching in InfosetNode before uniform */
+    let node = InfosetNode::new(HOLDEM_NUM_ACTIONS);
+    for p in node
+        .get_average_strategy_arr()
+        .iter()
+        .take(HOLDEM_NUM_ACTIONS)
+    {
+        assert!((*p - (1.0 / HOLDEM_NUM_ACTIONS as f64)).abs() < 1e-12);
+    }
+    node.update_regrets_dcfr(&[-5.0, 3.0, 0.0, 1.0, 0.0, 0.0], 1.0, 1.0);
+    let expected_rm = [0.0, 0.75, 0.0, 0.25, 0.0, 0.0];
+    for (a, &exp) in expected_rm.iter().enumerate() {
+        assert!(
+            (node.get_average_strategy_arr()[a] - exp).abs() < 1e-9,
+            "InfosetNode zero-strategy fallback action {a} mismatch"
+        );
+    }
+
+    /* FlatInfosetTable (.ckpt -> export_strategy / .cbin) must also use positive regret-matching */
+    let ckpt_tmp = TempFile::new("zero_strat_rm_fallback", "ckpt");
+    let cbin_tmp = TempFile::new("zero_strat_rm_fallback", "cbin");
+    {
+        use std::io::Write;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"LPCK0001");
+        buf.extend_from_slice(&100u64.to_le_bytes());
+        buf.extend_from_slice(&3u64.to_le_bytes());
+        let rows: [(&str, [i64; HOLDEM_NUM_ACTIONS], [i64; HOLDEM_NUM_ACTIONS]); 3] = [
+            ("P:AA/r", [-10_000, 0, 30_000, 10_000, 0, 0], [0; 6]),
+            ("P:72o/rc", [0; 6], [0; 6]),
+            (
+                "P:KK/rr",
+                [0, 0, 0, 100_000, 0, 0],
+                [0, 20_000, 80_000, 0, 0, 0],
+            ),
+        ];
+        for (key, r, s) in rows {
+            buf.extend_from_slice(&hash_from_infoset_key_str(key).to_le_bytes());
+            buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            buf.extend_from_slice(key.as_bytes());
+            for v in r {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in s {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut f = std::fs::File::create(ckpt_tmp.path_str()).expect("create temp ckpt");
+        f.write_all(&buf).expect("write temp ckpt");
+    }
+
+    let mut rm_solver = HoldemMCCFRSolver::with_options(true, true, true, 1024, 16);
+    let loaded = rm_solver
+        .warm_start_from_file(ckpt_tmp.path_str())
+        .expect("warm-start temp ckpt");
+    assert_eq!(loaded, 3);
+    let exported = rm_solver.export_strategy();
+    let aa = exported.get("P:AA/r").expect("P:AA/r exported");
+    assert!((aa[2] - 0.75).abs() < 1e-6 && (aa[3] - 0.25).abs() < 1e-6);
+    assert!(aa[0].abs() < 1e-9 && aa[1].abs() < 1e-9);
+    let trash = exported.get("P:72o/rc").expect("P:72o/rc exported");
+    assert!((trash[0] - (1.0 / 6.0)).abs() < 1e-6);
+    let kk = exported.get("P:KK/rr").expect("P:KK/rr exported");
+    assert!((kk[1] - 0.2).abs() < 1e-6 && (kk[2] - 0.8).abs() < 1e-6);
+
+    rm_solver
+        .save_compact_strategy_to_file(cbin_tmp.path_str(), false, 0)
+        .expect("save cbin");
+    let (mmap_strat, _) =
+        CompactStrategy::load_cbin_mmap_with_index(cbin_tmp.path_str()).expect("load cbin");
+    let aa_cbin = mmap_strat
+        .get_by_hash(hash_from_infoset_key_str("P:AA/r"))
+        .expect("P:AA/r in cbin");
+    assert!((aa_cbin[2] - 0.75).abs() < 0.002 && (aa_cbin[3] - 0.25).abs() < 0.002);
 }
 
 #[test]

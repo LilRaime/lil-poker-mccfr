@@ -120,9 +120,15 @@ impl OpponentTracker {
     }
 
     fn apply_sb_trash_steal_or_fold(probs: &mut [f64], ctx: &GuardContext<'_>, pf_tier: u8) {
-        if ctx.profile.is_tight_passive_bb {
+        let sb_steal_frac = if ctx.profile.is_tight_passive_bb {
+            Some(if pf_tier == 7 { 0.85 } else { 0.70 })
+        } else if ctx.profile.is_soft_passive_bb && pf_tier == 7 {
+            Some(0.65)
+        } else {
+            None
+        };
+        if let Some(steal_frac) = sb_steal_frac {
             if let Some(r_i) = first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT]) {
-                let steal_frac = if pf_tier == 7 { 0.85 } else { 0.70 };
                 let mut shifted = 0.0f64;
                 if let Some(f_i) = action_idx(ctx.legal_actions, FOLD) {
                     let s = probs[f_i] * steal_frac;
@@ -355,29 +361,34 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        /* Small/mid pocket pairs (66..22) facing an open raise: forbid bloated 3-bets; set-mine */
+        /* Small/mid pocket pairs (99..22) facing an open raise: set-mine with 66..22,
+         * and preserve HU BB 3-bets with mid pairs (99..77) while rescuing vs small opens. */
         if !(ctx.to_call >= ctx.bb && PreflopHand(ctx.bucket).is_low_pair()) {
             return;
         }
         reasons.insert(GuardId::PfDisciplineGuard);
-        let mut shifted = 0.0f64;
-        for (i, &a) in ctx.legal_actions.iter().enumerate() {
-            if a >= RAISE_THIRD_POT {
-                shifted += probs[i];
-                probs[i] = 0.0;
-            } else if a == RAISE_MIN && probs[i] > 0.05 {
-                shifted += probs[i] - 0.05;
-                probs[i] = 0.05;
+        let allow_hu_mid_pair_3bet =
+            ctx.active_opponents == 1 && (5..=7).contains(&ctx.bucket) && ctx.to_call <= ctx.bb * 3;
+        if !allow_hu_mid_pair_3bet {
+            let mut shifted = 0.0f64;
+            for (i, &a) in ctx.legal_actions.iter().enumerate() {
+                if a >= RAISE_THIRD_POT {
+                    shifted += probs[i];
+                    probs[i] = 0.0;
+                } else if a == RAISE_MIN && probs[i] > 0.05 {
+                    shifted += probs[i] - 0.05;
+                    probs[i] = 0.05;
+                }
             }
-        }
-        if shifted > 0.0 {
-            let target = if ctx.pot_odds <= 0.36 && ctx.to_call <= ctx.bb * 5 {
-                CALL_CHECK
-            } else {
-                FOLD
-            };
-            if let Some(t_i) = action_idx(ctx.legal_actions, target) {
-                probs[t_i] += shifted;
+            if shifted > 0.0 {
+                let target = if ctx.pot_odds <= 0.36 && ctx.to_call <= ctx.bb * 5 {
+                    CALL_CHECK
+                } else {
+                    FOLD
+                };
+                if let Some(t_i) = action_idx(ctx.legal_actions, target) {
+                    probs[t_i] += shifted;
+                }
             }
         }
         if ctx.active_opponents == 1

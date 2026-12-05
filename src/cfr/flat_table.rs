@@ -565,8 +565,23 @@ impl FlatInfosetTable {
                     *item *= inv;
                 }
             } else {
-                let u = 1.0 / HOLDEM_NUM_ACTIONS as f64;
-                sums = [u; HOLDEM_NUM_ACTIONS];
+                /* Fall back to positive regret-matching when strategy_sum is zero (e.g. delayed burn-in/RBP) */
+                let regret_slot = &self.regret_slots[idx];
+                let mut reg_total = 0.0f64;
+                for (a, item) in sums.iter_mut().enumerate() {
+                    let r = (regret_slot.regret_sum[a].load(Ordering::Relaxed) as f64).max(0.0);
+                    *item = r;
+                    reg_total += r;
+                }
+                if reg_total > 0.0 {
+                    let inv = 1.0 / reg_total;
+                    for item in &mut sums {
+                        *item *= inv;
+                    }
+                } else {
+                    let u = 1.0 / HOLDEM_NUM_ACTIONS as f64;
+                    sums = [u; HOLDEM_NUM_ACTIONS];
+                }
             }
             visit(key_str, sums);
         }

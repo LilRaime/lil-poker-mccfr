@@ -239,6 +239,47 @@ fn test_live_map_action_index_round() {
     assert_eq!(amt_flop_dry, 1000);
     assert_eq!(amt_flop_wet, 1100);
 
+    /* HU Preflop unopened 2.25x / 3.0x / 3.5x BB ladder (and 450 at bb=200) */
+    let hu_open_base = ActionMapRequest {
+        legal: &legal,
+        to_call: 50,
+        pot: 150,
+        round: ROUND_PREFLOP,
+        table_bb: 100,
+        my_chips: 9950,
+        current_bet: 100,
+        ..Default::default()
+    };
+    let (_, hu_open_min) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        ..hu_open_base
+    })
+    .expect("HU 2.25x open");
+    let (_, hu_open_third) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_THIRD_POT as usize,
+        ..hu_open_base
+    })
+    .expect("HU 3.0x open");
+    let (_, hu_open_half) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_HALF_POT as usize,
+        ..hu_open_base
+    })
+    .expect("HU 3.5x open");
+    assert_eq!((hu_open_min, hu_open_third, hu_open_half), (225, 300, 350));
+    let (_, hu_open_min_bb200) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        legal: &legal,
+        to_call: 100,
+        pot: 300,
+        round: ROUND_PREFLOP,
+        table_bb: 200,
+        my_chips: 19900,
+        current_bet: 200,
+        ..Default::default()
+    })
+    .expect("HU 2.25x open at bb=200");
+    assert_eq!(hu_open_min_bb200, 450);
+
     /* HU Preflop 3.5x 3-bet via RAISE_THIRD_POT and 4.25x via RAISE_HALF_POT */
     let hu_3bet_base = ActionMapRequest {
         legal: &legal,

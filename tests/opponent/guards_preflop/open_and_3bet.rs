@@ -673,3 +673,158 @@ fn test_multiway_seat_position_preflop_discipline() {
     assert_eq!(run_seat(0, &mut rng), FOLD);
     assert_eq!(run_seat(3, &mut rng), RAISE_MIN);
 }
+
+#[test]
+fn test_aggressive_hu_solver_sb_tier6_opens_and_bb_mid_pair_3bets() {
+    /* 1. Balanced aggressive HU solver (~49% VPIP / ~43% PFR / ~17% call_ratio, low overbet rate)
+     * must NOT trigger is_extreme_shove_bot and must still open Tier-6 SB hands. */
+    let mut agg_hu = OpponentTracker::new();
+    for i in 0..48 {
+        if i < 21 {
+            agg_hu.record_action_street_detailed(RAISE_MIN, 1, false, 250, 150);
+            agg_hu.record_action_street_detailed(RAISE_HALF_POT, 2, false, 350, 500);
+        } else if i < 24 {
+            agg_hu.record_action_street_detailed(CALL_CHECK, 1, true, 150, 250);
+            agg_hu.record_action_street_detailed(CALL_CHECK, 2, false, 0, 500);
+        } else {
+            agg_hu.record_action_street_detailed(FOLD, 1, true, 0, 250);
+            agg_hu.record_action_street_detailed(CALL_CHECK, 1, false, 0, 250);
+        }
+        agg_hu.end_hand();
+    }
+    let prof = agg_hu.tactical_profile();
+    assert!(
+        !prof.is_extreme_shove_bot && agg_hu.call_ratio() >= 0.08,
+        "Aggressive HU solver with normal calls/checks must not trigger is_extreme_shove_bot: {prof:?}"
+    );
+
+    let mut rng = SmallRng::seed_from_u64(20_261_203);
+    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.90, 0.05, 0.05, 0.0, 0.0];
+    for hand in ["Ks 4s", "Qh 5h", "Ad 3s"] {
+        let raises = raise_count(
+            &Spot::preflop(hand)
+                .pot(50, 150)
+                .stacks(100, 9_000)
+                .sample(&agg_hu, &limp_heavy, &LEGAL_FULL, 60, &mut rng)
+                .0,
+        );
+        assert!(
+            raises >= 40,
+            "HU SB Tier-6 {hand} vs non-shove aggressor must open ({raises}/60)"
+        );
+    }
+
+    /* 2. Shove-bot taking free checks (call_ratio >= 0.08) and shoving ALL_IN must still trigger is_extreme_shove_bot */
+    let mut shove_checker = OpponentTracker::new();
+    for i in 0..12 {
+        if i < 6 {
+            shove_checker.record_action_street_detailed(ALL_IN, 1, false, 9_950, 150);
+        } else {
+            shove_checker.record_action_street_detailed(CALL_CHECK, 1, false, 0, 200);
+            shove_checker.record_action_street_detailed(FOLD, 2, true, 0, 500);
+        }
+        shove_checker.end_hand();
+    }
+    assert!(
+        shove_checker.call_ratio() >= 0.08 && shove_checker.tactical_profile().is_extreme_shove_bot,
+        "ALL_IN shove-bot with free checks must still trigger is_extreme_shove_bot"
+    );
+
+    /* 3. HU BB mid pair (88) facing a 2 BB min-open must preserve blueprint 3-bet */
+    let neutral = OpponentTracker::new();
+    let three_bet_probs: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.90, 0.05, 0.0, 0.0];
+    let counts_88 = Spot::preflop("8h 8s")
+        .pot(200, 600)
+        .stacks(200, 6_280)
+        .sample(&neutral, &three_bet_probs, &LEGAL_FULL, 40, &mut rng)
+        .0;
+    assert!(
+        counts_88[RAISE_MIN as usize] >= 30,
+        "HU BB 88 facing 2 BB min-open must preserve 3-bet (counts: {counts_88:?})"
+    );
+}
+
+#[test]
+fn test_soft_passive_bb_tier7_steals_and_polarized_bb_3bet() {
+    let mut rng = SmallRng::seed_from_u64(20_261_206);
+
+    /* 1. Soft passive BB (bb_vpip=50%, low PFR) opens Tier-7 SB Kd 3c, unlike active TAG/MANIAC */
+    let mut soft_bb = OpponentTracker::new();
+    for i in 0..8 {
+        if i < 6 {
+            soft_bb.record_action_street_detailed(CALL_CHECK, 1, false, 50, 150);
+            soft_bb.record_preflop_positional(true, true, i < 2);
+        } else {
+            soft_bb.record_action_street_detailed(FOLD, 1, false, 0, 150);
+            soft_bb.record_preflop_positional(true, false, false);
+        }
+        soft_bb.end_hand();
+        if i < 4 {
+            soft_bb.record_action_street_detailed(CALL_CHECK, 1, true, 150, 350);
+            soft_bb.record_preflop_positional(false, true, false);
+        } else {
+            soft_bb.record_action_street_detailed(FOLD, 1, true, 0, 350);
+            soft_bb.record_preflop_positional(false, false, false);
+        }
+        soft_bb.end_hand();
+    }
+    let prof = soft_bb.tactical_profile();
+    assert!(
+        prof.is_soft_passive_bb && !prof.is_tight_passive_bb,
+        "Expected is_soft_passive_bb=true, got {prof:?}"
+    );
+    let fold_heavy_sb: [f64; HOLDEM_NUM_ACTIONS] = [0.85, 0.10, 0.05, 0.0, 0.0, 0.0];
+    let steals_k3o = raise_count(
+        &Spot::preflop("Kd 3c")
+            .pot(50, 150)
+            .stacks(100, 9_500)
+            .sample(&soft_bb, &fold_heavy_sb, &LEGAL_FULL, 60, &mut rng)
+            .0,
+    );
+    assert!(
+        steals_k3o >= 30,
+        "Soft passive BB must open Tier-7 SB steals (got {steals_k3o}/60)"
+    );
+
+    let mut active_tag = OpponentTracker::new();
+    for i in 0..16 {
+        if i % 2 == 0 {
+            active_tag.record_action_street_detailed(RAISE_MIN, 1, false, 250, 150);
+            active_tag.record_preflop_positional(true, true, true);
+        } else {
+            active_tag.record_action_street_detailed(RAISE_MIN, 1, true, 750, 350);
+            active_tag.record_preflop_positional(false, true, true);
+        }
+        active_tag.end_hand();
+    }
+    assert!(
+        !active_tag.tactical_profile().is_soft_passive_bb,
+        "Active BB 3-bettor must not trigger is_soft_passive_bb"
+    );
+
+    /* 2. HU BB polarized wheel-Ace 3-bet against wide (~68%) SB opener */
+    let mut wide_sb = OpponentTracker::new();
+    for i in 0..10 {
+        let opens = i < 7;
+        wide_sb.record_action_street_detailed(
+            if opens { RAISE_MIN } else { FOLD },
+            1,
+            false,
+            if opens { 250 } else { 0 },
+            150,
+        );
+        wide_sb.record_preflop_positional(true, opens, opens);
+        wide_sb.end_hand();
+    }
+    let flat_heavy_bb: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.85, 0.05, 0.05, 0.0, 0.0];
+    let counts_a4s = Spot::preflop("As 4s")
+        .pot(150, 350)
+        .stacks(100, 9_500)
+        .sample(&wide_sb, &flat_heavy_bb, &LEGAL_FULL, 80, &mut rng)
+        .0;
+    let three_bets_a4s = raise_count(&counts_a4s);
+    assert!(
+        three_bets_a4s >= 30,
+        "HU BB As 4s vs wide SB opener must 3-bet frequently (counts: {counts_a4s:?})"
+    );
+}

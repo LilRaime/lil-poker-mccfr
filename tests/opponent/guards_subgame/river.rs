@@ -467,3 +467,46 @@ fn test_river_paired_two_pair_reraise_cap_and_heavy_overbet_mid_pair_fold() {
         "Connected paired-river Trips must value-bet frequently (got {trips_bets}/80)"
     );
 }
+
+#[test]
+fn test_subgame_river_value_bets_low_spr_and_four_straight() {
+    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.05, 0.30, 0.30, 0.30];
+    const BET_THIRD_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.04, 0.03, 0.93, 0.0, 0.0];
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(20_261_204);
+
+    /* 1. Low-SPR (<= 0.75) subgame TPTK on 3-straight river must value-bet predominantly */
+    let low_spr_tptk = Spot::post("Ah Qd", "Qh Js 4d 9h 6s")
+        .pot(0, 7_418)
+        .stacks(200, 3_275)
+        .subgame();
+    let (c_tptk, _) = low_spr_tptk.sample(&neutral, &BET_HEAVY, &LEGAL_OPEN, 80, &mut rng);
+    let bets_tptk: usize = c_tptk[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        bets_tptk >= 65,
+        "Low-SPR subgame TPTK on 3-straight river must value-bet predominantly (got {bets_tptk}/80)"
+    );
+
+    /* 2. Deep subgame 4-straight river Trips and Top Two Pair must keep small/medium value bets */
+    let four_st_trips = Spot::post("6c Ts", "6d 5c 8h 9s 6h")
+        .pot(0, 3_750)
+        .stacks(300, 9_150)
+        .subgame();
+    let (c_trips, _) = four_st_trips.sample(&neutral, &BET_THIRD_TRIPS, &LEGAL_OPEN, 80, &mut rng);
+    let bets_trips: usize = c_trips[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        bets_trips >= 65,
+        "Deep subgame 4-straight river Trips must preserve 1/3 pot value bet (got {bets_trips}/80)"
+    );
+
+    let four_st_2p = Spot::post("Ac 4c", "Kh Ad 3h 2s 4s")
+        .pot(0, 7_500)
+        .stacks(300, 5_625)
+        .subgame();
+    let (c_2p, _) = four_st_2p.sample(&neutral, &BET_HEAVY, &LEGAL_OPEN, 80, &mut rng);
+    let bets_2p: usize = c_2p[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        bets_2p >= 35,
+        "Subgame 4-straight river Top Two Pair must keep value bets instead of 95% check (got {bets_2p}/80)"
+    );
+}

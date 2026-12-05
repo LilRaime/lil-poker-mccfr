@@ -29,6 +29,8 @@ pub struct OpponentTracker {
     #[serde(default)]
     pub check_count: u64,
     pub raise_count: u64,
+    #[serde(default)]
+    pub allin_count: u64,
 
     /* Street-specific action counters [fold, call, raise] */
     pub preflop_actions: [u64; 3],
@@ -143,6 +145,7 @@ impl OpponentTracker {
             call_count: 0,
             check_count: 0,
             raise_count: 0,
+            allin_count: 0,
             preflop_actions: [0; 3],
             flop_actions: [0; 3],
             flop_checks: 0,
@@ -293,7 +296,11 @@ impl OpponentTracker {
         match action {
             FOLD => self.fold_count += 1,
             CALL_CHECK => self.call_count += 1,
-            RAISE_MIN..=ALL_IN => self.raise_count += 1,
+            ALL_IN => {
+                self.raise_count += 1;
+                self.allin_count += 1;
+            }
+            RAISE_MIN..ALL_IN => self.raise_count += 1,
             _ => {}
         }
     }

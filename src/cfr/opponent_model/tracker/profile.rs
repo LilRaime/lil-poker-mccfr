@@ -24,6 +24,7 @@ impl OpponentTracker {
             &mut self.call_count,
             &mut self.check_count,
             &mut self.raise_count,
+            &mut self.allin_count,
             &mut self.flop_checks,
             &mut self.turn_checks,
             &mut self.river_checks,
@@ -78,6 +79,7 @@ impl OpponentTracker {
         self.vpip_hands = self.vpip_hands.min(self.total_hands);
         self.pfr_hands = self.pfr_hands.min(self.vpip_hands);
         self.check_count = self.check_count.min(self.call_count);
+        self.allin_count = self.allin_count.min(self.raise_count);
         self.flop_checks = self.flop_checks.min(self.flop_actions[1]);
         self.turn_checks = self.turn_checks.min(self.turn_actions[1]);
         self.river_checks = self.river_checks.min(self.river_actions[1]);

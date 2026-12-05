@@ -266,39 +266,55 @@ pub(super) fn apply_river_bluff_cap(
                 probs[c_i] += shifted;
             }
         }
-    } else if pb.in_range(
-        BUCKET_WEAK_PAIR_MIN as u8,
-        PostflopBucket::DRY_WEAK_TOP_PAIR,
-    ) || (!(ctx.profile.is_passive_station
-        && !ctx.is_paired_board
-        && !ctx.is_three_flush
-        && !ctx.is_four_board_danger)
-        && pb.in_range(
-            PostflopBucket::STRONG_DRY_TOP_PAIR_MIN,
-            PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX,
-        )
-        && (ctx.is_paired_board
-            || ctx.is_dangerous_board
-            || ctx.is_three_flush
-            || ctx.is_three_straight_board))
-    {
-        let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || a == ALL_IN
-        });
-        if shifted > 0.0 {
-            reasons.insert(GuardId::PostRiverBluffCap);
-            let favor_thin_value = !strip_half_and_allin_for_air
-                && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN
-                && !ctx.is_four_board_danger;
-            let call_share = if favor_thin_value { 0.30 } else { 0.70 };
-            split_mass_between(
-                probs,
-                ctx.legal_actions,
-                shifted,
-                CALL_CHECK,
-                RAISE_THIRD_POT,
-                call_share,
-            );
+    } else {
+        let is_low_spr_value_exempt = ctx.my_chips > 0
+            && !ctx.is_four_board_danger
+            && ((ctx.bucket >= BUCKET_TWO_PAIR_MIN && ctx.my_chips * 4 <= ctx.pot * 3)
+                || (ctx.bucket < BUCKET_TWO_PAIR_MIN
+                    && ctx.my_chips * 2 <= ctx.pot
+                    && !ctx.is_paired_board
+                    && !ctx.is_three_flush));
+        if pb.in_range(
+            BUCKET_WEAK_PAIR_MIN as u8,
+            PostflopBucket::DRY_WEAK_TOP_PAIR,
+        ) || (!(ctx.profile.is_passive_station
+            && !ctx.is_paired_board
+            && !ctx.is_three_flush
+            && !ctx.is_four_board_danger)
+            && !is_low_spr_value_exempt
+            && pb.in_range(
+                PostflopBucket::STRONG_DRY_TOP_PAIR_MIN,
+                PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX,
+            )
+            && (ctx.is_paired_board
+                || ctx.is_dangerous_board
+                || ctx.is_three_flush
+                || ctx.is_three_straight_board))
+        {
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
+                a == RAISE_HALF_POT || a == ALL_IN
+            });
+            if shifted > 0.0 {
+                reasons.insert(GuardId::PostRiverBluffCap);
+                let call_share = if ctx.bucket >= BUCKET_TWO_PAIR_MIN && !ctx.is_four_board_danger {
+                    0.20
+                } else if !strip_half_and_allin_for_air
+                    && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN
+                    && !ctx.is_four_board_danger
+                {
+                    0.30
+                } else {
+                    0.65
+                };
+                split_mass_between(
+                    probs,
+                    ctx.legal_actions,
+                    shifted,
+                    CALL_CHECK,
+                    RAISE_THIRD_POT,
+                    call_share,
+                );
+            }
         }
     }
 }

@@ -35,6 +35,7 @@ pub struct TacticalProfile {
     pub is_extreme_shove_bot: bool,
     pub is_hyper_aggressor: bool,
     pub is_tight_passive_bb: bool,
+    pub is_soft_passive_bb: bool,
     pub is_ultra_sticky_bb: bool,
     pub is_tight_passive_postflop: bool,
     pub is_low_pfr_aggressor: bool,
@@ -63,10 +64,17 @@ impl OpponentTracker {
                 || (sm_pfr > 0.48 && sm_raise > 0.32)
                 || (sm_vpip > 0.80 && sm_raise > 0.28)
                 || (sm_raise > 0.48 && sm_pfr >= 0.42));
+        let is_allin_spammer = self.allin_count >= 4
+            && self.raise_count > 0
+            && self.allin_count * 4 >= self.raise_count;
         let is_extreme_shove_bot = self.total_hands >= 8
             && sm_pfr >= 0.26
             && ((sm_raise > 0.42 && sm_vpip > 0.68)
-                || (self.total_hands >= 12 && sm_raise > 0.50 && sm_pfr >= 0.42));
+                || is_allin_spammer
+                || (self.total_hands >= 12
+                    && sm_raise > 0.50
+                    && sm_pfr >= 0.42
+                    && (is_overbet_bluffer || self.call_ratio() < 0.08)));
         let is_hyper_aggressor = self.total_hands >= 12
             && (self.bb_total_hands < 5 || self.bb_vpip_ratio() >= 0.45)
             && ((self.raise_ratio() > 0.48 && self.vpip_ratio() >= 0.50)
@@ -76,6 +84,12 @@ impl OpponentTracker {
             && ((sm_vpip < 0.30 && sm_pfr < 0.18)
                 || (self.vpip_ratio() < 0.28 && self.pfr_ratio() < 0.18)))
             || (self.bb_total_hands >= 6 && self.bb_vpip_ratio() <= 0.42);
+        let is_soft_passive_bb = !is_known_maniac
+            && !is_extreme_shove_bot
+            && !is_tight_passive_bb
+            && self.bb_total_hands >= 6
+            && self.bb_vpip_ratio() <= 0.55
+            && sm_pfr < 0.38;
         let is_ultra_sticky_bb = self.bb_total_hands >= 8 && self.bb_vpip_ratio() >= 0.80;
         let is_tight_passive_postflop = self.total_hands >= 8
             && ((sm_vpip < 0.30 && sm_pfr < 0.18)
@@ -91,6 +105,7 @@ impl OpponentTracker {
             is_extreme_shove_bot,
             is_hyper_aggressor,
             is_tight_passive_bb,
+            is_soft_passive_bb,
             is_ultra_sticky_bb,
             is_tight_passive_postflop,
             is_low_pfr_aggressor,

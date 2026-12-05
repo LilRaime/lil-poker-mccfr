@@ -122,9 +122,23 @@ impl InfosetNode {
                 *item *= inv_total;
             }
         } else if n > 0 {
-            let uniform = 1.0 / n as f64;
-            for item in out.iter_mut().take(n) {
-                *item = uniform;
+            /* Fall back to positive regret-matching before defaulting to uniform */
+            let mut reg_total = 0.0f64;
+            for (i, item) in out.iter_mut().enumerate().take(n) {
+                let r = (self.regret_sum[i].load(Ordering::Relaxed) as f64).max(0.0);
+                *item = r;
+                reg_total += r;
+            }
+            if reg_total > 0.0 {
+                let inv_reg = 1.0 / reg_total;
+                for item in out.iter_mut().take(n) {
+                    *item *= inv_reg;
+                }
+            } else {
+                let uniform = 1.0 / n as f64;
+                for item in out.iter_mut().take(n) {
+                    *item = uniform;
+                }
             }
         }
         out

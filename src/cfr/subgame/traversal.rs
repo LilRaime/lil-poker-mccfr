@@ -296,11 +296,11 @@ pub(super) fn compute_opponent_node_lock_multipliers(
     if let Some(prof) = opp_profile {
         if facing_bet {
             let street_fold = match game.round {
-                ROUND_FLOP => prof.flop_fold_to_cbet.map(|f| (f / 0.42).clamp(0.75, 1.35)),
+                ROUND_FLOP => prof.flop_fold_to_cbet.map(|f| (f / 0.42).clamp(0.75, 1.55)),
                 ROUND_TURN => prof
                     .turn_fold_to_barrel
-                    .map(|f| (f / 0.40).clamp(0.75, 1.35)),
-                ROUND_RIVER => prof.river_fold_to_bet.map(|f| (f / 0.38).clamp(0.70, 1.45)),
+                    .map(|f| (f / 0.40).clamp(0.75, 1.60)),
+                ROUND_RIVER => prof.river_fold_to_bet.map(|f| (f / 0.38).clamp(0.70, 1.65)),
                 _ => None,
             };
             if let Some(sf) = street_fold {
@@ -344,7 +344,7 @@ pub(super) fn apply_opponent_node_lock_weights(
     let mut shifted_fold = false;
     if facing_bet && legal.contains(&FOLD) && legal.contains(&CALL_CHECK) {
         if fold_m > 1.10 && postflop_bucket.is_none_or(|b| b < BUCKET_TOP_PAIR_MIN) {
-            let shift_frac = ((fold_m - 1.0) * 0.25).clamp(0.0, 0.28);
+            let shift_frac = ((fold_m - 1.0) * 0.42).clamp(0.0, 0.38);
             let shifted = strategy[CALL_CHECK as usize] * shift_frac;
             strategy[CALL_CHECK as usize] -= shifted;
             strategy[FOLD as usize] += shifted;

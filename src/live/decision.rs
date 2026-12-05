@@ -16,7 +16,7 @@ use crate::{
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN, SMALL_BLIND,
+            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{Card, Rank, RoundHistory, Suit},
     },
@@ -97,6 +97,7 @@ pub fn decide_action_traced<S: StrategySource + ?Sized>(
     };
     let active_opponents = req.active_opponents.max(1);
     let (to_call, pot) = normalize_uncallable_bet(req.to_call, req.pot, req.my_chips);
+    let has_uncallable_overbet = req.my_chips > 0 && req.to_call > req.my_chips;
     let round = board_len_to_round(req.board.len());
     let legal_flags = LegalActions::parse(req.legal);
     let legal_u8 = derive_legal_u8(legal_flags, to_call);
@@ -125,6 +126,7 @@ pub fn decide_action_traced<S: StrategySource + ?Sized>(
         my_player: req.my_player,
         history: &req.history,
         active_bet_blend: req.active_bet_blend,
+        has_uncallable_overbet,
     };
 
     if let Some(early) = try_extreme_pot_commit_rescue(&state) {
@@ -210,6 +212,7 @@ struct LiveDecisionState<'a> {
     my_player: usize,
     history: &'a [RoundHistory; 4],
     active_bet_blend: Option<ActionTranslationBlend>,
+    has_uncallable_overbet: bool,
 }
 
 struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
@@ -480,6 +483,20 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     };
 
     let raw_probs = if use_subgame {
+        let effective_contributions = if s.has_uncallable_overbet && s.active_opponents == 1 {
+            let my_c_real = (s.pot - s.to_call).max(0) / 2;
+            let opp_c_real = (my_c_real + s.to_call).max(1);
+            let scaled_my =
+                ((my_c_real as f64 / opp_c_real as f64) * STACK_SIZE as f64).round() as i32;
+            let clamped_my = scaled_my.clamp(SMALL_BLIND, STACK_SIZE - 1);
+            if s.my_player == 0 {
+                [clamped_my, STACK_SIZE]
+            } else {
+                [STACK_SIZE, clamped_my]
+            }
+        } else {
+            sp.contributions
+        };
         let default_solver = SubgameSolver::default();
         let active_solver = sp.solver.unwrap_or(&default_solver);
         active_solver.solve_with_source_arr(
@@ -488,7 +505,7 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
                 board: s.board,
                 round: s.round,
                 my_player: s.my_player,
-                contributions: sp.contributions,
+                contributions: effective_contributions,
                 raises_this_round: sp.raises_this_round,
                 opp_vpip: opp_vpip_opt,
                 opp_pfr: opp_pfr_opt,

@@ -57,7 +57,7 @@ pub const DEFAULT_SUBGAME_ITERATIONS: usize = 5000;
 /* ── Raise Sizing & Preflop Open Targets ──────────────────── */
 
 pub const RAISE_MIN_AMT: i32 = BIG_BLIND;
-pub const PREFLOP_OPEN_MIN_TOTAL: i32 = BIG_BLIND * 5 / 2;
+pub const PREFLOP_OPEN_MIN_TOTAL: i32 = BIG_BLIND * 9 / 4;
 pub const PREFLOP_OPEN_THIRD_TOTAL: i32 = BIG_BLIND * 3;
 pub const PREFLOP_OPEN_HALF_TOTAL: i32 = BIG_BLIND * 7 / 2;
 pub const RAISE_THIRD_POT_FLOOR: i32 = BIG_BLIND * 2;

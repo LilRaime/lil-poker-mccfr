@@ -134,13 +134,14 @@ impl OpponentTracker {
                 && ctx.to_call <= ctx.bb * 3
                 && ctx.eff_stack_bb > 20
                 && self.total_hands >= 8
-                && (self.smoothed_pfr() >= 0.42
-                    || (self.sb_total_hands >= 6 && self.sb_pfr_ratio() >= 0.68))
+                && (self.smoothed_pfr() >= 0.36
+                    || (self.sb_total_hands >= 6 && self.sb_pfr_ratio() >= 0.55))
                 && (pf_tier_now <= 3
                     || (self.sb_total_hands >= 6
-                        && self.sb_pfr_ratio() >= 0.68
-                        && pf_tier_now == 4
-                        && ctx.bucket <= 55))
+                        && self.sb_pfr_ratio() >= 0.65
+                        && ((pf_tier_now == 4 && ctx.bucket <= 55)
+                            || (21..=24).contains(&ctx.bucket)
+                            || matches!(ctx.bucket, 46 | 55 | 63 | 70 | 76))))
                 && self.is_guard_enabled(GuardId::PfButtonSteal)
             {
                 self.apply_hu_linear_bb_3bet(probs, ctx, reasons);
@@ -473,9 +474,15 @@ impl OpponentTracker {
         let is_aggro_opp = ctx.profile.is_known_maniac
             || ctx.profile.is_overbet_bluffer
             || ctx.profile.is_hyper_aggressor;
+        let is_frequent_cbettor = self.flop_cbet_opps >= 4 && self.flop_cbet_freq() >= 0.65;
         let eligible_hand = ctx.bucket >= 48
             || (ctx.bucket >= 47 && !ctx.is_paired_board)
             || pb.is_combo_draw()
+            || (pb.is_nut_or_combo_draw()
+                && ctx.to_call <= ctx.bb * 4
+                && ctx.pot_odds <= 0.30
+                && !ctx.is_paired_board)
+            || (is_frequent_cbettor && ctx.bucket >= 46 && !ctx.is_paired_board)
             || (is_aggro_opp && pb.as_u8() >= PostflopBucket::DRY_WEAK_TOP_PAIR);
         if ctx.round != ROUND_FLOP
             || ctx.to_call <= 0
@@ -495,7 +502,12 @@ impl OpponentTracker {
             return;
         };
         if probs[c_i] > 0.50 {
-            let shift = probs[c_i] * 0.40;
+            let shift_frac = if is_aggro_opp || is_frequent_cbettor || pb.is_nut_or_combo_draw() {
+                0.45
+            } else {
+                0.40
+            };
+            let shift = probs[c_i] * shift_frac;
             probs[c_i] -= shift;
             probs[r_i] += shift;
             reasons.insert(GuardId::FlopValueCheckRaise);

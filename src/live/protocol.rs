@@ -333,7 +333,7 @@ fn map_call_check_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Optio
 
 fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
     let bb = c.table_bb;
-    let preflop_open_min_total = (bb * 5 / 2).max(bb * 2);
+    let preflop_open_min_total = (bb * 9 / 4).max(bb * 2);
     let preflop_open_third_total = (bb * 3).max(preflop_open_min_total);
     let preflop_open_half_total = (bb * 7 / 2).max(preflop_open_third_total);
 

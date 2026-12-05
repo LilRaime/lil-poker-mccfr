@@ -5,7 +5,7 @@ use lil_poker_mccfr::{
         fallback::lookup_strategy_hierarchical, opponent_model::effective_remaining_chips,
     },
     game::{
-        config::RAISE_MIN,
+        config::{RAISE_MIN, STACK_SIZE},
         holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, RAISE_THIRD_POT, Rank, RoundHistory},
     },
     live::{
@@ -125,7 +125,7 @@ fn test_derive_legal_actions_and_live_state_without_legal_actions() {
 fn test_live_street_transition_closes_preflop_for_rich_keys() {
     let mut tracker = LiveRoundTracker::new();
     tracker.reset_hand(1);
-    tracker.record_bot_action("raise", 250, 150);
+    tracker.record_bot_action("raise", 225, 150);
     assert_eq!(tracker.live_history[0].as_slice(), &[RAISE_MIN]);
     assert_eq!(tracker.update_street(3), 1);
     let pf = tracker.live_history[0].as_slice();
@@ -141,10 +141,12 @@ fn test_live_street_transition_closes_preflop_for_rich_keys() {
         lookup_strategy_hierarchical(|k| strat_map.get(k), &h, &b, 2, &tracker.live_history);
     assert!(found.is_some());
 
-    /* Round-trip self-action recording across preflop opens and postflop sizing tiers */
+    /* Round-trip self-action recording across preflop opens (2.625 BB midpoint) and postflop tiers */
     let mut rt = LiveRoundTracker::new();
     for (open_amt, expected) in [
+        (225, RAISE_MIN),
         (250, RAISE_MIN),
+        (275, RAISE_THIRD_POT),
         (300, RAISE_THIRD_POT),
         (350, RAISE_HALF_POT),
     ] {
@@ -439,4 +441,38 @@ fn test_summarize_players_huge_bets_lexicographic() {
     assert_eq!(s.opp_name, "ActiveRaiser");
     assert_eq!(s.opp_chips, Some(5_000_000));
     assert_eq!(s.opp_bet, 25_000_000);
+}
+
+#[test]
+fn test_uncallable_over_shove_scaled_contributions_cap() {
+    let payload = json!({
+        "hand_id": 7001,
+        "phase": "River",
+        "pot": 16_725,
+        "current_bet": 9_307,
+        "big_blind": 200,
+        "small_blind": 100,
+        "active_player_id": "hero",
+        "board": ["Qh", "Js", "4d", "9h", "6s"],
+        "players": [
+            { "id": "hero", "name": "Hero", "chips": 3_275, "bet": 0, "is_small_blind": false, "hole": ["Ah", "Qd"] },
+            { "id": "opp", "name": "Villain", "chips": 0, "bet": 9_307, "is_small_blind": true }
+        ],
+        "legal_actions": ["fold", "call"]
+    });
+    let snap = parse_live_state(&payload, "hero").expect("parse uncallable overshove");
+    let mut rt = LiveRoundTracker::new();
+    rt.reset_hand(snap.hand_id);
+    rt.update_street(snap.board.len());
+    let (scaled, _) = rt.compute_scaled_subgame_contributions(&snap);
+    let my_scaled = scaled[snap.my_player];
+    let opp_scaled = scaled[1 - snap.my_player];
+    assert_eq!(
+        opp_scaled, STACK_SIZE,
+        "All-in opponent must scale to STACK_SIZE ({opp_scaled})"
+    );
+    assert!(
+        (5_200..=5_450).contains(&my_scaled),
+        "Hero scaled contribution must reflect ~23.5% effective pot odds, got {my_scaled}"
+    );
 }

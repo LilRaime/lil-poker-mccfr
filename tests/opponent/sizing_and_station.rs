@@ -8,6 +8,7 @@ use lil_poker_mccfr::{
     },
 };
 use rand::SeedableRng;
+use rand::rngs::SmallRng;
 
 #[test]
 fn test_exploit_guardrails_and_toggles() {
@@ -288,4 +289,100 @@ fn test_exploit_to_call_zero_and_short_probs_slice() {
     assert_eq!(stack_adj.len(), 2);
     assert!(stack_adj.iter().all(|x| x.is_finite() && *x >= 0.0));
     assert!((stack_adj.iter().sum::<f64>() - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn test_additive_street_overfolder_stab_and_bb_limp_iso() {
+    let mut rng = SmallRng::seed_from_u64(20_261_204);
+
+    /* 1. Confirmed Turn/River overfolder receives additive compact stab from small raw bet prior */
+    let mut overfolder = OpponentTracker::new();
+    for i in 0..16 {
+        overfolder.record_action_street_detailed(RAISE_MIN, 1, false, 200, 150);
+        let turn_act = if i < 13 { FOLD } else { CALL_CHECK };
+        overfolder.record_action_street_detailed(turn_act, 3, true, 0, 1000);
+        overfolder.record_action_street_detailed(turn_act, 4, true, 0, 1400);
+        overfolder.end_hand();
+    }
+    let passive_raw = [0.0, 0.92, 0.08, 0.0, 0.0, 0.0];
+    let safe_board = [
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Hearts),
+        Card::new(Rank::Two, Suit::Diamonds),
+        Card::new(Rank::Seven, Suit::Clubs),
+        Card::new(Rank::Nine, Suit::Spades),
+    ];
+    let mut turn_stabs = 0usize;
+    let mut river_stabs = 0usize;
+    for _ in 0..60 {
+        let act_t = overfolder.select_action(
+            &PolicyRequest {
+                raw_probs: &passive_raw,
+                legal_actions: &LEGAL_OPEN,
+                bucket: 4,
+                round: 3,
+                pot: 1200,
+                board: Some(&safe_board[..4]),
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        if act_t == RAISE_MIN || act_t == RAISE_THIRD_POT {
+            turn_stabs += 1;
+        }
+        let act_r = overfolder.select_action(
+            &PolicyRequest {
+                raw_probs: &passive_raw,
+                legal_actions: &LEGAL_OPEN,
+                bucket: 4,
+                round: 4,
+                pot: 1400,
+                board: Some(&safe_board[..5]),
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        if act_r == RAISE_MIN || act_r == RAISE_THIRD_POT {
+            river_stabs += 1;
+        }
+    }
+    assert!(
+        turn_stabs >= 10 && river_stabs >= 10,
+        "Confirmed Turn/River overfolder must unlock additive compact stabs (turn={turn_stabs}/60, river={river_stabs}/60)"
+    );
+
+    /* 2. Frequent SB limper triggers additive BB isolation raise from low raw raise prior */
+    let mut limper = OpponentTracker::new();
+    for i in 0..8 {
+        if i < 6 {
+            limper.record_action_street_detailed(CALL_CHECK, 1, false, 50, 150);
+            limper.record_preflop_positional(true, true, false);
+        } else {
+            limper.record_action_street_detailed(FOLD, 1, false, 0, 150);
+            limper.record_preflop_positional(true, false, false);
+        }
+        limper.end_hand();
+    }
+    let limp_check_prior = [0.0, 0.90, 0.08, 0.02, 0.0, 0.0];
+    let mut iso_raises = 0usize;
+    for _ in 0..60 {
+        let act = limper.select_action(
+            &PolicyRequest {
+                raw_probs: &limp_check_prior,
+                legal_actions: &LEGAL_OPEN,
+                bucket: 24,
+                round: 1,
+                pot: 200,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        if act == RAISE_MIN || act == RAISE_THIRD_POT {
+            iso_raises += 1;
+        }
+    }
+    assert!(
+        iso_raises >= 20,
+        "Frequent SB limper must trigger strong BB isolation raises (got {iso_raises}/60)"
+    );
 }
