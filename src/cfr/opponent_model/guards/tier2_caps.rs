@@ -381,6 +381,19 @@ impl OpponentTracker {
             if changed {
                 reasons.insert(GuardId::PostPairedFlushStraightCap);
             }
+        } else if ctx.is_dominated_river_straight
+            && ctx.to_call > 0
+            && !ctx.is_allin_call
+            && (ctx.is_four_straight_board || ctx.to_call >= ctx.bb * 4 || ctx.pot >= ctx.bb * 10)
+            && self.is_guard_enabled(GuardId::PostPairedFlushStraightCap)
+        {
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
+            if shifted > 0.0
+                && let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK)
+            {
+                probs[c_i] += shifted;
+                reasons.insert(GuardId::PostPairedFlushStraightCap);
+            }
         } else if ctx.round == ROUND_RIVER
             && pb.is_non_idiot_straight()
             && !allow_free_station_value

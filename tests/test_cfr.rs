@@ -522,4 +522,34 @@ fn test_flat_table_concurrent_overflow_stability() {
         table.overflow_len()
     );
     assert_eq!(table.len(), colliding_hashes.len());
+
+    /* Collision detection on cold compact export + atomic raw checkpoint write cleanliness */
+    let (compact_dup, dup_count) = CompactStrategy::from_entries_with_collision_count(vec![
+        (100, [10_000, 0, 0, 0, 0, 0]),
+        (200, [0, 10_000, 0, 0, 0, 0]),
+        (100, [0, 0, 10_000, 0, 0, 0]),
+    ]);
+    assert_eq!(dup_count, 1);
+    assert_eq!(compact_dup.len(), 2);
+
+    let (_, zero_dup) = CompactStrategy::from_entries_with_collision_count(vec![
+        (100, [10_000, 0, 0, 0, 0, 0]),
+        (200, [0, 10_000, 0, 0, 0, 0]),
+    ]);
+    assert_eq!(zero_dup, 0);
+
+    let ckpt_atomic = TempFile::new("atomic_ckpt", "ckpt");
+    let solver_ckpt = HoldemMCCFRSolver::with_options(true, true, true, 1024, 16);
+    solver_ckpt.train(100, 2, 0);
+    let saved_cnt = solver_ckpt
+        .save_raw_checkpoint(ckpt_atomic.path_str())
+        .expect("atomic raw checkpoint write");
+    assert!(saved_cnt > 0);
+    let mut reloaded = HoldemMCCFRSolver::with_options(true, true, true, 1024, 16);
+    assert_eq!(
+        reloaded
+            .warm_start_from_file(ckpt_atomic.path_str())
+            .expect("reload atomic ckpt"),
+        saved_cnt
+    );
 }

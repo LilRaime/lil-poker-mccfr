@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::{
     extract_blind_flags, extract_hand_id, extract_player_bet, extract_player_chips,
-    extract_player_id, extract_player_profile_key, is_player_folded, parse_cards_array,
+    extract_player_id, extract_player_profile_key, is_player_folded, parse_cards_array_strict,
     resolve_blinds,
 };
 use crate::{
@@ -151,7 +151,7 @@ fn compute_pot_and_to_call(
             .or_else(|| state.get("call_amount")),
     );
     let current_bet = sum.max_bet_on_table.max(state_bet);
-    let raw_to_call = (current_bet - sum.my_bet).max(0);
+    let raw_to_call = current_bet.saturating_sub(sum.my_bet).max(0);
     /* Stack-clamp to_call so effective pot odds reflect actual remaining stack (e.g. 452 chips vs 6210 bet)
      * and subtract uncallable overbet chips across ALL opponents from pot without wiping prior pot. */
     let to_call = if my_chips > 0 {
@@ -159,22 +159,24 @@ fn compute_pot_and_to_call(
     } else {
         raw_to_call
     };
-    let raw_pot = parse_json_i32(state.get("pot"));
+    let raw_pot = parse_json_i32(state.get("pot")).max(0);
     let single_uncallable = raw_to_call.saturating_sub(to_call);
     let total_uncallable = if my_chips > 0 {
-        let my_max_street_bet = sum.my_bet + my_chips;
+        let my_max_street_bet = sum.my_bet.saturating_add(my_chips);
         let multi_uncallable: i32 = sum
             .opp_bets
             .iter()
             .filter(|&&b| b > my_max_street_bet)
-            .map(|&b| b - my_max_street_bet)
-            .sum();
+            .fold(0i32, |acc, &b| {
+                acc.saturating_add(b.saturating_sub(my_max_street_bet))
+            });
         multi_uncallable.max(single_uncallable)
     } else {
         single_uncallable
     };
-    let pot = if total_uncallable > 0 && raw_pot >= total_uncallable + to_call {
-        raw_pot - total_uncallable
+    let needed_pot = total_uncallable.saturating_add(to_call);
+    let pot = if total_uncallable > 0 && raw_pot >= needed_pot {
+        raw_pot.saturating_sub(total_uncallable)
     } else {
         raw_pot.max(to_call)
     };
@@ -205,16 +207,30 @@ pub fn parse_live_state(state: &Value, player_id: &str) -> Option<LiveSnapshot> 
     parse_live_state_with_hint(state, player_id, 0)
 }
 
+fn has_duplicate_cards(hole: [Card; 2], board: &[Card]) -> bool {
+    let mut seen = 0u64;
+    for &c in hole.iter().chain(board.iter()) {
+        let bit = 1u64 << ((c.suit as u32) * 13 + (c.rank as u32));
+        if (seen & bit) != 0 {
+            return true;
+        }
+        seen |= bit;
+    }
+    false
+}
+
 fn extract_hero_hole_cards(players: Option<&Vec<Value>>, player_id: &str) -> Option<[Card; 2]> {
-    let mut hole_cards = Vec::new();
-    if let Some(arr) = players {
-        for p in arr {
-            if extract_player_id(p).eq_ignore_ascii_case(player_id) {
-                hole_cards.extend(parse_cards_array(p.get("hole")));
+    let arr = players?;
+    for p in arr {
+        if extract_player_id(p).eq_ignore_ascii_case(player_id) {
+            let hole_cards = parse_cards_array_strict(p.get("hole"))?;
+            if hole_cards.len() == 2 && hole_cards[0] != hole_cards[1] {
+                return Some([hole_cards[0], hole_cards[1]]);
             }
+            return None;
         }
     }
-    (hole_cards.len() >= 2).then(|| [hole_cards[0], hole_cards[1]])
+    None
 }
 
 fn resolve_legal_actions(state: &Value, to_call: i32, effective_my_chips: i32) -> Vec<String> {
@@ -228,6 +244,19 @@ fn resolve_legal_actions(state: &Value, to_call: i32, effective_my_chips: i32) -
         })
         .filter(|parsed| !parsed.is_empty())
         .unwrap_or_else(|| derive_legal_actions(to_call, effective_my_chips))
+}
+
+#[inline]
+fn position_from_ring_dist(dist_from_btn: usize, n: usize) -> u8 {
+    if dist_from_btn == 0 {
+        3 /* BTN */
+    } else if dist_from_btn == n - 1 {
+        2 /* CO */
+    } else if dist_from_btn == n.saturating_sub(2) && n >= 5 {
+        1 /* MP */
+    } else {
+        0 /* UTG */
+    }
 }
 
 fn resolve_seat_position(
@@ -252,6 +281,24 @@ fn resolve_seat_position(
         .get("dealer_seat")
         .or_else(|| state.get("button_seat"))
         .and_then(serde_json::Value::as_i64);
+    let mut seated: Vec<(i64, usize)> = arr
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, p)| p.get("seat").and_then(Value::as_i64).map(|s| (s, idx)))
+        .collect();
+    if seated.len() == arr.len()
+        && let Some(ds) = dealer_seat
+    {
+        seated.sort_unstable_by_key(|&(s, _)| s);
+        let my_pos = seated
+            .iter()
+            .position(|&(_, idx)| extract_player_id(&arr[idx]).eq_ignore_ascii_case(player_id));
+        let btn_pos = seated.iter().position(|&(s, _)| s == ds);
+        if let (Some(mi), Some(bi)) = (my_pos, btn_pos) {
+            let n = seated.len();
+            return position_from_ring_dist((mi + n - bi) % n, n);
+        }
+    }
     let my_idx = arr
         .iter()
         .position(|p| extract_player_id(p).eq_ignore_ascii_case(player_id));
@@ -262,16 +309,7 @@ fn resolve_seat_position(
     match (my_idx, btn_idx) {
         (Some(mi), Some(bi)) if !arr.is_empty() => {
             let n = arr.len();
-            let dist_from_btn = (mi + n - bi) % n;
-            if dist_from_btn == 0 {
-                3 /* BTN */
-            } else if dist_from_btn == n - 1 {
-                2 /* CO */
-            } else if dist_from_btn == n.saturating_sub(2) && n >= 5 {
-                1 /* MP */
-            } else {
-                0 /* UTG */
-            }
+            position_from_ring_dist((mi + n - bi) % n, n)
         }
         _ => 2, /* Default CO if seat metadata absent */
     }
@@ -305,7 +343,10 @@ pub fn parse_live_state_with_hint(
 
     let players = state.get("players").and_then(|v| v.as_array());
     let hole = extract_hero_hole_cards(players, player_id)?;
-    let board = parse_cards_array(state.get("board"));
+    let board = parse_cards_array_strict(state.get("board"))?;
+    if !matches!(board.len(), 0 | 3 | 4 | 5) || has_duplicate_cards(hole, &board) {
+        return None;
+    }
 
     let mut sum = players.map_or_default(|arr| summarize_players(arr, player_id));
 

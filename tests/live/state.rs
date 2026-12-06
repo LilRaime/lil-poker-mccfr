@@ -295,7 +295,7 @@ fn test_6max_unopened_history_and_blind_inference_without_flags() {
     assert_eq!(snap_limp.big_blind, 400);
 
     let s_flop_no_bb = json!({
-        "hand_id": 84, "phase": "Flop", "pot": 1600, "current_bet": 0, "active_player_id": "hero", "board": ["As", "Kd", "4c"],
+        "hand_id": 84, "phase": "Flop", "pot": 1600, "current_bet": 0, "active_player_id": "hero", "board": ["As", "Td", "4c"],
         "players": [{ "id": "opp", "name": "Villain", "chips": 16575, "bet": 0, "is_small_blind": true }, { "id": "hero", "name": "HeroBot", "chips": 1825, "bet": 0, "is_big_blind": true, "hole": ["Kd", "Qc"] }]
     });
     let snap_flop = parse_live_state_with_hint(&s_flop_no_bb, "hero", snap_limp.big_blind);
@@ -475,4 +475,86 @@ fn test_uncallable_over_shove_scaled_contributions_cap() {
         (5_200..=5_450).contains(&my_scaled),
         "Hero scaled contribution must reflect ~23.5% effective pot odds, got {my_scaled}"
     );
+}
+
+#[test]
+fn test_parse_live_state_strict_card_validation_and_seat_sorting() {
+    /* 1. Reject malformed card token in board or hole */
+    let malformed_board = json!({
+        "phase": "Flop",
+        "pot": 400,
+        "big_blind": 100,
+        "active_player_id": "hero",
+        "board": ["As", "ZZ", "4c"],
+        "players": [
+            { "id": "hero", "hole": ["Kh", "Qd"], "chips": 9800, "bet": 0 },
+            { "id": "opp", "chips": 9800, "bet": 0 }
+        ]
+    });
+    assert!(parse_live_state(&malformed_board, "hero").is_none());
+
+    let malformed_hole = json!({
+        "phase": "Preflop",
+        "pot": 150,
+        "big_blind": 100,
+        "active_player_id": "hero",
+        "players": [
+            { "id": "hero", "hole": ["As", "??"], "chips": 9950, "bet": 50 },
+            { "id": "opp", "chips": 9900, "bet": 100 }
+        ]
+    });
+    assert!(parse_live_state(&malformed_hole, "hero").is_none());
+
+    /* 2. Reject invalid board lengths (1 or 2 cards) and duplicate cards across hole/board */
+    for bad_board in [
+        json!(["As"]),
+        json!(["As", "2d"]),
+        json!(["As", "7h", "2c"]),
+    ] {
+        let payload = json!({
+            "phase": "Flop",
+            "pot": 400,
+            "big_blind": 100,
+            "active_player_id": "hero",
+            "board": bad_board,
+            "players": [
+                { "id": "hero", "hole": ["As", "Kd"], "chips": 9800, "bet": 0 },
+                { "id": "opp", "chips": 9800, "bet": 0 }
+            ]
+        });
+        assert!(parse_live_state(&payload, "hero").is_none());
+    }
+
+    let dup_hole = json!({
+        "phase": "Preflop",
+        "pot": 150,
+        "big_blind": 100,
+        "active_player_id": "hero",
+        "players": [
+            { "id": "hero", "hole": ["As", "As"], "chips": 9950, "bet": 50 },
+            { "id": "opp", "chips": 9900, "bet": 100 }
+        ]
+    });
+    assert!(parse_live_state(&dup_hole, "hero").is_none());
+
+    /* 3. Unsorted & sparse 6-max seat array resolves position by physical clockwise seat order */
+    let make_seat_payload = |hero_seat: i64| {
+        json!({
+            "phase": "Preflop",
+            "pot": 400,
+            "big_blind": 100,
+            "dealer_seat": 4,
+            "active_player_id": "hero",
+            "players": [
+                { "id": "p_sb", "seat": 5, "chips": 9950, "bet": 50, "is_small_blind": true },
+                { "id": "p_utg", "seat": 1, "chips": 10000, "bet": 0 },
+                { "id": "p_btn", "seat": 4, "chips": 10000, "bet": 0 },
+                { "id": "p_bb", "seat": 0, "chips": 9900, "bet": 100, "is_big_blind": true },
+                { "id": "hero", "seat": hero_seat, "hole": ["Ac", "Kd"], "chips": 10000, "bet": 0 }
+            ]
+        })
+    };
+    /* Ring sorted by seat: [0(BB), 1(UTG), 2(CO), 4(BTN), 5(SB)] -> seat 2 precedes BTN=4 so CO=2 */
+    let co_snap = parse_live_state(&make_seat_payload(2), "hero").expect("valid sparse 6max");
+    assert_eq!(co_snap.seat_position, 2);
 }

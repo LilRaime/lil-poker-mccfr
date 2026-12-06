@@ -491,6 +491,25 @@ impl OpponentTracker {
                 );
             }
         }
+        if ctx.eff_stack_bb > 40
+            && !ctx.is_allin_call
+            && !ctx.is_preflop_commit_call
+            && ctx.to_call > ctx.bb * 4
+            && pf_tier >= 3
+            && let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
+        {
+            let s = probs[ai_i];
+            if s > 0.0 {
+                reasons.insert(GuardId::PfDisciplineGuard);
+                probs[ai_i] = 0.0;
+                let fallback = if pf_tier >= 7 { FOLD } else { CALL_CHECK };
+                if let Some(t_i) =
+                    first_action_idx(ctx.legal_actions, &[fallback, CALL_CHECK, FOLD])
+                {
+                    probs[t_i] += s;
+                }
+            }
+        }
         if !ctx.is_allin_call
             && ctx.eff_stack_bb >= 25
             && ctx.bucket == 6

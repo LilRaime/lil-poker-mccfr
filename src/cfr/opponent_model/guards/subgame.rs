@@ -250,6 +250,8 @@ impl OpponentTracker {
             && ctx.bucket < BUCKET_TRIPS_MIN
             && ctx.to_call >= ctx.bb * 4
             && ctx.pot_odds >= 0.20;
+        let cap_dominated_river_straight = ctx.is_dominated_river_straight
+            && (ctx.is_four_straight_board || ctx.to_call >= ctx.bb * 4 || ctx.pot >= ctx.bb * 10);
         if !cap_one_pair
             && !cap_four_board_non_straight
             && !cap_three_flush_non_flush
@@ -258,6 +260,7 @@ impl OpponentTracker {
             && !cap_four_flush_non_nut
             && !cap_paired_three_flush_non_nut
             && !cap_paired_river_non_trips
+            && !cap_dominated_river_straight
         {
             return;
         }

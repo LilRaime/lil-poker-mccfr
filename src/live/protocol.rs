@@ -135,9 +135,14 @@ pub fn parse_json_i32(v: Option<&Value>) -> i32 {
 pub fn parse_json_opt_i32(v: Option<&Value>) -> Option<i32> {
     let val = v?;
     if let Some(i) = val.as_i64() {
-        Some(i as i32)
+        i32::try_from(i).ok()
     } else if let Some(f) = val.as_f64() {
-        Some(f as i32)
+        if f.is_finite() && f.fract() == 0.0 && f >= f64::from(i32::MIN) && f <= f64::from(i32::MAX)
+        {
+            Some(f as i32)
+        } else {
+            None
+        }
     } else if let Some(s) = val.as_str() {
         s.parse::<i32>().ok()
     } else {

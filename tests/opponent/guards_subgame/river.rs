@@ -509,4 +509,55 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         bets_2p >= 35,
         "Subgame 4-straight river Top Two Pair must keep value bets instead of 95% check (got {bets_2p}/80)"
     );
+
+    /* 3. Dominated (non-nut) river straight caps re-raises/jams, while open-betting & nut straight stay uncapped */
+    let river_95_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.0, 0.0, 0.95];
+    let dom_st_subgame = Spot::post("Kc 6s", "4c 9d 5h 3h 7d")
+        .pot(1_333, 2_999)
+        .stacks(100, 6_157)
+        .subgame();
+    let (act_dom_sg, tr_dom_sg) =
+        dom_st_subgame.once(&neutral, &river_95_jam, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dom_sg == CALL_CHECK
+            && tr_dom_sg
+                .guard_reasons
+                .contains(GuardId::PostSubgameReraiseCap),
+        "Dominated 7-high river straight facing 4-bet in subgame must call, not jam (act={act_dom_sg}, reasons={:?})",
+        tr_dom_sg.guard_reasons
+    );
+
+    let river_95_raise_third: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.95, 0.0, 0.0];
+    let (act_dom_bp, tr_dom_bp) = Spot::post("Kc 6s", "4c 9d 5h 3h 7d")
+        .pot(300, 700)
+        .stacks(100, 6_790)
+        .once(&neutral, &river_95_raise_third, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dom_bp == CALL_CHECK
+            && tr_dom_bp
+                .guard_reasons
+                .contains(GuardId::PostPairedFlushStraightCap),
+        "Dominated 7-high river straight facing raise in blueprint mode must also cap re-raises (act={act_dom_bp})"
+    );
+
+    let (c_dom_open, _) = Spot::post("Kc 6s", "4c 9d 5h 3h 7d")
+        .pot(0, 200)
+        .stacks(100, 6_890)
+        .subgame()
+        .sample(&neutral, &BET_HEAVY, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        c_dom_open[RAISE_MIN as usize..].iter().sum::<usize>() > 0,
+        "Dominated straight opening (to_call == 0) must still allow value bets"
+    );
+
+    let nut_st_jam = Spot::post("8s 6d", "4c 9d 5h 3h 7d")
+        .pot(1_333, 2_999)
+        .stacks(100, 6_157)
+        .subgame();
+    let (c_nut, _) = nut_st_jam.sample(&neutral, &river_95_jam, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        c_nut[ALL_IN as usize] >= 35,
+        "Nut 9-high straight facing river 4-bet must keep jamming ALL_IN (got {}/40)",
+        c_nut[ALL_IN as usize]
+    );
 }

@@ -227,7 +227,7 @@ impl HoldemMCCFRSolver {
             self.short_stacks_only || std::env::var("LIL_REPAIR_SHORT_STACKS").is_ok();
         let base_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
         let total_target = base_iters + iterations;
-        let dcfr_epoch = (iterations / 20).clamp(50_000, 10_000_000);
+        let dcfr_epoch = (total_target / 20).clamp(50_000, 10_000_000);
         let chunk_size = match (log_every, checkpoint_every) {
             (0, 0) => iterations.min(dcfr_epoch),
             (0, c) => c.min(dcfr_epoch),
@@ -239,7 +239,7 @@ impl HoldemMCCFRSolver {
         let mut done = 0u64;
         let mut last_checkpoint = 0u64;
         let mut last_log = 0u64;
-        let mut last_discount = 0u64;
+        let mut last_discount_epoch = base_iters / dcfr_epoch;
         let train_start = std::time::Instant::now();
         let warmup = (total_target / 20).clamp(1_000, 500_000);
         let train_iters_after_warmup = (total_target.saturating_sub(warmup).max(1)) as f64;
@@ -359,12 +359,16 @@ impl HoldemMCCFRSolver {
             });
 
             done = batch_end;
+            let cur_global = base_iters + done;
             self.global_iterations
-                .store(base_iters + done, AtomicOrdering::Relaxed);
+                .store(cur_global, AtomicOrdering::Relaxed);
 
-            if is_dcfr && (done - last_discount >= dcfr_epoch || done == iterations) {
-                last_discount = done;
-                let epoch = ((base_iters + done) / dcfr_epoch.max(1)).max(1) as f64;
+            let cur_epoch = cur_global / dcfr_epoch;
+            let should_discount = cur_epoch > last_discount_epoch
+                || (base_iters == 0 && done == iterations && last_discount_epoch == 0);
+            if is_dcfr && should_discount {
+                last_discount_epoch = cur_epoch.max(1);
+                let epoch = last_discount_epoch as f64;
                 let e_alpha = epoch.powf(1.5);
                 let pos_disc = e_alpha / (e_alpha + 1.0);
                 let neg_disc = (epoch / (epoch + 1.0)).max(self.dcfr_neg_floor);

@@ -309,28 +309,46 @@ impl CompactStrategy {
         self.probs_slice().iter()
     }
 
-    /** Builds sorted, deduplicated SoA storage from `(hash, quantized_probs)` entries. */
-    pub fn from_entries(mut entries: Vec<(u64, [u16; HOLDEM_NUM_ACTIONS])>) -> Self {
+    /** Builds sorted, deduplicated SoA storage from `(hash, quantized_probs)` entries, returning collision count. */
+    pub fn from_entries_with_collision_count(
+        mut entries: Vec<(u64, [u16; HOLDEM_NUM_ACTIONS])>,
+    ) -> (Self, usize) {
         entries.sort_unstable_by_key(|(h, _)| *h);
         let mut hashes = Vec::with_capacity(entries.len());
         let mut probs = Vec::with_capacity(entries.len());
+        let mut collisions = 0usize;
         for (h, p) in entries {
             if let Some(&prev_h) = hashes.last()
                 && prev_h == h
                 && let Some(last_p) = probs.last_mut()
             {
                 *last_p = p;
+                collisions += 1;
                 continue;
             }
             hashes.push(h);
             probs.push(p);
         }
-        Self {
-            storage: CompactStorage::Owned {
-                hashes: hashes.into_boxed_slice(),
-                probs: probs.into_boxed_slice(),
+        (
+            Self {
+                storage: CompactStorage::Owned {
+                    hashes: hashes.into_boxed_slice(),
+                    probs: probs.into_boxed_slice(),
+                },
             },
+            collisions,
+        )
+    }
+
+    /** Builds sorted, deduplicated SoA storage from `(hash, quantized_probs)` entries. */
+    pub fn from_entries(entries: Vec<(u64, [u16; HOLDEM_NUM_ACTIONS])>) -> Self {
+        let (compact, collisions) = Self::from_entries_with_collision_count(entries);
+        if collisions > 0 {
+            tracing::warn!(
+                "CompactStrategy::from_entries merged {collisions} duplicate 64-bit infoset hash(es)"
+            );
         }
+        compact
     }
 
     /** Compresses any string-keyed probability map into a compact hash-indexed table. */

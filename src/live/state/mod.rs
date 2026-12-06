@@ -118,6 +118,22 @@ pub(super) fn parse_cards_array(val: Option<&Value>) -> Vec<Card> {
     cards
 }
 
+/** Parses a JSON card array strictly, rejecting malformed or non-string entries. */
+pub(super) fn parse_cards_array_strict(val: Option<&Value>) -> Option<Vec<Card>> {
+    match val {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(arr)) => {
+            let mut cards = Vec::with_capacity(arr.len());
+            for c in arr {
+                let parsed = c.as_str().and_then(parse_card_str)?;
+                cards.push(parsed);
+            }
+            Some(cards)
+        }
+        Some(_) => None,
+    }
+}
+
 pub(super) fn is_player_folded(p: &Value) -> bool {
     p.get("folded")
         .or_else(|| p.get("is_folded"))

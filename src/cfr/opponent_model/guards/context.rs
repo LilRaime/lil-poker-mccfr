@@ -5,13 +5,13 @@ use super::helpers::river_nut_blocker_allowed;
 use super::tuning::GuardTuning;
 use crate::{
     cfr::abstraction::{
-        BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
-        PostflopBucket, compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
-        preflop_strength_tier,
+        BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN,
+        BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, compute_board_summary,
+        detect_river_nut_blocker, nash_call_shove_max_bb, preflop_strength_tier,
     },
     game::{
         config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
-        holdem::{Card, Rank},
+        holdem::{Card, Rank, evaluate_7cards},
     },
 };
 
@@ -57,6 +57,35 @@ pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub effective_nash_call_bb: i32,
     pub is_preflop_commit_call: bool,
     pub is_dry_short_spr_river_bet: bool,
+    pub is_dominated_river_straight: bool,
+}
+
+#[inline]
+fn is_dominated_straight(hole: [Card; 2], board: &[Card]) -> bool {
+    if board.len() < 4 {
+        return false;
+    }
+    let score = evaluate_7cards(&hole, board);
+    if (score >> 32) != 4 {
+        return false;
+    }
+    let st_high = (score & 0xF) as usize;
+    if st_high >= 12 {
+        return false;
+    }
+    let mut board_mask = 0u16;
+    for c in board {
+        board_mask |= 1u16 << (c.rank as usize);
+    }
+    for hr in (st_high + 1)..=12 {
+        if hr >= 4 {
+            let window_mask = 0x1Fu16 << (hr - 4);
+            if (board_mask & window_mask).count_ones() >= 3 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 impl<'a> std::ops::Deref for GuardContext<'a> {
@@ -187,6 +216,13 @@ impl<'a> GuardContext<'a> {
             && !is_dangerous
             && !is_four_board_danger;
 
+        let is_dominated_river_straight = input.round == ROUND_RIVER
+            && (BUCKET_STRAIGHT_MIN..=BUCKET_STRAIGHT_MAX).contains(&input.bucket)
+            && input
+                .hole
+                .zip(input.board)
+                .is_some_and(|(h, b)| is_dominated_straight(*h, b));
+
         Self {
             input,
             tuning,
@@ -211,6 +247,7 @@ impl<'a> GuardContext<'a> {
             effective_nash_call_bb,
             is_preflop_commit_call,
             is_dry_short_spr_river_bet,
+            is_dominated_river_straight,
         }
     }
 }

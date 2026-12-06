@@ -47,6 +47,51 @@ fn test_select_action_purified_defense() {
             "{msg}"
         );
     }
+
+    /* Deep-stack non-premium 4-bet jam cap & low-frequency (< 8%) ALL_IN purification */
+    let call_dom_with_4pct_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.90, 0.03, 0.0, 0.03, 0.04];
+    let deep_aj = Spot::preflop("Ac Jd").pot(675, 1125).stacks(100, 9775);
+    let (c_aj, _) = deep_aj.sample(
+        &tracker,
+        &call_dom_with_4pct_jam,
+        &LEGAL_FULL,
+        200,
+        &mut rng,
+    );
+    assert_eq!(
+        c_aj[ALL_IN as usize], 0,
+        "Deep 100 BB Ac Jd facing 3-bet must never punt ALL_IN on 4% blueprint noise"
+    );
+
+    /* Pure deep-stack purification check even for uncapped postflop spots (SPR > 3, stack > 35 BB) */
+    let deep_aa_pf = Spot::preflop("As Ah").pot(675, 1125).stacks(100, 9775);
+    let (c_aa, _) = deep_aa_pf.sample(
+        &tracker,
+        &call_dom_with_4pct_jam,
+        &LEGAL_FULL,
+        200,
+        &mut rng,
+    );
+    assert_eq!(
+        c_aa[ALL_IN as usize], 0,
+        "Deep high-SPR spot with 90% call peak must purify 4% ALL_IN noise to zero"
+    );
+
+    /* Low-SPR / shallow spots still preserve low-frequency (6%) ALL_IN sampling when uncapped */
+    let shallow_aa_flop = Spot::post("As Ah", "Kc 7d 2s")
+        .pot(500, 2000)
+        .stacks(100, 3000);
+    let (c_shallow, _) = shallow_aa_flop.sample(
+        &tracker,
+        &[0.0, 0.94, 0.0, 0.0, 0.0, 0.06],
+        &LEGAL_SHOVE,
+        400,
+        &mut rng,
+    );
+    assert!(
+        c_shallow[ALL_IN as usize] > 0,
+        "Low-SPR spot (pot*3 >= stack) must preserve 6% ALL_IN sampling"
+    );
 }
 
 #[test]

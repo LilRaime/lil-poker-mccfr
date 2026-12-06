@@ -172,7 +172,10 @@ impl OpponentTracker {
             &mut reasons,
         );
 
-        let mut chosen = purify_and_sample(probs, &req.legal_actions[..n_legal], rng);
+        let deep_allin_purify =
+            eff_my_chips > bb * 35 && req.to_call < eff_my_chips && req.pot * 3 < eff_my_chips;
+        let mut chosen =
+            purify_and_sample(probs, &req.legal_actions[..n_legal], deep_allin_purify, rng);
         if req.my_player.is_some() || req.history.is_some() {
             self.apply_post_selection_guards(req, eff_my_chips, bb, &mut chosen, &mut reasons);
         }
@@ -304,7 +307,12 @@ fn has_three_flush(board: Option<&[Card]>) -> bool {
     })
 }
 
-fn purify_and_sample<R: Rng>(probs: &mut [f64], legal_actions: &[u8], rng: &mut R) -> u8 {
+fn purify_and_sample<R: Rng>(
+    probs: &mut [f64],
+    legal_actions: &[u8],
+    deep_allin_purify: bool,
+    rng: &mut R,
+) -> u8 {
     /* Pre-clamp normalization & exploration noise clamping (< 2.5% when clear peak > 20%) */
     let pre_sum: f64 = probs.iter().sum();
     if pre_sum > 1e-12 {
@@ -316,6 +324,13 @@ fn purify_and_sample<R: Rng>(probs: &mut [f64], legal_actions: &[u8], rng: &mut 
     if max_prob > 0.20 {
         for p in probs.iter_mut() {
             if *p < 0.025 {
+                *p = 0.0;
+            }
+        }
+    }
+    if deep_allin_purify && max_prob >= 0.45 {
+        for (i, p) in probs.iter_mut().enumerate() {
+            if legal_actions[i] == ALL_IN && *p < 0.08 {
                 *p = 0.0;
             }
         }

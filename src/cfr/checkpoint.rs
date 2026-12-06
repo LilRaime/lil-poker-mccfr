@@ -110,18 +110,47 @@ impl HoldemMCCFRSolver {
             idx_builder.observe(key, &avg);
             entries.push((hash_from_infoset_key_str(key), quantize_probs(&avg)));
         });
-        let compact = CompactStrategy::from_entries(entries);
+        let (compact, collisions) = CompactStrategy::from_entries_with_collision_count(entries);
+        if collisions > 0 {
+            tracing::warn!(
+                "Compact strategy export '{path}' merged {collisions} duplicate 64-bit infoset hash(es)"
+            );
+        }
         let index = idx_builder.build();
         compact.save_cbin_with_index(path, Some(&index))
     }
 
-    fn create_buffered_writer(path: &str) -> PokerResult<std::io::BufWriter<std::fs::File>> {
+    fn write_atomic<T, F>(path: &str, write_fn: F) -> PokerResult<T>
+    where
+        F: FnOnce(&mut std::io::BufWriter<std::fs::File>) -> PokerResult<T>,
+    {
+        static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         if let Some(parent) = std::path::Path::new(path).parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(std::io::BufWriter::new(std::fs::File::create(path)?))
+        let seq = ATOMIC_TMP_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let tmp_path = format!("{path}.{}.{seq}.tmp", std::process::id());
+        let write_res = (|| -> PokerResult<T> {
+            let mut writer = std::io::BufWriter::new(std::fs::File::create(&tmp_path)?);
+            let out = write_fn(&mut writer)?;
+            writer.flush()?;
+            Ok(out)
+        })();
+        match write_res {
+            Ok(val) => {
+                if let Err(err) = std::fs::rename(&tmp_path, path) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(err.into());
+                }
+                Ok(val)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                Err(err)
+            }
+        }
     }
 
     pub fn save_strategy_to_file_filtered(
@@ -130,32 +159,32 @@ impl HoldemMCCFRSolver {
         prune_river: bool,
         max_turn_actions: usize,
     ) -> PokerResult<usize> {
-        let mut writer = Self::create_buffered_writer(path)?;
         if !prefers_json_path(path) {
-            write_strategy_bin_header(&mut writer, 0)?;
-            let mut written = 0u64;
-            let mut write_err: Option<PokerError> = None;
-            self.table.for_each_average(|key, avg| {
-                if write_err.is_some()
-                    || !Self::should_retain_exported_key(key, prune_river, max_turn_actions)
-                {
-                    return;
+            return Self::write_atomic(path, |writer| {
+                write_strategy_bin_header(writer, 0)?;
+                let mut written = 0u64;
+                let mut write_err: Option<PokerError> = None;
+                self.table.for_each_average(|key, avg| {
+                    if write_err.is_some()
+                        || !Self::should_retain_exported_key(key, prune_river, max_turn_actions)
+                    {
+                        return;
+                    }
+                    let f32_arr = avg.map(|v| v as f32);
+                    if let Err(err) = write_strategy_bin_entry(writer, key, &f32_arr) {
+                        write_err = Some(err);
+                        return;
+                    }
+                    written += 1;
+                });
+                if let Some(err) = write_err {
+                    return Err(err);
                 }
-                let f32_arr = avg.map(|v| v as f32);
-                if let Err(err) = write_strategy_bin_entry(&mut writer, key, &f32_arr) {
-                    write_err = Some(err);
-                    return;
-                }
-                written += 1;
+                writer.flush()?;
+                writer.seek(SeekFrom::Start(8))?;
+                writer.write_all(&written.to_le_bytes())?;
+                Ok(written as usize)
             });
-            if let Some(err) = write_err {
-                return Err(err);
-            }
-            writer.flush()?;
-            writer.seek(SeekFrom::Start(8))?;
-            writer.write_all(&written.to_le_bytes())?;
-            writer.flush()?;
-            return Ok(written as usize);
         }
 
         let strategy_f32 = self.export_strategy_filtered_f32(prune_river, max_turn_actions);
@@ -170,16 +199,16 @@ impl HoldemMCCFRSolver {
                 (k, r)
             })
             .collect();
-        serde_json::to_writer_pretty(&mut writer, &rounded)?;
-        writer.flush()?;
-        Ok(count)
+        Self::write_atomic(path, |writer| {
+            serde_json::to_writer_pretty(&mut *writer, &rounded)?;
+            Ok(count)
+        })
     }
 
     pub fn save_strategy_to_file(&self, path: &str) -> PokerResult<usize> {
         if !prefers_json_path(path) {
             return self.save_strategy_to_file_filtered(path, false, 0);
         }
-        let mut writer = Self::create_buffered_writer(path)?;
         let strategy = self.export_strategy();
         let count = strategy.len();
         let rounded: std::collections::HashMap<String, Vec<f64>> = strategy
@@ -192,9 +221,10 @@ impl HoldemMCCFRSolver {
                 (k, r)
             })
             .collect();
-        serde_json::to_writer_pretty(&mut writer, &rounded)?;
-        writer.flush()?;
-        Ok(count)
+        Self::write_atomic(path, |writer| {
+            serde_json::to_writer_pretty(&mut *writer, &rounded)?;
+            Ok(count)
+        })
     }
 
     pub fn load_strategy_from_file(
@@ -222,42 +252,42 @@ impl HoldemMCCFRSolver {
         Ok(strat)
     }
 
-    /** Save full raw checkpoint (`LPCK0001` streaming `hashes`, `keys`, `regret_sum`, `strategy_sum`, `global_iterations`) for lossless resume */
+    /** Atomically saves full raw checkpoint (`LPCK0001` streaming `hashes`, `keys`, `regret_sum`, `strategy_sum`, `global_iterations`) for lossless resume. */
     pub fn save_raw_checkpoint(&self, path: &str) -> PokerResult<usize> {
-        let mut writer = Self::create_buffered_writer(path)?;
-        let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
-        writer.write_all(CHECKPOINT_BIN_MAGIC)?;
-        writer.write_all(&global_iters.to_le_bytes())?;
-        writer.write_all(&0u64.to_le_bytes())?;
+        Self::write_atomic(path, |writer| {
+            let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
+            writer.write_all(CHECKPOINT_BIN_MAGIC)?;
+            writer.write_all(&global_iters.to_le_bytes())?;
+            writer.write_all(&0u64.to_le_bytes())?;
 
-        let count = self.table.try_for_each_raw_entry(|hash, key, r, s| {
-            let key_bytes = key.as_bytes();
-            if key_bytes.len() > MAX_CKPT_KEY_LEN || u16::try_from(key_bytes.len()).is_err() {
-                return Err(PokerError::InvalidFormat {
-                    path: path.to_string(),
-                    detail: format!(
-                        "checkpoint infoset key length {} exceeds maximum {MAX_CKPT_KEY_LEN}",
-                        key_bytes.len()
-                    ),
-                });
-            }
-            writer.write_all(&hash.to_le_bytes())?;
-            writer.write_all(&(key_bytes.len() as u16).to_le_bytes())?;
-            writer.write_all(key_bytes)?;
-            for &rv in r {
-                writer.write_all(&rv.to_le_bytes())?;
-            }
-            for &sv in s {
-                writer.write_all(&sv.to_le_bytes())?;
-            }
-            Ok::<(), PokerError>(())
-        })?;
+            let count = self.table.try_for_each_raw_entry(|hash, key, r, s| {
+                let key_bytes = key.as_bytes();
+                if key_bytes.len() > MAX_CKPT_KEY_LEN || u16::try_from(key_bytes.len()).is_err() {
+                    return Err(PokerError::InvalidFormat {
+                        path: path.to_string(),
+                        detail: format!(
+                            "checkpoint infoset key length {} exceeds maximum {MAX_CKPT_KEY_LEN}",
+                            key_bytes.len()
+                        ),
+                    });
+                }
+                writer.write_all(&hash.to_le_bytes())?;
+                writer.write_all(&(key_bytes.len() as u16).to_le_bytes())?;
+                writer.write_all(key_bytes)?;
+                for &rv in r {
+                    writer.write_all(&rv.to_le_bytes())?;
+                }
+                for &sv in s {
+                    writer.write_all(&sv.to_le_bytes())?;
+                }
+                Ok::<(), PokerError>(())
+            })?;
 
-        writer.flush()?;
-        writer.seek(SeekFrom::Start(16))?;
-        writer.write_all(&(count as u64).to_le_bytes())?;
-        writer.flush()?;
-        Ok(count)
+            writer.flush()?;
+            writer.seek(SeekFrom::Start(16))?;
+            writer.write_all(&(count as u64).to_le_bytes())?;
+            Ok(count)
+        })
     }
 
     /** Warm-start solver nodes from a native `LPCK0001` checkpoint or strategy file (for resuming/extending training) */

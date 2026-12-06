@@ -52,6 +52,24 @@ fn test_live_parse_json_i32() {
     assert_eq!(parse_json_i32(Some(&s)), 500);
 
     assert_eq!(parse_json_i32(None), 0);
+
+    /* Reject out-of-range i64 and fractional floats instead of silently wrapping/truncating */
+    assert_eq!(
+        lil_poker_mccfr::live::parse_json_opt_i32(Some(&json!(i64::MAX))),
+        None
+    );
+    assert_eq!(
+        lil_poker_mccfr::live::parse_json_opt_i32(Some(&json!(i64::MIN))),
+        None
+    );
+    assert_eq!(
+        lil_poker_mccfr::live::parse_json_opt_i32(Some(&json!(123.5))),
+        None
+    );
+    assert_eq!(
+        lil_poker_mccfr::live::parse_json_opt_i32(Some(&json!(-50.0))),
+        Some(-50)
+    );
 }
 
 #[test]
