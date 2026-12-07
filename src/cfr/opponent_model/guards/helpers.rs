@@ -179,8 +179,7 @@ pub(super) fn apply_overbet_allin_cap(
     let pot_after_call = (ctx.pot + ctx.to_call).max(1);
     let is_extreme_overbet =
         rem_after_call > pot_after_call * ctx.tuning.overbet_allin_cap_pot_mult;
-    let is_deep_one_pair_jam_vs_bet = ctx.round <= ROUND_TURN
-        && ctx.to_call > 0
+    let is_deep_one_pair_jam = ctx.round <= ROUND_TURN
         && ctx.bucket < BUCKET_TWO_PAIR_MIN
         && rem_after_call >= ctx.bb * 25
         && rem_after_call > (pot_after_call * 3) / 2;
@@ -188,7 +187,7 @@ pub(super) fn apply_overbet_allin_cap(
         && ctx.is_four_flush_board
         && ctx.bucket <= BUCKET_SECOND_NUT_FLUSH
         && rem_after_call > pot_after_call;
-    if !is_extreme_overbet && !is_deep_one_pair_jam_vs_bet && !is_four_flush_non_nut_jam {
+    if !is_extreme_overbet && !is_deep_one_pair_jam && !is_four_flush_non_nut_jam {
         return;
     }
     let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN) else {
@@ -211,6 +210,8 @@ pub(super) fn apply_overbet_allin_cap(
             && (ctx.is_paired_board || ctx.is_three_flush || ctx.is_four_board_danger)
         {
             first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, CALL_CHECK])
+        } else if is_deep_one_pair_jam {
+            first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
         } else {
             first_action_idx(
                 ctx.legal_actions,

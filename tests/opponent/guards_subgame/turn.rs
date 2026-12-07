@@ -174,6 +174,7 @@ fn test_subgame_turn_caps_and_pot_control() {
 
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
+    let maniac = make_aggro_maniac();
     let mut rng = SmallRng::seed_from_u64(20_261_121);
 
     /* Extreme >20x pot Turn flush ALL_IN must be capped into standard value sizing */
@@ -289,6 +290,31 @@ fn test_subgame_turn_caps_and_pot_control() {
             }
         }
     }
+
+    /* Deep Turn Top Pair >1.5x pot must cap ALL_IN; weak straight draw must strip 1.35x overbet vs maniac */
+    let deep_tp_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.26, 0.14, 0.0, 0.0, 0.60];
+    let weak_draw_donk: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.63, 0.04, 0.10, 0.23, 0.0];
+    let (tp_open_counts, tp_open_reasons) = Spot::post("8c Jc", "Js 3s 5h 6h")
+        .pot(0, 3000)
+        .stacks(150, 6852)
+        .subgame()
+        .sample(&neutral, &deep_tp_jam, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        tp_open_counts[ALL_IN as usize] == 0
+            && tp_open_reasons.contains(GuardId::PostOverbetAllinCap),
+        "Deep Turn Top Pair >1.5x pot open-shove must cap ALL_IN (counts: {tp_open_counts:?}, reasons: {tp_open_reasons:?})"
+    );
+    let (draw_counts, draw_reasons) = Spot::post("Th Js", "9h 8h Kd 2s")
+        .pot(0, 1074)
+        .stacks(150, 11351)
+        .subgame()
+        .sample(&maniac, &weak_draw_donk, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        draw_counts[RAISE_HALF_POT as usize] == 0
+            && draw_counts[CALL_CHECK as usize] >= 30
+            && draw_reasons.contains(GuardId::PostPotControlCap),
+        "Turn weak straight draw vs maniac must strip 1.35x pot overbet-donk into check (counts: {draw_counts:?}, reasons: {draw_reasons:?})"
+    );
 }
 
 #[test]

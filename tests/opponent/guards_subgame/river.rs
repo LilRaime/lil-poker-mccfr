@@ -268,6 +268,19 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
         "no_all_in",
         "2nd-nut flush on 4-flush river must not open-jam >2x pot ALL_IN",
     );
+
+    let bottom_pair_raise: [f64; HOLDEM_NUM_ACTIONS] = [0.38, 0.05, 0.0, 0.23, 0.34, 0.0];
+    let bottom_pair_spot = Spot::post("6d 5d", "Td 8d 5h 3s Qs")
+        .pot(900, 2700)
+        .stacks(300, 3893)
+        .subgame();
+    let (bp_counts, bp_reasons) =
+        bottom_pair_spot.sample(&neutral, &bottom_pair_raise, &LEGAL_FULL, 40, &mut rng);
+    let bp_raises: usize = bp_counts[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        bp_raises == 0 && bp_reasons.contains(GuardId::PostSubgameReraiseCap),
+        "River bottom pair facing 3 BB half-pot bet must cap raises/all-in (counts: {bp_counts:?}, reasons: {bp_reasons:?})"
+    );
 }
 
 #[test]

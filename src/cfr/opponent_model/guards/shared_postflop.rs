@@ -283,28 +283,47 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
                 probs[c_i] = new_c;
             }
         }
-    } else if ctx.round == ROUND_TURN
-        && !ctx.from_subgame
-        && pb.is_strong_draw()
-        && (ctx.profile.is_passive_station || ctx.active_opponents >= 2)
-    {
-        if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
-            && probs[ai_i] > 0.0
+    } else if ctx.round == ROUND_TURN && pb.is_strong_draw() {
+        if pb.as_u8() < PostflopBucket::FLUSH_OESD_DRAW_MIN
+            && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot)
         {
-            probs[ai_i] = 0.0;
-            changed = true;
+            let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
+                a == RAISE_HALF_POT || a == ALL_IN
+            });
+            if oversized > 0.0 {
+                changed = true;
+                let target = if ctx.profile.is_known_maniac
+                    || ctx.profile.is_passive_station
+                    || ctx.active_opponents >= 2
+                {
+                    action_idx(ctx.legal_actions, CALL_CHECK)
+                } else {
+                    first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
+                };
+                if let Some(t_i) = target {
+                    probs[t_i] += oversized;
+                }
+            }
         }
-        if ctx.profile.is_passive_station && ctx.is_three_flush {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-            if shifted > 0.0 {
+        if !ctx.from_subgame && (ctx.profile.is_passive_station || ctx.active_opponents >= 2) {
+            if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
+                && probs[ai_i] > 0.0
+            {
+                probs[ai_i] = 0.0;
                 changed = true;
             }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                let new_c = (probs[c_i] + shifted).max(0.90);
-                if new_c > probs[c_i] {
+            if ctx.profile.is_passive_station && ctx.is_three_flush {
+                let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
+                if shifted > 0.0 {
                     changed = true;
                 }
-                probs[c_i] = new_c;
+                if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
+                    let new_c = (probs[c_i] + shifted).max(0.90);
+                    if new_c > probs[c_i] {
+                        changed = true;
+                    }
+                    probs[c_i] = new_c;
+                }
             }
         }
     } else if pb.is_weak_or_mid_pair() {

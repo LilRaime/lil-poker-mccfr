@@ -239,11 +239,13 @@ impl OpponentTracker {
         let pb = ctx.post_bucket;
         let cap_one_pair = ctx.bucket < BUCKET_TWO_PAIR_MIN
             && (ctx.round == ROUND_TURN
+                || ctx.bucket < BUCKET_TOP_PAIR_MIN
                 || ctx.is_paired_board
                 || ctx.is_three_flush
                 || ctx.is_four_board_danger
                 || ctx.to_call * 3 >= ctx.pot * 2
-                || ctx.to_call >= ctx.bb * 4);
+                || ctx.to_call >= ctx.bb * 2
+                || ctx.pot_odds >= 0.20);
         let cap_four_board_non_straight =
             ctx.round >= ROUND_TURN && ctx.is_four_board_danger && ctx.bucket < BUCKET_STRAIGHT_MIN;
         let cap_three_flush_non_flush = ctx.is_three_flush

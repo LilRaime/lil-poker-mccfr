@@ -2,8 +2,8 @@
  * Exact Deterministic Vectorized 2-Street Turn+River CFR+ Solver.
  *
  * Compresses Turn ranges into `(base_bucket, score)` quantile buckets (`<= 12`, with
- * Hero's exact hand preserved in slot 0), evaluates exact 44-card All-In River showdown
- * expectations plus `<= 8` stratified River board runouts with blocker-aware compatibility matrices.
+ * Hero's exact hand preserved in slot 0), evaluating `<= 8` stratified River board runouts
+ * and stratum-weighted All-In River expectations with blocker-aware compatibility matrices.
  */
 
 use super::exact_common::{
@@ -19,8 +19,8 @@ use crate::{
     cfr::abstraction::{postflop_equity_bucket, postflop_equity_bucket_with_score},
     game::{
         config::{
-            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, NUM_SUITS, RAISE_HALF_POT,
-            RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
+            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
         },
         holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame, evaluate_7cards},
     },
@@ -158,7 +158,6 @@ fn eval_bucket_for_river(
     bucket: &TurnBucket,
     board_5: &[Card; NUM_COMMUNITY_CARDS],
     river_card: Card,
-    need_base: bool,
     out_combos: &mut Vec<ScoredCardCombo>,
 ) -> Option<u8> {
     out_combos.clear();
@@ -175,7 +174,7 @@ fn eval_bucket_for_river(
         let score = evaluate_7cards(&combo, board_5);
         out_combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
         sum_w += w;
-        if need_base && w > best_w {
+        if w > best_w {
             best_w = w;
             best_score = score;
             best_combo = combo;
@@ -191,11 +190,7 @@ fn eval_bucket_for_river(
         c.3 *= inv;
     }
 
-    Some(if need_base {
-        postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8
-    } else {
-        bucket.base_bucket
-    })
+    Some(postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8)
 }
 
 fn build_turn_ranges(
@@ -214,8 +209,8 @@ fn build_turn_ranges(
         if !w.is_finite() || w <= 1e-12 {
             continue;
         }
-        let base = postflop_equity_bucket(&combo, &board_4) as u8;
         let score = evaluate_7cards(&combo, &board_4);
+        let base = postflop_equity_bucket_with_score(&combo, &board_4, score) as u8;
         opp_entries.push((base, score, combo, w));
     }
     let (opp_buckets, mut opp_reach_init) = cluster_turn_quantiles(opp_entries);
@@ -239,8 +234,8 @@ fn build_turn_ranges(
             exact_hole_w += w;
             continue;
         }
-        let base = postflop_equity_bucket(&combo, &board_4) as u8;
         let score = evaluate_7cards(&combo, &board_4);
+        let base = postflop_equity_bucket_with_score(&combo, &board_4, score) as u8;
         hero_entries.push((base, score, combo, w));
     }
     let (mut other_hero_buckets, other_hero_weights) = cluster_turn_quantiles(hero_entries);
@@ -280,72 +275,39 @@ fn build_turn_ranges(
     let mut allin_win_sum = vec![0.0f64; mat_len];
     let mut allin_lose_sum = vec![0.0f64; mat_len];
     let mut allin_compat_sum = vec![0.0f64; mat_len];
-    let mut allin_cnt_sum = vec![0.0f64; mat_len];
+    let mut allin_w_sum = vec![0.0f64; mat_len];
 
     let mut rivers = Vec::with_capacity(selected.len());
-    let mut selected_map = [None; 52];
-    for (idx, &(card, prob)) in selected.iter().enumerate() {
-        selected_map[(card.rank as usize) * NUM_SUITS + (card.suit as usize)] = Some((idx, prob));
-        rivers.push(RiverMatrix {
-            card,
-            prob,
-            win_mat: Vec::new(),
-            lose_mat: Vec::new(),
-            compat_mat: Vec::new(),
-            hero_base: vec![0; h_len],
-            opp_base: vec![0; o_len],
-        });
-    }
-
     let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
     let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
     let mut opp_valid = vec![false; o_len];
     let mut hero_valid = vec![false; h_len];
 
-    for &river_card in &all_rivers {
+    for &(river_card, prob) in &selected {
         let board_5 = [board_4[0], board_4[1], board_4[2], board_4[3], river_card];
-        let sel_idx =
-            selected_map[(river_card.rank as usize) * NUM_SUITS + (river_card.suit as usize)];
-        let need_base = sel_idx.is_some();
 
-        let mut h_bases = [0u8; MAX_TURN_BUCKETS + 1];
-        let mut o_bases = [0u8; MAX_TURN_BUCKETS + 1];
+        let mut r_hero_base = vec![0u8; h_len];
+        let mut r_opp_base = vec![0u8; o_len];
         for (h, hb) in hero_buckets.iter().enumerate() {
-            if let Some(b) =
-                eval_bucket_for_river(hb, &board_5, river_card, need_base, &mut hero_eval[h])
-            {
+            if let Some(b) = eval_bucket_for_river(hb, &board_5, river_card, &mut hero_eval[h]) {
                 hero_valid[h] = true;
-                h_bases[h] = b;
+                r_hero_base[h] = b;
             } else {
                 hero_valid[h] = false;
             }
         }
         for (o, ob) in opp_buckets.iter().enumerate() {
-            if let Some(b) =
-                eval_bucket_for_river(ob, &board_5, river_card, need_base, &mut opp_eval[o])
-            {
+            if let Some(b) = eval_bucket_for_river(ob, &board_5, river_card, &mut opp_eval[o]) {
                 opp_valid[o] = true;
-                o_bases[o] = b;
+                r_opp_base[o] = b;
             } else {
                 opp_valid[o] = false;
             }
         }
 
-        let mut s_win = if sel_idx.is_some() {
-            vec![0.5f64; mat_len]
-        } else {
-            Vec::new()
-        };
-        let mut s_lose = if sel_idx.is_some() {
-            vec![0.5f64; mat_len]
-        } else {
-            Vec::new()
-        };
-        let mut s_compat = if sel_idx.is_some() {
-            vec![1.0f64; mat_len]
-        } else {
-            Vec::new()
-        };
+        let mut s_win = vec![0.5f64; mat_len];
+        let mut s_lose = vec![0.5f64; mat_len];
+        let mut s_compat = vec![1.0f64; mat_len];
 
         for h in 0..h_len {
             if !hero_valid[h] {
@@ -358,35 +320,34 @@ fn build_turn_ranges(
                 let (win_c, lose_c, compat_c) =
                     pairwise_sorted_win_lose_compat(&hero_eval[h], &opp_eval[o]);
                 let cell = h * o_len + o;
-                allin_win_sum[cell] += win_c;
-                allin_lose_sum[cell] += lose_c;
-                allin_compat_sum[cell] += compat_c;
-                allin_cnt_sum[cell] += 1.0;
-                if sel_idx.is_some() {
-                    s_win[cell] = win_c;
-                    s_lose[cell] = lose_c;
-                    s_compat[cell] = compat_c;
-                }
+                s_win[cell] = win_c;
+                s_lose[cell] = lose_c;
+                s_compat[cell] = compat_c;
+                allin_win_sum[cell] += prob * win_c;
+                allin_lose_sum[cell] += prob * lose_c;
+                allin_compat_sum[cell] += prob * compat_c;
+                allin_w_sum[cell] += prob;
             }
         }
 
-        if let Some((r_idx, _)) = sel_idx {
-            let rm = &mut rivers[r_idx];
-            rm.win_mat = s_win;
-            rm.lose_mat = s_lose;
-            rm.compat_mat = s_compat;
-            rm.hero_base.copy_from_slice(&h_bases[..h_len]);
-            rm.opp_base.copy_from_slice(&o_bases[..o_len]);
-        }
+        rivers.push(RiverMatrix {
+            card: river_card,
+            prob,
+            win_mat: s_win,
+            lose_mat: s_lose,
+            compat_mat: s_compat,
+            hero_base: r_hero_base,
+            opp_base: r_opp_base,
+        });
     }
 
     let mut allin_win_mat = vec![0.5f64; mat_len];
     let mut allin_lose_mat = vec![0.5f64; mat_len];
     let mut allin_compat_mat = vec![1.0f64; mat_len];
     for c in 0..mat_len {
-        let cnt = allin_cnt_sum[c];
-        if cnt > 0.0 {
-            let inv = 1.0 / cnt;
+        let w = allin_w_sum[c];
+        if w > 1e-12 {
+            let inv = 1.0 / w;
             allin_win_mat[c] = allin_win_sum[c] * inv;
             allin_lose_mat[c] = allin_lose_sum[c] * inv;
             allin_compat_mat[c] = allin_compat_sum[c] * inv;
