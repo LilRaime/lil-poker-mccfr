@@ -131,6 +131,40 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
         "Ace-high two overcards facing 1 BB flop bet must not force-fold"
     );
 
+    /* Clean unpaired dry River Top Pair facing 15 BB neutral bet & mid pair vs 35 BB maniac shove must call */
+    let (act_tp_dry, tr_tp_dry) = Spot::post("As 4d", "Ad Qc 8h 3s 2d")
+        .pot(1500, 3000)
+        .stacks(100, 8500)
+        .once(
+            &tracker,
+            &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+            &LEGAL_FULL,
+            &mut rng,
+        );
+    assert!(
+        act_tp_dry != FOLD && !tr_tp_dry.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Clean dry River Top Pair facing 15 BB neutral bet must call (reasons: {:?})",
+        tr_tp_dry.guard_reasons
+    );
+    let maniac = super::super::make_shove_maniac();
+    let (act_mid_maniac, tr_mid_maniac) = board_spot(4, 35, "Kh Qc 8d 3s 2d")
+        .pot(3500, 7000)
+        .stacks(100, 3500)
+        .once(
+            &maniac,
+            &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+            &LEGAL_SHOVE,
+            &mut rng,
+        );
+    assert!(
+        act_mid_maniac != FOLD
+            && !tr_mid_maniac
+                .guard_reasons
+                .contains(GuardId::ShoveDefenseFold),
+        "Clean dry River mid pair facing 35 BB maniac shove must call (reasons: {:?})",
+        tr_mid_maniac.guard_reasons
+    );
+
     /* Loose sticky caller (calls and raises ~30%, low folds < 20%) suppresses pure-air flop c-bets */
     let mut sticky = OpponentTracker::new();
     for _ in 0..14 {
@@ -175,6 +209,16 @@ fn test_postflop_barrel_folds_and_turn_pot_commit() {
     assert_eq!(
         act_tp_mono, FOLD,
         "Bare top pair mid kicker without flush redraw on 3-flush turn must fold to heavy barrel!"
+    );
+
+    let s2_small = board_spot(3, 42, "4s Ks 8s 6d")
+        .pot(1200, 3000)
+        .stacks(200, 6000);
+    let (act_tp_small, tr_tp_small) = s2_small.once(&tracker, &call_heavy, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_tp_small != FOLD && !tr_tp_small.guard_reasons.contains(GuardId::PostBarrelFold),
+        "Top pair on 3-flush turn facing 6 BB (< 10 BB) bet must not force-fold (reasons: {:?})",
+        tr_tp_small.guard_reasons
     );
 
     let s3 = board_spot(3, 58, "7c 3d 7d 5d")

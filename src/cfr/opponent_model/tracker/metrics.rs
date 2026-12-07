@@ -277,6 +277,14 @@ impl OpponentTracker {
         )
     }
 
+    pub fn small_bet_bluff_rate(&self) -> f64 {
+        ratio_or(
+            self.showdown_small_bet_bluffs,
+            self.showdown_small_bet_hands,
+            0.25,
+        )
+    }
+
     pub fn postflop_raise_rate(&self) -> f64 {
         let post_total = self.postflop_total_actions();
         let post_raises = self.flop_actions[2] + self.turn_actions[2] + self.river_actions[2];
@@ -299,6 +307,8 @@ impl OpponentTracker {
         let overbet_freq = (self.postflop_bets_total >= 3).then(|| self.postflop_overbet_ratio());
         let overbet_value_rate =
             (self.showdown_overbet_hands >= 2).then(|| self.overbet_value_rate());
+        let small_bet_bluff_rate =
+            (self.showdown_small_bet_hands >= 2).then(|| self.small_bet_bluff_rate());
 
         let prof = crate::cfr::subgame::OppStreetProfile {
             flop_fold_to_cbet,
@@ -307,6 +317,7 @@ impl OpponentTracker {
             postflop_raise_rate,
             overbet_freq,
             overbet_value_rate,
+            small_bet_bluff_rate,
         };
         if prof.flop_fold_to_cbet.is_some()
             || prof.turn_fold_to_barrel.is_some()
@@ -314,6 +325,7 @@ impl OpponentTracker {
             || prof.postflop_raise_rate.is_some()
             || prof.overbet_freq.is_some()
             || prof.overbet_value_rate.is_some()
+            || prof.small_bet_bluff_rate.is_some()
         {
             Some(prof)
         } else {

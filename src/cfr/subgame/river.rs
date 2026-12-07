@@ -3,52 +3,44 @@
  *
  * Compresses opponent and non-clairvoyant hero ranges into compact score-quantile
  * buckets (`<= 16`, with Hero's exact hand preserved in slot 0) and solves the
- * public River betting tree across exact showdown matrices with zero sampling noise.
+ * public River betting tree across blocker-aware showdown matrices with zero sampling noise.
  */
 
+use super::exact_common::{
+    DecisionNodeInitCfg, ExactSolveResult, ScoredCardCombo, SolverWorkspace, card_id,
+    cfr_plus_decision_update, fill_fold_ev_compat, filter_exact_tree_actions_buf,
+    init_decision_node_tables, normalize_avg_legal, pairwise_sorted_win_lose_compat,
+    regret_match_legal, same_hole_cards,
+};
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
-use super::traversal::{
-    apply_opponent_node_lock_weights, compute_opponent_node_lock_multipliers,
-    filter_subgame_legal_actions_buf,
-};
+use super::traversal::apply_opponent_node_lock_weights;
 use crate::{
-    cfr::{
-        abstraction::postflop_equity_bucket_with_score, fallback::get_postflop_fallback_by_bucket,
-    },
+    cfr::abstraction::postflop_equity_bucket_with_score,
     game::{
-        config::{
-            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, RAISE_MIN, ROUND_RIVER,
-        },
+        config::{CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, ROUND_RIVER},
         holdem::{Board, Card, DeckRemaining, TexasHoldemGame, evaluate_7cards},
     },
 };
 
-const PRIOR_REGRET_WEIGHT: f64 = 2.0;
 const MAX_RIVER_BUCKETS: usize = 16;
-
-/** Solved deterministic root distribution and per-action EVs for Hero's exact hand on the River. */
-pub(super) struct ExactRiverSolve {
-    pub root_strategy: [f64; HOLDEM_NUM_ACTIONS],
-    pub root_legal: [u8; HOLDEM_NUM_ACTIONS],
-    pub root_legal_len: usize,
-    pub root_action_evs: [f64; HOLDEM_NUM_ACTIONS],
-}
 
 struct RiverBucket {
     base_bucket: u8,
-    combos: Vec<(u64, f64)>,
-    prefix: Vec<f64>,
+    combos: Vec<ScoredCardCombo>,
 }
 
 struct RiverRanges {
     hero_buckets: Vec<RiverBucket>,
     opp_buckets: Vec<RiverBucket>,
+    hero_bases: Vec<u8>,
+    opp_bases: Vec<u8>,
     hero_reach_init: Vec<f64>,
     opp_reach_init: Vec<f64>,
     /* Row-major `[hero_bucket * num_opp_buckets + opp_bucket]`. */
     win_mat: Vec<f64>,
     lose_mat: Vec<f64>,
+    compat_mat: Vec<f64>,
 }
 
 #[derive(Clone)]
@@ -72,67 +64,18 @@ enum RiverNode {
     },
 }
 
-struct DepthFrame {
-    cur_hero_reach: Vec<f64>,
-    cur_opp_reach: Vec<f64>,
-    ret_ev: Vec<f64>,
-    child_evs: [Vec<f64>; HOLDEM_NUM_ACTIONS],
-    node_strats: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
-}
-
-impl DepthFrame {
-    fn new(h_len: usize, o_len: usize) -> Self {
-        let max_len = h_len.max(o_len);
-        Self {
-            cur_hero_reach: vec![0.0; h_len],
-            cur_opp_reach: vec![0.0; o_len],
-            ret_ev: vec![0.0; max_len],
-            child_evs: std::array::from_fn(|_| vec![0.0; max_len]),
-            node_strats: vec![[0.0; HOLDEM_NUM_ACTIONS]; max_len],
-        }
-    }
-}
-
-struct SolverWorkspace {
-    frames: Vec<DepthFrame>,
-    h_len: usize,
-    o_len: usize,
-}
-
-impl SolverWorkspace {
-    fn new(h_len: usize, o_len: usize) -> Self {
-        let frames = (0..12).map(|_| DepthFrame::new(h_len, o_len)).collect();
-        Self {
-            frames,
-            h_len,
-            o_len,
-        }
-    }
-
-    fn ensure_depth(&mut self, depth: usize) {
-        while self.frames.len() <= depth {
-            self.frames.push(DepthFrame::new(self.h_len, self.o_len));
-        }
-    }
-}
-
-#[inline]
-fn same_hole_cards(a: [Card; 2], b: [Card; 2]) -> bool {
-    (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
-}
-
 fn finalize_quantile_bucket(
     group: &[(u64, [Card; 2], f64)],
     board_5: &[Card; NUM_COMMUNITY_CARDS],
 ) -> (RiverBucket, f64) {
-    let mut combos: Vec<(u64, f64)> = Vec::with_capacity(group.len());
+    let mut combos: Vec<ScoredCardCombo> = Vec::with_capacity(group.len());
     let mut best_score = group[0].0;
     let mut best_combo = group[0].1;
     let mut best_w = -1.0f64;
     let mut total_w = 0.0f64;
 
     for &(score, combo, w) in group {
-        combos.push((score, w));
+        combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
         total_w += w;
         if w > best_w {
             best_w = w;
@@ -143,23 +86,14 @@ fn finalize_quantile_bucket(
 
     let base_bucket = postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8;
     let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
-    let mut prefix = Vec::with_capacity(combos.len() + 1);
-    prefix.push(0.0);
-    let mut acc = 0.0f64;
-    for (_, w) in &mut combos {
-        *w *= inv;
-        acc += *w;
-        prefix.push(acc);
-    }
-    if let Some(last) = prefix.last_mut() {
-        *last = 1.0;
+    for c in &mut combos {
+        c.3 *= inv;
     }
 
     (
         RiverBucket {
             base_bucket,
             combos,
-            prefix,
         },
         total_w,
     )
@@ -174,39 +108,20 @@ fn cluster_by_score_quantiles(
     }
     entries.sort_unstable_by_key(|&(score, _, _)| score);
 
-    let mut score_groups: Vec<(u64, [Card; 2], f64)> = Vec::with_capacity(entries.len().min(256));
-    let mut total_w = 0.0f64;
-    let mut i = 0usize;
-    while i < entries.len() {
-        let score = entries[i].0;
-        let mut rep_combo = entries[i].1;
-        let mut rep_w = -1.0f64;
-        let mut group_w = 0.0f64;
-        while i < entries.len() && entries[i].0 == score {
-            let (_, combo, w) = entries[i];
-            group_w += w;
-            if w > rep_w {
-                rep_w = w;
-                rep_combo = combo;
-            }
-            i += 1;
-        }
-        score_groups.push((score, rep_combo, group_w));
-        total_w += group_w;
-    }
-
+    let total_w: f64 = entries.iter().map(|e| e.2).sum();
     let target_w = (total_w / MAX_RIVER_BUCKETS as f64).max(1e-15);
     let mut buckets = Vec::with_capacity(MAX_RIVER_BUCKETS);
     let mut bucket_weights = Vec::with_capacity(MAX_RIVER_BUCKETS);
 
     let mut start = 0usize;
     let mut cur_w = 0.0f64;
-    for idx in 0..score_groups.len() {
-        cur_w += score_groups[idx].2;
-        let is_last = idx + 1 == score_groups.len();
+    for idx in 0..entries.len() {
+        cur_w += entries[idx].2;
+        let is_last = idx + 1 == entries.len();
+        let next_same_score = !is_last && entries[idx + 1].0 == entries[idx].0;
         let can_split = buckets.len() + 1 < MAX_RIVER_BUCKETS;
-        if is_last || (cur_w >= target_w && can_split) {
-            let (b, bw) = finalize_quantile_bucket(&score_groups[start..=idx], board_5);
+        if is_last || (!next_same_score && cur_w >= target_w && can_split) {
+            let (b, bw) = finalize_quantile_bucket(&entries[start..=idx], board_5);
             buckets.push(b);
             bucket_weights.push(bw);
             start = idx + 1;
@@ -271,8 +186,7 @@ fn build_river_ranges(
     let slot0_w = exact_hole_w.max(1e-4);
     hero_buckets.push(RiverBucket {
         base_bucket: hero_base,
-        combos: vec![(hero_score, 1.0)],
-        prefix: vec![0.0, 1.0],
+        combos: vec![(hero_score, card_id(hole[0]), card_id(hole[1]), 1.0)],
     });
     hero_reach_init.push(slot0_w);
     hero_buckets.append(&mut other_hero_buckets);
@@ -284,96 +198,36 @@ fn build_river_ranges(
         *w *= inv_hero;
     }
 
+    let hero_bases: Vec<u8> = hero_buckets.iter().map(|b| b.base_bucket).collect();
+    let opp_bases: Vec<u8> = opp_buckets.iter().map(|b| b.base_bucket).collect();
     let h_len = hero_buckets.len();
     let o_len = opp_buckets.len();
-    let mut win_mat = vec![0.0f64; h_len * o_len];
-    let mut lose_mat = vec![0.0f64; h_len * o_len];
+    let mat_len = h_len * o_len;
+    let mut win_mat = vec![0.0f64; mat_len];
+    let mut lose_mat = vec![0.0f64; mat_len];
+    let mut compat_mat = vec![1.0f64; mat_len];
 
     for (h, hb) in hero_buckets.iter().enumerate() {
         for (o, ob) in opp_buckets.iter().enumerate() {
-            let mut less = 0usize;
-            let mut le = 0usize;
-            let mut win = 0.0f64;
-            let mut tie = 0.0f64;
-            for &(sh, wh) in &hb.combos {
-                while less < ob.combos.len() && ob.combos[less].0 < sh {
-                    less += 1;
-                }
-                if le < less {
-                    le = less;
-                }
-                while le < ob.combos.len() && ob.combos[le].0 <= sh {
-                    le += 1;
-                }
-                win += wh * ob.prefix[less];
-                tie += wh * (ob.prefix[le] - ob.prefix[less]);
-            }
-            let win_c = win.clamp(0.0, 1.0);
-            let lose_c = (1.0 - win_c - tie).clamp(0.0, 1.0);
+            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat(&hb.combos, &ob.combos);
             let cell = h * o_len + o;
             win_mat[cell] = win_c;
             lose_mat[cell] = lose_c;
+            compat_mat[cell] = compat_c;
         }
     }
 
     Some(RiverRanges {
         hero_buckets,
         opp_buckets,
+        hero_bases,
+        opp_bases,
         hero_reach_init,
         opp_reach_init,
         win_mat,
         lose_mat,
+        compat_mat,
     })
-}
-
-#[inline]
-fn regret_match_legal(
-    regrets: &[f64; HOLDEM_NUM_ACTIONS],
-    legal: &[u8],
-) -> [f64; HOLDEM_NUM_ACTIONS] {
-    let mut strat = [0.0f64; HOLDEM_NUM_ACTIONS];
-    let mut sum = 0.0f64;
-    for &a in legal {
-        let pos = regrets[a as usize].max(0.0);
-        strat[a as usize] = pos;
-        sum += pos;
-    }
-    if sum > 1e-12 {
-        let inv = 1.0 / sum;
-        for &a in legal {
-            strat[a as usize] *= inv;
-        }
-    } else if !legal.is_empty() {
-        let u = 1.0 / legal.len() as f64;
-        for &a in legal {
-            strat[a as usize] = u;
-        }
-    }
-    strat
-}
-
-#[inline]
-fn normalize_avg_legal(
-    strat_sum: &[f64; HOLDEM_NUM_ACTIONS],
-    regrets: &[f64; HOLDEM_NUM_ACTIONS],
-    legal: &[u8],
-) -> [f64; HOLDEM_NUM_ACTIONS] {
-    let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
-    let mut sum = 0.0f64;
-    for &a in legal {
-        let v = strat_sum[a as usize].max(0.0);
-        out[a as usize] = v;
-        sum += v;
-    }
-    if sum > 1e-12 {
-        let inv = 1.0 / sum;
-        for &a in legal {
-            out[a as usize] *= inv;
-        }
-        out
-    } else {
-        regret_match_legal(regrets, legal)
-    }
 }
 
 struct TreeBuildCfg<'a> {
@@ -382,35 +236,6 @@ struct TreeBuildCfg<'a> {
     opp_prior_bias: Option<(f64, f64)>,
     opp_profile: Option<OppStreetProfile>,
     blueprint_root_opt: Option<&'a [f64; HOLDEM_NUM_ACTIONS]>,
-}
-
-#[inline]
-fn filter_river_tree_actions_buf(
-    game: &TexasHoldemGame,
-    cur_p: usize,
-    is_root: bool,
-    buf: &mut [u8; HOLDEM_NUM_ACTIONS],
-) -> usize {
-    let len = filter_subgame_legal_actions_buf(game, cur_p, buf);
-    if is_root || game.raises_this_round < 2 || len <= 3 {
-        return len;
-    }
-    let src = *buf;
-    let mut out_len = 0usize;
-    let mut max_raise: Option<u8> = None;
-    for &a in &src[..len] {
-        if a == FOLD || a == CALL_CHECK {
-            buf[out_len] = a;
-            out_len += 1;
-        } else if a >= RAISE_MIN {
-            max_raise = Some(max_raise.map_or(a, |prev| prev.max(a)));
-        }
-    }
-    if let Some(mr) = max_raise {
-        buf[out_len] = mr;
-        out_len += 1;
-    }
-    out_len
 }
 
 fn build_river_node(
@@ -437,7 +262,7 @@ fn build_river_node(
     let is_root = idx == 0;
     let cur_p = game.current_player();
     let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
-    let legal_len = filter_river_tree_actions_buf(game, cur_p, is_root, &mut legal_buf);
+    let legal_len = filter_exact_tree_actions_buf(game, cur_p, is_root, 2, &mut legal_buf);
     if legal_len == 0 {
         nodes.push(RiverNode::Showdown {
             p0_contrib: game.contributions[0] as f64,
@@ -447,78 +272,20 @@ fn build_river_node(
     }
 
     let legal = &legal_buf[..legal_len];
-    let opp = 1 - cur_p;
-    let to_call = (game.contributions[opp] - game.contributions[cur_p]).max(0);
-    let pot = game.contributions[0] + game.contributions[1];
-    let facing_bet = to_call > 0;
-
-    let (regrets, strat_sums, opp_locks) = if cur_p == cfg.my_player {
-        let h_len = cfg.ranges.hero_buckets.len();
-        let mut regs = Vec::with_capacity(h_len);
-        for (h, hb) in cfg.ranges.hero_buckets.iter().enumerate() {
-            let prior = if is_root
-                && h == 0
-                && let Some(bp) = cfg.blueprint_root_opt
-            {
-                let mut arr = [0.0f64; HOLDEM_NUM_ACTIONS];
-                let mut s = 0.0f64;
-                for &a in legal {
-                    let v = bp[a as usize].max(0.0);
-                    arr[a as usize] = v;
-                    s += v;
-                }
-                if s > 1e-12 {
-                    for &a in legal {
-                        arr[a as usize] /= s;
-                    }
-                    arr
-                } else {
-                    get_postflop_fallback_by_bucket(
-                        hb.base_bucket as usize,
-                        ROUND_RIVER,
-                        to_call,
-                        pot,
-                        legal,
-                    )
-                }
-            } else {
-                get_postflop_fallback_by_bucket(
-                    hb.base_bucket as usize,
-                    ROUND_RIVER,
-                    to_call,
-                    pot,
-                    legal,
-                )
-            };
-            let mut r = [0.0f64; HOLDEM_NUM_ACTIONS];
-            for &a in legal {
-                r[a as usize] = prior[a as usize] * PRIOR_REGRET_WEIGHT;
-            }
-            regs.push(r);
-        }
-        (regs, vec![[0.0f64; HOLDEM_NUM_ACTIONS]; h_len], Vec::new())
-    } else {
-        let o_len = cfg.ranges.opp_buckets.len();
-        let mut regs = Vec::with_capacity(o_len);
-        let mut locks = Vec::with_capacity(o_len);
-        for ob in &cfg.ranges.opp_buckets {
-            let base_b = ob.base_bucket as usize;
-            let prior = get_postflop_fallback_by_bucket(base_b, ROUND_RIVER, to_call, pot, legal);
-            let mut r = [0.0f64; HOLDEM_NUM_ACTIONS];
-            for &a in legal {
-                r[a as usize] = prior[a as usize] * PRIOR_REGRET_WEIGHT;
-            }
-            regs.push(r);
-            locks.push(compute_opponent_node_lock_multipliers(
-                game,
-                facing_bet,
-                Some(base_b),
-                cfg.opp_prior_bias,
-                cfg.opp_profile,
-            ));
-        }
-        (regs, vec![[0.0f64; HOLDEM_NUM_ACTIONS]; o_len], locks)
-    };
+    let tables = init_decision_node_tables(
+        game,
+        &DecisionNodeInitCfg {
+            cur_p,
+            my_player: cfg.my_player,
+            is_root,
+            legal,
+            hero_bases: &cfg.ranges.hero_bases,
+            opp_bases: &cfg.ranges.opp_bases,
+            blueprint_root_opt: cfg.blueprint_root_opt,
+            opp_prior_bias: cfg.opp_prior_bias,
+            opp_profile: cfg.opp_profile,
+        },
+    );
 
     nodes.push(RiverNode::Fold {
         payoffs: [0.0, 0.0],
@@ -529,69 +296,88 @@ fn build_river_node(
         children[a as usize] = build_river_node(nodes, &next_game, Some(a), cfg);
     }
 
+    let opp = 1 - cur_p;
+    let facing_bet = game.contributions[opp] > game.contributions[cur_p];
     nodes[idx] = RiverNode::Decision {
         player: cur_p,
         facing_bet,
         legal: legal_buf,
         legal_len,
         children,
-        regrets,
-        strat_sums,
-        opp_locks,
+        regrets: tables.regrets,
+        strat_sums: tables.strat_sums,
+        opp_locks: tables.opp_locks,
     };
     idx
 }
 
 #[derive(Clone, Copy)]
-struct HeroSweepCfg {
-    my_player: usize,
+struct RiverSweepCfg {
+    player: usize,
+    is_hero_sweep: bool,
     has_opp_lock: bool,
     strat_w: f64,
 }
 
-fn traverse_hero(
+fn traverse_river_cfr(
     nodes: &mut [RiverNode],
     ranges: &RiverRanges,
     ws: &mut SolverWorkspace,
     depth: usize,
     node_idx: usize,
-    cfg: HeroSweepCfg,
+    cfg: RiverSweepCfg,
 ) {
     ws.ensure_depth(depth + 1);
     let h_len = ranges.hero_buckets.len();
     let o_len = ranges.opp_buckets.len();
-    let my_player = cfg.my_player;
-    let has_opp_lock = cfg.has_opp_lock;
-    let strat_w = cfg.strat_w;
+    let active_len = if cfg.is_hero_sweep { h_len } else { o_len };
 
-    let (player, legal, legal_len, children) = match &nodes[node_idx] {
+    let (dec_player, legal, legal_len, children) = match &nodes[node_idx] {
         RiverNode::Fold { payoffs } => {
-            let sum_opp: f64 = ws.frames[depth].cur_opp_reach.iter().sum();
-            let pay = sum_opp * payoffs[my_player];
-            ws.frames[depth].ret_ev[..h_len].fill(pay);
+            fill_fold_ev_compat(
+                &mut ws.frames[depth],
+                &ranges.compat_mat,
+                h_len,
+                o_len,
+                cfg.is_hero_sweep,
+                payoffs[cfg.player],
+            );
             return;
         }
         RiverNode::Showdown {
             p0_contrib,
             p1_contrib,
         } => {
-            let (win_pay, lose_pay) = if my_player == 0 {
+            let (win_pay, lose_pay) = if cfg.player == 0 {
                 (*p1_contrib, -*p0_contrib)
             } else {
                 (*p0_contrib, -*p1_contrib)
             };
             let (cur_slice, _) = ws.frames.split_at_mut(depth + 1);
             let frame = &mut cur_slice[depth];
-            let opp_r = &frame.cur_opp_reach;
-            for (h, ret_slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
-                let row_off = h * o_len;
-                let wrow = &ranges.win_mat[row_off..row_off + o_len];
-                let lrow = &ranges.lose_mat[row_off..row_off + o_len];
-                let mut acc = 0.0f64;
-                for o in 0..o_len {
-                    acc += opp_r[o] * (wrow[o] * win_pay + lrow[o] * lose_pay);
+            if cfg.is_hero_sweep {
+                let opp_r = &frame.cur_opp_reach;
+                for (h, ret_slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
+                    let row_off = h * o_len;
+                    let wrow = &ranges.win_mat[row_off..row_off + o_len];
+                    let lrow = &ranges.lose_mat[row_off..row_off + o_len];
+                    let mut acc = 0.0f64;
+                    for o in 0..o_len {
+                        acc += opp_r[o] * (wrow[o] * win_pay + lrow[o] * lose_pay);
+                    }
+                    *ret_slot = acc;
                 }
-                *ret_slot = acc;
+            } else {
+                let hero_r = &frame.cur_hero_reach;
+                for (o, ret_slot) in frame.ret_ev.iter_mut().enumerate().take(o_len) {
+                    let mut acc = 0.0f64;
+                    for (h, &hw) in hero_r.iter().enumerate().take(h_len) {
+                        let cell = h * o_len + o;
+                        acc += hw
+                            * (ranges.lose_mat[cell] * win_pay + ranges.win_mat[cell] * lose_pay);
+                    }
+                    *ret_slot = acc;
+                }
             }
             return;
         }
@@ -607,279 +393,108 @@ fn traverse_hero(
         } => {
             let act_slice = &legal[..*legal_len];
             let strats = &mut ws.frames[depth].node_strats;
-            if *player == my_player {
-                for h in 0..h_len {
-                    strats[h] = regret_match_legal(&regrets[h], act_slice);
-                }
+            let count = if (*player == cfg.player) == cfg.is_hero_sweep {
+                h_len
             } else {
-                for o in 0..o_len {
-                    let mut st = regret_match_legal(&regrets[o], act_slice);
-                    if has_opp_lock {
-                        let (fold_m, raise_m) = opp_locks[o];
-                        apply_opponent_node_lock_weights(
-                            &mut st,
-                            *facing_bet,
-                            Some(ranges.opp_buckets[o].base_bucket as usize),
-                            fold_m,
-                            raise_m,
-                            act_slice,
-                        );
-                    }
-                    strats[o] = st;
+                o_len
+            };
+            let is_opp_node = (*player != cfg.player) == cfg.is_hero_sweep;
+            for i in 0..count {
+                let mut st = regret_match_legal(&regrets[i], act_slice);
+                if cfg.is_hero_sweep && is_opp_node && cfg.has_opp_lock {
+                    let (fold_m, raise_m) = opp_locks[i];
+                    apply_opponent_node_lock_weights(
+                        &mut st,
+                        *facing_bet,
+                        Some(ranges.opp_bases[i] as usize),
+                        fold_m,
+                        raise_m,
+                        act_slice,
+                    );
                 }
+                strats[i] = st;
             }
             (*player, *legal, *legal_len, *children)
         }
     };
 
-    if player == my_player {
-        for k in 0..legal_len {
-            let act = legal[k] as usize;
-            {
-                let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-                let cur = &cur_slice[depth];
-                let next = &mut next_slice[0];
-                for h in 0..h_len {
-                    next.cur_hero_reach[h] = cur.cur_hero_reach[h] * cur.node_strats[h][act];
-                }
-                next.cur_opp_reach.copy_from_slice(&cur.cur_opp_reach);
-            }
-            traverse_hero(nodes, ranges, ws, depth + 1, children[act], cfg);
-            let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-            let cur = &mut cur_slice[depth];
-            let next = &next_slice[0];
-            cur.child_evs[k][..h_len].copy_from_slice(&next.ret_ev[..h_len]);
-        }
-
-        let frame = &mut ws.frames[depth];
-        if let RiverNode::Decision {
-            regrets,
-            strat_sums,
-            ..
-        } = &mut nodes[node_idx]
-        {
-            for h in 0..h_len {
-                let st = &frame.node_strats[h];
-                let mut node_ev = 0.0f64;
-                for (k, &a) in legal.iter().enumerate().take(legal_len) {
-                    node_ev += st[a as usize] * frame.child_evs[k][h];
-                }
-                frame.ret_ev[h] = node_ev;
-
-                let r_row = &mut regrets[h];
-                let mut mask_reg = [false; HOLDEM_NUM_ACTIONS];
-                for (k, &a) in legal.iter().enumerate().take(legal_len) {
-                    let ai = a as usize;
-                    mask_reg[ai] = true;
-                    r_row[ai] = (r_row[ai] + frame.child_evs[k][h] - node_ev).max(0.0);
-                }
-                for (ai, flag) in mask_reg.iter().enumerate() {
-                    if !flag {
-                        r_row[ai] = 0.0;
-                    }
-                }
-
-                if strat_w > 0.0 {
-                    let weight = strat_w * frame.cur_hero_reach[h];
-                    let s_row = &mut strat_sums[h];
-                    for &a in &legal[..legal_len] {
-                        let ai = a as usize;
-                        s_row[ai] += weight * st[ai];
-                    }
-                }
-            }
-        }
-    } else {
-        ws.frames[depth].ret_ev[..h_len].fill(0.0);
-        for &a in &legal[..legal_len] {
+    if dec_player == cfg.player {
+        for (k, &a) in legal.iter().enumerate().take(legal_len) {
             let act = a as usize;
-            let mut branch_opp = 0.0f64;
             {
                 let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
                 let cur = &cur_slice[depth];
                 let next = &mut next_slice[0];
-                for o in 0..o_len {
-                    let w = cur.cur_opp_reach[o] * cur.node_strats[o][act];
-                    next.cur_opp_reach[o] = w;
-                    branch_opp += w;
-                }
-                if branch_opp > 1e-15 {
+                if cfg.is_hero_sweep {
+                    for h in 0..h_len {
+                        next.cur_hero_reach[h] = cur.cur_hero_reach[h] * cur.node_strats[h][act];
+                    }
+                    next.cur_opp_reach.copy_from_slice(&cur.cur_opp_reach);
+                } else {
+                    for o in 0..o_len {
+                        next.cur_opp_reach[o] = cur.cur_opp_reach[o] * cur.node_strats[o][act];
+                    }
                     next.cur_hero_reach.copy_from_slice(&cur.cur_hero_reach);
                 }
             }
-            if branch_opp > 1e-15 {
-                traverse_hero(nodes, ranges, ws, depth + 1, children[act], cfg);
-                let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-                let cur = &mut cur_slice[depth];
-                let next = &next_slice[0];
-                for h in 0..h_len {
-                    cur.ret_ev[h] += next.ret_ev[h];
-                }
-            }
-        }
-    }
-}
-
-fn traverse_opp(
-    nodes: &mut [RiverNode],
-    ranges: &RiverRanges,
-    ws: &mut SolverWorkspace,
-    depth: usize,
-    node_idx: usize,
-    opp_player: usize,
-    strat_w: f64,
-) {
-    ws.ensure_depth(depth + 1);
-    let h_len = ranges.hero_buckets.len();
-    let o_len = ranges.opp_buckets.len();
-
-    let (player, legal, legal_len, children) = match &nodes[node_idx] {
-        RiverNode::Fold { payoffs } => {
-            let sum_hero: f64 = ws.frames[depth].cur_hero_reach.iter().sum();
-            let pay = sum_hero * payoffs[opp_player];
-            ws.frames[depth].ret_ev[..o_len].fill(pay);
-            return;
-        }
-        RiverNode::Showdown {
-            p0_contrib,
-            p1_contrib,
-        } => {
-            let (opp_win_pay, opp_lose_pay) = if opp_player == 0 {
-                (*p1_contrib, -*p0_contrib)
-            } else {
-                (*p0_contrib, -*p1_contrib)
-            };
-            let (cur_slice, _) = ws.frames.split_at_mut(depth + 1);
-            let frame = &mut cur_slice[depth];
-            let hero_r = &frame.cur_hero_reach;
-            for (o, ret_slot) in frame.ret_ev.iter_mut().enumerate().take(o_len) {
-                let mut acc = 0.0f64;
-                for (h, &hw) in hero_r.iter().enumerate().take(h_len) {
-                    let cell = h * o_len + o;
-                    acc += hw
-                        * (ranges.lose_mat[cell] * opp_win_pay
-                            + ranges.win_mat[cell] * opp_lose_pay);
-                }
-                *ret_slot = acc;
-            }
-            return;
-        }
-        RiverNode::Decision {
-            player,
-            legal,
-            legal_len,
-            children,
-            regrets,
-            ..
-        } => {
-            let act_slice = &legal[..*legal_len];
-            let count = if *player == opp_player { o_len } else { h_len };
-            let strats = &mut ws.frames[depth].node_strats;
-            for i in 0..count {
-                strats[i] = regret_match_legal(&regrets[i], act_slice);
-            }
-            (*player, *legal, *legal_len, *children)
-        }
-    };
-
-    if player == opp_player {
-        for k in 0..legal_len {
-            let act = legal[k] as usize;
-            {
-                let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-                let cur = &cur_slice[depth];
-                let next = &mut next_slice[0];
-                for o in 0..o_len {
-                    next.cur_opp_reach[o] = cur.cur_opp_reach[o] * cur.node_strats[o][act];
-                }
-                next.cur_hero_reach.copy_from_slice(&cur.cur_hero_reach);
-            }
-            traverse_opp(
-                nodes,
-                ranges,
-                ws,
-                depth + 1,
-                children[act],
-                opp_player,
-                strat_w,
-            );
+            traverse_river_cfr(nodes, ranges, ws, depth + 1, children[act], cfg);
             let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-            let cur = &mut cur_slice[depth];
-            let next = &next_slice[0];
-            cur.child_evs[k][..o_len].copy_from_slice(&next.ret_ev[..o_len]);
+            cur_slice[depth].child_evs[k][..active_len]
+                .copy_from_slice(&next_slice[0].ret_ev[..active_len]);
         }
 
-        let frame = &mut ws.frames[depth];
         if let RiverNode::Decision {
             regrets,
             strat_sums,
             ..
         } = &mut nodes[node_idx]
         {
-            for o in 0..o_len {
-                let st = &frame.node_strats[o];
-                let mut node_ev = 0.0f64;
-                for (k, &a) in legal.iter().enumerate().take(legal_len) {
-                    node_ev += st[a as usize] * frame.child_evs[k][o];
-                }
-                frame.ret_ev[o] = node_ev;
-
-                let r_row = &mut regrets[o];
-                let mut mask_reg = [false; HOLDEM_NUM_ACTIONS];
-                for (k, &a) in legal.iter().enumerate().take(legal_len) {
-                    let ai = a as usize;
-                    mask_reg[ai] = true;
-                    r_row[ai] = (r_row[ai] + frame.child_evs[k][o] - node_ev).max(0.0);
-                }
-                for (ai, flag) in mask_reg.iter().enumerate() {
-                    if !flag {
-                        r_row[ai] = 0.0;
-                    }
-                }
-
-                if strat_w > 0.0 {
-                    let weight = strat_w * frame.cur_opp_reach[o];
-                    let s_row = &mut strat_sums[o];
-                    for &a in &legal[..legal_len] {
-                        let ai = a as usize;
-                        s_row[ai] += weight * st[ai];
-                    }
-                }
-            }
+            cfr_plus_decision_update(
+                &mut ws.frames[depth],
+                regrets,
+                strat_sums,
+                cfg.is_hero_sweep,
+                active_len,
+                &legal[..legal_len],
+                cfg.strat_w,
+            );
         }
     } else {
-        ws.frames[depth].ret_ev[..o_len].fill(0.0);
+        ws.frames[depth].ret_ev[..active_len].fill(0.0);
         for &a in &legal[..legal_len] {
             let act = a as usize;
-            let mut branch_hero = 0.0f64;
+            let mut branch_mass = 0.0f64;
             {
                 let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
                 let cur = &cur_slice[depth];
                 let next = &mut next_slice[0];
-                for h in 0..h_len {
-                    let w = cur.cur_hero_reach[h] * cur.node_strats[h][act];
-                    next.cur_hero_reach[h] = w;
-                    branch_hero += w;
-                }
-                if branch_hero > 1e-15 {
-                    next.cur_opp_reach.copy_from_slice(&cur.cur_opp_reach);
+                if cfg.is_hero_sweep {
+                    for o in 0..o_len {
+                        let w = cur.cur_opp_reach[o] * cur.node_strats[o][act];
+                        next.cur_opp_reach[o] = w;
+                        branch_mass += w;
+                    }
+                    if branch_mass > 1e-15 {
+                        next.cur_hero_reach.copy_from_slice(&cur.cur_hero_reach);
+                    }
+                } else {
+                    for h in 0..h_len {
+                        let w = cur.cur_hero_reach[h] * cur.node_strats[h][act];
+                        next.cur_hero_reach[h] = w;
+                        branch_mass += w;
+                    }
+                    if branch_mass > 1e-15 {
+                        next.cur_opp_reach.copy_from_slice(&cur.cur_opp_reach);
+                    }
                 }
             }
-            if branch_hero > 1e-15 {
-                traverse_opp(
-                    nodes,
-                    ranges,
-                    ws,
-                    depth + 1,
-                    children[act],
-                    opp_player,
-                    strat_w,
-                );
+            if branch_mass > 1e-15 {
+                traverse_river_cfr(nodes, ranges, ws, depth + 1, children[act], cfg);
                 let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
                 let cur = &mut cur_slice[depth];
                 let next = &next_slice[0];
-                for o in 0..o_len {
-                    cur.ret_ev[o] += next.ret_ev[o];
+                for i in 0..active_len {
+                    cur.ret_ev[i] += next.ret_ev[i];
                 }
             }
         }
@@ -897,8 +512,11 @@ fn eval_hero_exact_avg(
     let o_len = ranges.opp_buckets.len();
     match &nodes[node_idx] {
         RiverNode::Fold { payoffs } => {
-            let sum_opp: f64 = opp_reach.iter().sum();
-            sum_opp * payoffs[my_player]
+            let mut compat_mass = 0.0f64;
+            for (o, &w) in opp_reach.iter().enumerate().take(o_len) {
+                compat_mass += w * ranges.compat_mat[o];
+            }
+            compat_mass * payoffs[my_player]
         }
         RiverNode::Showdown {
             p0_contrib,
@@ -910,8 +528,8 @@ fn eval_hero_exact_avg(
                 (*p0_contrib, -*p1_contrib)
             };
             let mut ev = 0.0f64;
-            for o in 0..o_len {
-                ev += opp_reach[o] * (ranges.win_mat[o] * win_pay + ranges.lose_mat[o] * lose_pay);
+            for (o, &w) in opp_reach.iter().enumerate().take(o_len) {
+                ev += w * (ranges.win_mat[o] * win_pay + ranges.lose_mat[o] * lose_pay);
             }
             ev
         }
@@ -955,7 +573,7 @@ fn eval_hero_exact_avg(
                         apply_opponent_node_lock_weights(
                             &mut st,
                             *facing_bet,
-                            Some(ranges.opp_buckets[o].base_bucket as usize),
+                            Some(ranges.opp_bases[o] as usize),
                             fold_m,
                             raise_m,
                             act_slice,
@@ -995,7 +613,8 @@ pub(super) fn solve_exact_river(
     opp_profile: Option<OppStreetProfile>,
     blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
     effective_iterations: usize,
-) -> Option<ExactRiverSolve> {
+    compute_root_evs: bool,
+) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let ranges = build_river_ranges(
         *iter_ctx.hole,
@@ -1055,7 +674,7 @@ pub(super) fn solve_exact_river(
             root_strategy[CALL_CHECK as usize] = 1.0;
             let mut root_legal = [0u8; HOLDEM_NUM_ACTIONS];
             root_legal[0] = CALL_CHECK;
-            return Some(ExactRiverSolve {
+            return Some(ExactSolveResult {
                 root_strategy,
                 root_legal,
                 root_legal_len: 1,
@@ -1082,14 +701,15 @@ pub(super) fn solve_exact_river(
         ws.frames[0]
             .cur_opp_reach
             .copy_from_slice(&ranges.opp_reach_init);
-        traverse_hero(
+        traverse_river_cfr(
             &mut nodes,
             &ranges,
             &mut ws,
             0,
             0,
-            HeroSweepCfg {
-                my_player: iter_ctx.my_player,
+            RiverSweepCfg {
+                player: iter_ctx.my_player,
+                is_hero_sweep: true,
                 has_opp_lock,
                 strat_w,
             },
@@ -1101,7 +721,19 @@ pub(super) fn solve_exact_river(
         ws.frames[0]
             .cur_opp_reach
             .copy_from_slice(&ranges.opp_reach_init);
-        traverse_opp(&mut nodes, &ranges, &mut ws, 0, 0, opp_player, strat_w);
+        traverse_river_cfr(
+            &mut nodes,
+            &ranges,
+            &mut ws,
+            0,
+            0,
+            RiverSweepCfg {
+                player: opp_player,
+                is_hero_sweep: false,
+                has_opp_lock: false,
+                strat_w,
+            },
+        );
     }
 
     let root_strategy = match &nodes[0] {
@@ -1116,19 +748,21 @@ pub(super) fn solve_exact_river(
     };
 
     let mut root_action_evs = [0.0f64; HOLDEM_NUM_ACTIONS];
-    for &a in &root_legal[..root_legal_len] {
-        let ai = a as usize;
-        root_action_evs[ai] = eval_hero_exact_avg(
-            &nodes,
-            &ranges,
-            root_children[ai],
-            &ranges.opp_reach_init,
-            iter_ctx.my_player,
-            has_opp_lock,
-        );
+    if compute_root_evs {
+        for &a in &root_legal[..root_legal_len] {
+            let ai = a as usize;
+            root_action_evs[ai] = eval_hero_exact_avg(
+                &nodes,
+                &ranges,
+                root_children[ai],
+                &ranges.opp_reach_init,
+                iter_ctx.my_player,
+                has_opp_lock,
+            );
+        }
     }
 
-    Some(ExactRiverSolve {
+    Some(ExactSolveResult {
         root_strategy,
         root_legal,
         root_legal_len,

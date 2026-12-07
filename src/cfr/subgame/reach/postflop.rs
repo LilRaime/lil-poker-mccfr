@@ -30,8 +30,30 @@ fn scaled_pair_raise_weight(base: f64, sizing: u8, bluff_mult: f64) -> f64 {
 }
 
 #[inline]
-fn scaled_air_raise_weight(base: f64, bluff_mult: f64) -> f64 {
-    (base * bluff_mult).min(0.45)
+fn scaled_air_raise_weight(base: f64, sizing: u8, ctx: &ReachContext) -> f64 {
+    let sizing_mult = if sizing == ALL_IN || sizing == RAISE_HALF_POT {
+        match ctx.overbet_value_rate {
+            Some(vr) if vr >= 0.75 => 0.35,
+            Some(vr) if vr <= 0.35 => 1.55,
+            _ => 1.0,
+        }
+    } else if ctx.small_bet_bluff_rate.is_some_and(|br| br >= 0.45) {
+        1.55
+    } else {
+        1.0
+    };
+    (base * ctx.bluff_mult * sizing_mult).min(0.55)
+}
+
+#[inline]
+fn scaled_value_raise_weight(sizing: u8, ctx: &ReachContext) -> f64 {
+    if (sizing == ALL_IN || sizing == RAISE_HALF_POT)
+        && ctx.overbet_value_rate.is_some_and(|vr| vr >= 0.75)
+    {
+        1.20
+    } else {
+        1.0
+    }
 }
 
 /** 2. Flop Bayesian Likelihood Update (active on Flop once opponent acts, and on Turn/River) */
@@ -51,7 +73,7 @@ pub(super) fn flop_likelihood(
     if ctx.opp_raised_flop {
         /* Bet-size aware Flop likelihood: larger sizing polarizes range toward 2P+ and combo draws */
         if f_cat >= 2 {
-            1.0 /* Two pair+ */
+            scaled_value_raise_weight(ctx.max_opp_raise_flop, ctx) /* Two pair+ */
         } else if f_cat == 1 {
             let base = match ctx.max_opp_raise_flop {
                 ALL_IN => 0.25,
@@ -73,7 +95,7 @@ pub(super) fn flop_likelihood(
                 RAISE_HALF_POT => 0.06,
                 _ => 0.08,
             };
-            scaled_air_raise_weight(base, ctx.bluff_mult)
+            scaled_air_raise_weight(base, ctx.max_opp_raise_flop, ctx)
         }
     } else if ctx.opp_called_flop {
         /* Opponent check-called on flop: mostly draws, middle pairs, floaters */
@@ -112,7 +134,7 @@ pub(super) fn turn_likelihood(
     if ctx.opp_raised_turn {
         /* Bet-size aware Turn barrel likelihood */
         if t_cat >= 2 {
-            1.0
+            scaled_value_raise_weight(ctx.max_opp_raise_turn, ctx)
         } else if t_cat == 1 {
             let base = match ctx.max_opp_raise_turn {
                 ALL_IN => 0.15,
@@ -132,7 +154,7 @@ pub(super) fn turn_likelihood(
                 RAISE_HALF_POT => 0.04,
                 _ => 0.05,
             };
-            scaled_air_raise_weight(base, ctx.bluff_mult)
+            scaled_air_raise_weight(base, ctx.max_opp_raise_turn, ctx)
         }
     } else if ctx.opp_called_turn {
         if t_cat >= 2 {
@@ -167,7 +189,7 @@ pub(super) fn river_likelihood(
     }
     let r_cat = effective_category(cand, &board[..5], ctx.river_board_paired);
     if r_cat >= 2 {
-        1.0
+        scaled_value_raise_weight(ctx.max_opp_raise_river, ctx)
     } else if r_cat == 1 {
         let base = match ctx.max_opp_raise_river {
             ALL_IN => 0.12,
@@ -181,7 +203,7 @@ pub(super) fn river_likelihood(
             RAISE_HALF_POT => 0.06,
             _ => 0.08,
         };
-        scaled_air_raise_weight(base, ctx.bluff_mult)
+        scaled_air_raise_weight(base, ctx.max_opp_raise_river, ctx)
     }
 }
 

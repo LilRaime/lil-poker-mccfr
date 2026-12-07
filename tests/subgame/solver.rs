@@ -662,4 +662,168 @@ fn test_subgame_root_convergence_diagnostics() {
         "Exact River TPTK root regret must be < 1.5 BB, got {:.3}",
         tptk_report.root_regret_bb
     );
+
+    /* Exact deterministic Turn 2-street solver checks: bit-identical determinism & low regret */
+    let turn_board = &river_board[..4];
+    let turn_solver = SubgameSolver::new(1600).with_adaptive(false);
+    let turn_req = SubgameRequest {
+        hole,
+        board: turn_board,
+        round: 3,
+        my_player: 0,
+        contributions: [400, 400],
+        raises_this_round: 0,
+        ..Default::default()
+    };
+    let turn_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+        vec![],
+    ];
+    let tp1 = turn_solver.solve(&turn_req, &turn_hist, None);
+    let tp2 = turn_solver.solve(&turn_req, &turn_hist, None);
+    for (a, b) in tp1.iter().zip(tp2.iter()) {
+        assert!(
+            (a - b).abs() < 1e-12,
+            "Exact Turn solve must be deterministic"
+        );
+    }
+    let turn_report = turn_solver
+        .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
+            &turn_req, &turn_hist, None, None,
+        );
+    assert!(
+        turn_report.root_regret_bb < 1.0,
+        "Exact Turn root regret must be < 1.0 BB, got {:.3}",
+        turn_report.root_regret_bb
+    );
+
+    /* Multi-threaded Flop solver must produce bit-identical deterministic results across runs */
+    let flop_board = &river_board[..3];
+    let mt_flop_solver = SubgameSolver::new(800).with_adaptive(false).with_threads(4);
+    let flop_req = SubgameRequest {
+        hole,
+        board: flop_board,
+        round: 2,
+        my_player: 0,
+        contributions: [250, 250],
+        raises_this_round: 0,
+        ..Default::default()
+    };
+    let flop_hist = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
+    let fp1 = mt_flop_solver.solve(&flop_req, &flop_hist, None);
+    let fp2 = mt_flop_solver.solve(&flop_req, &flop_hist, None);
+    for (a, b) in fp1.iter().zip(fp2.iter()) {
+        assert!(
+            (a - b).abs() < 1e-12,
+            "Parallel/exact Flop solve must be deterministic across runs"
+        );
+    }
+
+    /* Exact deterministic Flop SRP and Flop 3-Bet root convergence must be < 1.0 BB */
+    let srp_flop_board = [
+        Card::new(Rank::Ace, Suit::Hearts),
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Clubs),
+    ];
+    let srp_req = SubgameRequest {
+        hole,
+        board: &srp_flop_board,
+        round: 2,
+        my_player: 0,
+        contributions: [250, 250],
+        raises_this_round: 0,
+        ..Default::default()
+    };
+    let three_bet_flop_board = [
+        Card::new(Rank::Ten, Suit::Diamonds),
+        Card::new(Rank::Eight, Suit::Spades),
+        Card::new(Rank::Two, Suit::Diamonds),
+    ];
+    let tb_req = SubgameRequest {
+        hole: [
+            Card::new(Rank::Queen, Suit::Diamonds),
+            Card::new(Rank::Jack, Suit::Diamonds),
+        ],
+        board: &three_bet_flop_board,
+        round: 2,
+        my_player: 0,
+        contributions: [900, 900],
+        raises_this_round: 0,
+        ..Default::default()
+    };
+    let flop_exact_solver = SubgameSolver::new(2500).with_adaptive(false);
+    for (req_f, hist_f, label) in [
+        (
+            &srp_req,
+            &[vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]],
+            "Flop SRP",
+        ),
+        (
+            &tb_req,
+            &[
+                vec![RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
+                vec![],
+                vec![],
+                vec![],
+            ],
+            "Flop 3-Bet",
+        ),
+    ] {
+        let rep = flop_exact_solver
+            .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
+                req_f, hist_f, None, None,
+            );
+        assert!(
+            rep.root_regret_bb < 1.0,
+            "Exact {label} root regret must be < 1.0 BB, got {:.3}",
+            rep.root_regret_bb
+        );
+    }
+
+    /* Card-removal blocker effect on 3-spade river differentiates As blocker from non-blocker Ac */
+    let flush_river = [
+        Card::new(Rank::King, Suit::Spades),
+        Card::new(Rank::Nine, Suit::Spades),
+        Card::new(Rank::Four, Suit::Spades),
+        Card::new(Rank::Seven, Suit::Hearts),
+        Card::new(Rank::Three, Suit::Diamonds),
+    ];
+    let blocker_req = SubgameRequest {
+        hole: [
+            Card::new(Rank::Ace, Suit::Spades),
+            Card::new(Rank::Two, Suit::Diamonds),
+        ],
+        board: &flush_river,
+        round: 4,
+        my_player: 0,
+        contributions: [600, 600],
+        raises_this_round: 0,
+        ..Default::default()
+    };
+    let non_blocker_req = SubgameRequest {
+        hole: [
+            Card::new(Rank::Ace, Suit::Clubs),
+            Card::new(Rank::Two, Suit::Diamonds),
+        ],
+        ..blocker_req
+    };
+    let b_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+    ];
+    let p_blk = river_solver.solve(&blocker_req, &b_hist, None);
+    let p_noblk = river_solver.solve(&non_blocker_req, &b_hist, None);
+    let l1_blk: f64 = p_blk
+        .iter()
+        .zip(p_noblk.iter())
+        .map(|(a, b)| (a - b).abs())
+        .sum();
+    assert!(
+        (p_blk.iter().sum::<f64>() - 1.0).abs() < 1e-6 && l1_blk > 1e-4,
+        "Nut flush blocker As2d must differ from Ac2d on 3-spade river (L1={l1_blk:.5})"
+    );
 }

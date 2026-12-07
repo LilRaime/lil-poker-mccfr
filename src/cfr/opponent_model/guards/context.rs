@@ -31,6 +31,7 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub pot_odds: f64,
     pub is_three_flush: bool,
     pub from_subgame: bool,
+    pub raw_fold_prob: f64,
 }
 
 pub(in crate::cfr::opponent_model) struct GuardContext<'a> {

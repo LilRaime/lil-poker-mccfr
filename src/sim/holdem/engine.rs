@@ -102,6 +102,8 @@ pub fn simulate_holdem_hand_traced(
         opp_pf_vpip: false,
         opp_pf_pfr: false,
         opp_faced_3bet_recorded: false,
+        last_opp_postflop_bet: 0,
+        last_opp_postflop_pot: 0,
     };
 
     while !game.is_terminal() {
@@ -136,6 +138,8 @@ struct OppPreflopTrackerState {
     opp_pf_vpip: bool,
     opp_pf_pfr: bool,
     opp_faced_3bet_recorded: bool,
+    last_opp_postflop_bet: i32,
+    last_opp_postflop_pot: i32,
 }
 
 struct SimBotTurn<'a> {
@@ -478,6 +482,10 @@ fn step_opponent_turn(
     }
     *game = game.apply_action(act);
     let bet_added = (game.contributions[cp] - prev_opp_contrib).max(0);
+    if round_before >= ROUND_FLOP && act >= RAISE_MIN && bet_added > 0 && prev_pot > 0 {
+        pf_state.last_opp_postflop_bet = bet_added;
+        pf_state.last_opp_postflop_pot = prev_pot;
+    }
     opp_tracker.record_action_street_detailed(act, round_before, facing_bet, bet_added, prev_pot);
     true
 }
@@ -501,7 +509,13 @@ fn finalize_sim_hand_tracking(
             .iter()
             .enumerate()
             .any(|(idx, &a)| (1 - idx % 2) == opp_player && a >= 2);
-        opp_tracker.record_showdown_hand(game.hole[opp_player], &game.board, opp_raised_river);
+        opp_tracker.record_showdown_hand_detailed(
+            game.hole[opp_player],
+            &game.board,
+            opp_raised_river,
+            pf_state.last_opp_postflop_bet,
+            pf_state.last_opp_postflop_pot,
+        );
     }
     opp_tracker.end_hand();
 }

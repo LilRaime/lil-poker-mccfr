@@ -7,8 +7,8 @@ use super::guards::{
 use super::tracker::OpponentTracker;
 use crate::{
     cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_DRAW_MIN,
-        BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
+        BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,
+        BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
@@ -222,9 +222,11 @@ impl OpponentTracker {
             }
             let fold_flop_weak_pair = ctx.round == ROUND_FLOP
                 && !ctx.profile.is_overbet_bluffer
+                && !ctx.profile.is_known_maniac
+                && ctx.pot >= ctx.bb * 10
                 && ctx.pot_odds >= 0.28
                 && ((ctx.to_call >= ctx.bb * 4 && pb.is_weak_bottom_pair())
-                    || (ctx.pot >= ctx.bb * 10 && ctx.to_call >= ctx.bb * 6 && is_weak_underpair));
+                    || (ctx.to_call >= ctx.bb * 6 && is_weak_underpair));
             if fold_flop_weak_pair && force_action(probs, ctx.legal_actions, FOLD) {
                 reasons.insert(GuardId::PostBarrelFold);
             }
@@ -242,10 +244,15 @@ impl OpponentTracker {
             if ctx.round >= ROUND_TURN && ctx.to_call >= ctx.bb * 5 {
                 let should_fold_weak_pair = pb.is_weak_bottom_pair()
                     && !ctx.profile.is_overbet_bluffer
+                    && !ctx.profile.is_known_maniac
                     && ctx.pot_odds >= 0.33;
                 let should_fold_three_flush_tp = ctx.is_three_flush
-                    && pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, 42)
-                    && ctx.pot_odds >= 0.28;
+                    && !ctx.profile.is_overbet_bluffer
+                    && !ctx.profile.is_known_maniac
+                    && ctx.pot_odds >= 0.28
+                    && (pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, (BUCKET_TOP_PAIR_MIN - 1) as u8)
+                        || (pb.in_range(BUCKET_TOP_PAIR_MIN as u8, 42)
+                            && ctx.to_call >= ctx.bb * 10));
                 if (should_fold_weak_pair || should_fold_three_flush_tp)
                     && force_action(probs, ctx.legal_actions, FOLD)
                 {
@@ -279,12 +286,15 @@ impl OpponentTracker {
                 && ((min_flop_draw_b..BUCKET_WEAK_PAIR_MIN).contains(&ctx.bucket)
                     || ctx.bucket >= min_flop_catch_b))
             || (ctx.to_call * 10 >= flop_opp_pot * 7 && ctx.bucket >= min_flop_catch_b.max(31));
+        let subgame_confident_weak_fold =
+            ctx.from_subgame && ctx.raw_fold_prob >= 0.90 && ctx.bucket < BUCKET_TOP_PAIR_MIN;
         if ctx.round == ROUND_FLOP
             && ctx.profile.is_overbet_bluffer
             && ctx.to_call > 0
             && !ctx.is_three_flush
             && !ctx.is_four_board_danger
             && is_flop_overbet_or_large
+            && !subgame_confident_weak_fold
             && self.is_guard_enabled(GuardId::OverbetBluffCatch)
             && let (Some(f_i), Some(c_i)) = (
                 action_idx(ctx.legal_actions, FOLD),

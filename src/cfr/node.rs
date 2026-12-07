@@ -271,6 +271,24 @@ impl InfosetNode {
             }
         }
     }
+
+    /** Merges another node's regrets and strategy sums into `self` deterministically. */
+    #[inline]
+    pub(crate) fn merge_from(&self, other: &Self) {
+        let n = self.num_actions.min(other.num_actions);
+        for i in 0..n {
+            let r_add = other.regret_sum[i].load(Ordering::Relaxed);
+            if r_add != 0 {
+                let r_cur = self.regret_sum[i].load(Ordering::Relaxed);
+                self.regret_sum[i].store(r_cur.saturating_add(r_add).max(0), Ordering::Relaxed);
+            }
+            let s_add = other.strategy_sum[i].load(Ordering::Relaxed);
+            if s_add != 0 {
+                let s_cur = self.strategy_sum[i].load(Ordering::Relaxed);
+                self.strategy_sum[i].store(s_cur.saturating_add(s_add), Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /* Compile-time check that `InfosetNode` remains `Sync` via its atomic fields. */

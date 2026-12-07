@@ -285,6 +285,40 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         "Pure Ace-high air without any draw facing 150% flop overbet must fold even vs overbet bluffer (reasons: {:?})",
         tr_air.guard_reasons
     );
+
+    /* 10. Flop subgame >= 90% folds with sub-top-pair do not get overridden by OVERBET_BLUFF_CATCH,
+     * while 61% subgame fold or 2%-fold combo draws keep bluff-catch rescues */
+    let subgame_pure_fold = [0.95, 0.01, 0.01, 0.02, 0.01, 0.0];
+    let (act_33, tr_33) = Spot::post("3h 3d", "Td 6d 7s")
+        .pot(750, 1250)
+        .stacks(100, 9300)
+        .subgame()
+        .once(&overbet, &subgame_pure_fold, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_33 == FOLD && !tr_33.guard_reasons.contains(GuardId::OverbetBluffCatch),
+        "Underpair 33 with 95% Flop subgame fold must respect solver fold (act={act_33}, reasons={:?})",
+        tr_33.guard_reasons
+    );
+    let subgame_borderline = [0.61, 0.17, 0.06, 0.08, 0.05, 0.03];
+    let (c_4q, r_4q) = Spot::post("4c Qs", "9c 4d Th")
+        .pot(1125, 1875)
+        .stacks(150, 9007)
+        .subgame()
+        .sample(&overbet, &subgame_borderline, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_4q.contains(GuardId::OverbetBluffCatch) && c_4q[CALL_CHECK as usize] >= 25,
+        "Bottom pair with 61% Flop subgame fold vs overbet bluffer must keep bluff-catching ({c_4q:?}, {r_4q:?})"
+    );
+    let subgame_draw_call = [0.02, 0.82, 0.03, 0.02, 0.06, 0.07];
+    let (c_6t, r_6t) = Spot::post("6h Th", "Jh 3s 9h")
+        .pot(1200, 2000)
+        .stacks(200, 3017)
+        .subgame()
+        .sample(&overbet, &subgame_draw_call, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_6t.contains(GuardId::OverbetBluffCatch) && c_6t[CALL_CHECK as usize] >= 40,
+        "Combo draw with 2% Flop subgame fold must keep OVERBET_BLUFF_CATCH rescue ({c_6t:?}, {r_6t:?})"
+    );
 }
 
 #[test]

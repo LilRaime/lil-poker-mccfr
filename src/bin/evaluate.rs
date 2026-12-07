@@ -20,11 +20,11 @@ use lil_poker_mccfr::{
     sim::{
         BlindScheduleConfig, CompactStrategy, EloTournamentConfig, GauntletConfig,
         GuardTunerConfig, HoldemBenchmarkConfig, MultiwayBenchmarkConfig, OpponentArchetype,
-        compute_exploitability, display_sample_strategy, load_strategy,
+        ReplayConfig, compute_exploitability, display_sample_strategy, load_strategy,
         resolve_holdem_strategy_path, run_guard_tuning_optimizer, run_holdem_ablation_benchmark,
         run_holdem_benchmark_preloaded, run_holdem_blind_schedule_benchmark_preloaded,
         run_holdem_elo_tournament, run_holdem_gauntlet_benchmark_preloaded,
-        run_holdem_multiway_benchmark, simulate_vs_random,
+        run_holdem_multiway_benchmark, run_live_log_replay, simulate_vs_random,
     },
 };
 
@@ -172,6 +172,10 @@ struct Args {
     /** Minimum pot (in BB) to trigger Flop subgame search when `--subgame` is enabled */
     #[arg(long, default_value_t = SUBGAME_FLOP_TRIGGER_POT / BIG_BLIND)]
     subgame_flop_bb: i32,
+
+    /** Replay live match `.log` file or directory to inspect action agreement & policy diffs */
+    #[arg(long)]
+    replay: Option<String>,
 }
 
 fn eval_stacks(args: &Args) -> Vec<u32> {
@@ -699,6 +703,18 @@ fn run_holdem_evaluation(args: Args) {
         if !args.tune_guards && args.hands.is_none() {
             return;
         }
+    }
+
+    if let Some(ref replay_path) = args.replay {
+        let _ = run_live_log_replay(&ReplayConfig {
+            path: replay_path,
+            strategy_path: &strategy_path,
+            enable_subgame: args.subgame,
+            exploit_factor: args.exploit_factor,
+            seed: args.seed.unwrap_or(2026),
+            verbose: args.verbose,
+        });
+        return;
     }
 
     if args.tune_guards {

@@ -552,4 +552,33 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
         !r_tp.contains(GuardId::ShoveDefenseFold) && c_tp[CALL_CHECK as usize] >= 25,
         "Paired-board Top Pair vs non-all-in turn bet must not trigger ShoveDefenseFold (counts: {c_tp:?}, reasons: {r_tp:?})"
     );
+
+    /* 3. Clean unpaired <20 BB Turn middle pair with solver continue & maniac 3-flush Top Pair preserve CALL */
+    let clean_mid = Spot::post("9h Tc", "Qd 9c 4h 2s")
+        .pot(1500, 3000)
+        .stacks(100, 8500)
+        .subgame();
+    let (c_cm, r_cm) = clean_mid.sample(&neutral, &SUBGAME_CALL_HEAVY, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_cm.contains(GuardId::ShoveDefenseFold) && c_cm[CALL_CHECK as usize] >= 25,
+        "Clean Turn middle pair facing 15 BB bet with low solver fold must continue (counts: {c_cm:?}, reasons: {r_cm:?})"
+    );
+
+    let maniac = make_aggro_maniac();
+    let three_flush_tp = Spot::post("Ks 7c", "4h Kh 9h 2d")
+        .pot(1800, 3600)
+        .stacks(100, 8200)
+        .subgame();
+    let (c_3f, r_3f) =
+        three_flush_tp.sample(&maniac, &SUBGAME_CALL_HEAVY, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_3f.contains(GuardId::ShoveDefenseFold) && c_3f[CALL_CHECK as usize] >= 25,
+        "Maniac 3-flush Turn Top Pair facing non-shove bet must continue (counts: {c_3f:?}, reasons: {r_3f:?})"
+    );
+    let (c_3f_n, r_3f_n) =
+        three_flush_tp.sample(&neutral, &SUBGAME_CALL_HEAVY, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        r_3f_n.contains(GuardId::ShoveDefenseFold) && c_3f_n[FOLD as usize] >= 35,
+        "Neutral 3-flush Turn Top Pair facing >=18 BB bet must fold (counts: {c_3f_n:?}, reasons: {r_3f_n:?})"
+    );
 }

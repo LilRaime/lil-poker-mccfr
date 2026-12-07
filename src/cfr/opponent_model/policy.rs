@@ -139,6 +139,30 @@ impl OpponentTracker {
                 .max(0.0);
         }
 
+        let raw_legal_sum: f64 = req
+            .legal_actions
+            .iter()
+            .take(n_legal)
+            .map(|&a| {
+                req.raw_probs
+                    .get(a as usize)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .max(0.0)
+            })
+            .sum();
+        let raw_fold_prob = if raw_legal_sum > 1e-12 && req.legal_actions[..n_legal].contains(&FOLD)
+        {
+            req.raw_probs
+                .get(FOLD as usize)
+                .copied()
+                .unwrap_or(0.0)
+                .max(0.0)
+                / raw_legal_sum
+        } else {
+            0.0
+        };
+
         let total_pot = req.pot + req.to_call;
         let pot_odds = if total_pot > 0 {
             req.to_call as f64 / total_pot as f64
@@ -168,6 +192,7 @@ impl OpponentTracker {
                 pot_odds,
                 is_three_flush,
                 from_subgame: req.from_subgame,
+                raw_fold_prob,
             },
             &mut reasons,
         );

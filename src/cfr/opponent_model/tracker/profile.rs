@@ -55,6 +55,8 @@ impl OpponentTracker {
             &mut self.turn_barrel_made,
             &mut self.showdown_overbet_hands,
             &mut self.showdown_overbet_value_hands,
+            &mut self.showdown_small_bet_hands,
+            &mut self.showdown_small_bet_bluffs,
             &mut self.sb_vpip_hands,
             &mut self.sb_pfr_hands,
             &mut self.sb_total_hands,
@@ -102,6 +104,9 @@ impl OpponentTracker {
         self.showdown_overbet_value_hands = self
             .showdown_overbet_value_hands
             .min(self.showdown_overbet_hands);
+        self.showdown_small_bet_bluffs = self
+            .showdown_small_bet_bluffs
+            .min(self.showdown_small_bet_hands);
     }
 
     /** Decay historical statistics when the table Big Blind steps up significantly (e.g. every 20 hands)

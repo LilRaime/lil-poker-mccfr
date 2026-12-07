@@ -387,6 +387,7 @@ pub(in crate::cfr::opponent_model) fn is_turn_paired_or_flush_underpair_fold(
     ctx.round == ROUND_TURN
         && ctx.post_bucket.is_bare_weak_underpair()
         && !ctx.profile.is_overbet_bluffer
+        && !ctx.profile.is_known_maniac
         && ((ctx.is_paired_board
             && ctx.is_three_flush
             && ctx.to_call * 2 >= ctx.bb * 7

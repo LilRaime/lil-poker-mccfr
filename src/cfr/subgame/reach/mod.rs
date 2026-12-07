@@ -50,6 +50,8 @@ pub struct ReachRequest<'a> {
     pub opp_vpip: Option<f64>,
     pub opp_pfr: Option<f64>,
     pub opp_aggression: Option<f64>,
+    pub opp_overbet_value_rate: Option<f64>,
+    pub opp_small_bet_bluff_rate: Option<f64>,
 }
 
 impl Default for ReachRequest<'_> {
@@ -63,6 +65,8 @@ impl Default for ReachRequest<'_> {
             opp_vpip: None,
             opp_pfr: None,
             opp_aggression: None,
+            opp_overbet_value_rate: None,
+            opp_small_bet_bluff_rate: None,
         }
     }
 }
@@ -96,6 +100,8 @@ pub(super) struct ReachContext {
     pub has_flop_actions: bool,
     pub has_turn_actions: bool,
     pub bluff_mult: f64,
+    pub overbet_value_rate: Option<f64>,
+    pub small_bet_bluff_rate: Option<f64>,
 }
 
 fn collect_target_actions(
@@ -154,13 +160,14 @@ fn find_monotone_suit(board: &[Card]) -> Option<Suit> {
 }
 
 fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
-    board: &[Card],
-    round: u8,
+    req: &ReachRequest<'_>,
     history: &H,
-    target_player: Option<usize>,
-    active_player: Option<usize>,
-    opp_aggression: Option<f64>,
 ) -> ReachContext {
+    let board = req.board;
+    let round = req.round;
+    let target_player = req.target_player;
+    let active_player = req.active_player;
+    let opp_aggression = req.opp_aggression;
     let (opp_raised_pf, opp_called_pf, opp_3bet_pf, opp_limped_pf) = if let Some(tp) = target_player
     {
         let actions = history.actions_in_round(0);
@@ -246,6 +253,8 @@ fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
         has_flop_actions: !flop_actions.is_empty(),
         has_turn_actions: !turn_actions.is_empty(),
         bluff_mult: opp_aggression.unwrap_or(1.0).clamp(0.30, 4.5),
+        overbet_value_rate: req.opp_overbet_value_rate,
+        small_bet_bluff_rate: req.opp_small_bet_bluff_rate,
     }
 }
 
@@ -317,14 +326,7 @@ impl OpponentReachDistribution {
         let num_combos = rem_len * (rem_len - 1) / 2;
         let mut combos = Vec::with_capacity(num_combos);
         let mut weights = Vec::with_capacity(num_combos);
-        let ctx = extract_reach_context(
-            req.board,
-            req.round,
-            history,
-            req.target_player,
-            req.active_player,
-            req.opp_aggression,
-        );
+        let ctx = extract_reach_context(req, history);
         let pf_priors = precompute_preflop_prior_table(strategy_source, req.target_player, &ctx);
         let mut sum_w = 0.0f64;
 
@@ -512,14 +514,7 @@ impl OpponentReachDistribution {
         let num_combos = rem_len * (rem_len - 1) / 2;
         let mut combos = Vec::with_capacity(num_combos);
         let mut weights = Vec::with_capacity(num_combos);
-        let ctx = extract_reach_context(
-            req.board,
-            req.round,
-            history,
-            req.target_player,
-            req.active_player,
-            req.opp_aggression,
-        );
+        let ctx = extract_reach_context(req, history);
         let prev_monotone = find_monotone_suit(&prev.board_prefix[..prev.board_len]).is_some();
         let mut sum_w = 0.0f64;
 

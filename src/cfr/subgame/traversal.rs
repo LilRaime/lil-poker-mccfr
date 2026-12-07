@@ -7,7 +7,7 @@ use super::leaf::{
     NUM_CONTINUATION_POLICIES, compute_leaf_policy_hash, create_leaf_policy_node,
     evaluate_policy_best_response, sample_policy_4,
 };
-use super::solver::{OppStreetProfile, SharedSubgameNodeMap, SubgameNodeMap, SubgameSolver};
+use super::solver::{OppStreetProfile, SubgameNodeMap, SubgameSolver};
 use crate::{
     cfr::{
         InfosetNode,
@@ -32,7 +32,7 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 use rand::seq::IndexedRandom;
 
-/** Zero-overhead node storage abstraction over thread-local `HashMap` and parallel `DashMap`. */
+/** Zero-overhead node storage abstraction over thread-local `HashMap` tables. */
 pub(super) trait SubgameNodeStore {
     fn get_or_init_strategy_buf<F>(&mut self, hash: u64, init: F, out: &mut [f64; MAX_ACTIONS])
     where
@@ -50,59 +50,6 @@ pub(super) trait SubgameNodeStore {
     fn update_regrets(&mut self, hash: u64, regrets: &[f64]);
 
     fn accumulate_strategy(&mut self, hash: u64, strategy: &[f64], weight: f64);
-}
-
-impl SubgameNodeStore for &SharedSubgameNodeMap {
-    #[inline]
-    fn get_or_init_strategy_buf<F>(&mut self, hash: u64, init: F, out: &mut [f64; MAX_ACTIONS])
-    where
-        F: FnOnce() -> InfosetNode,
-    {
-        if let Some(node) = self.get(&hash) {
-            node.get_strategy_buf(out);
-        } else {
-            let node = self.entry(hash).or_insert_with(init);
-            node.get_strategy_buf(out);
-        }
-    }
-
-    #[inline]
-    fn get_or_init_leaf_strategy_buf<F>(
-        &mut self,
-        hash: u64,
-        init: F,
-        accumulate_weight: Option<f64>,
-        out: &mut [f64; MAX_ACTIONS],
-    ) where
-        F: FnOnce() -> InfosetNode,
-    {
-        if let Some(node) = self.get(&hash) {
-            node.get_strategy_buf(out);
-            if let Some(w) = accumulate_weight {
-                node.accumulate_strategy(&out[..NUM_CONTINUATION_POLICIES], w);
-            }
-        } else {
-            let node = self.entry(hash).or_insert_with(init);
-            node.get_strategy_buf(out);
-            if let Some(w) = accumulate_weight {
-                node.accumulate_strategy(&out[..NUM_CONTINUATION_POLICIES], w);
-            }
-        }
-    }
-
-    #[inline]
-    fn update_regrets(&mut self, hash: u64, regrets: &[f64]) {
-        if let Some(node) = self.get(&hash) {
-            node.update_regrets_cfr_plus(regrets);
-        }
-    }
-
-    #[inline]
-    fn accumulate_strategy(&mut self, hash: u64, strategy: &[f64], weight: f64) {
-        if let Some(node) = self.get(&hash) {
-            node.accumulate_strategy(strategy, weight);
-        }
-    }
 }
 
 impl SubgameNodeStore for &mut SubgameNodeMap {
@@ -150,7 +97,6 @@ impl SubgameNodeStore for &mut SubgameNodeMap {
 /** Read-only view over a solved `SubgameContext` node store for root convergence checks. */
 pub(super) enum ReadOnlySubgameStore<'a> {
     Local(&'a SubgameNodeMap),
-    Shared(&'a SharedSubgameNodeMap),
 }
 
 impl ReadOnlySubgameStore<'_> {
@@ -158,7 +104,6 @@ impl ReadOnlySubgameStore<'_> {
     fn lookup_avg(&self, hash: u64) -> Option<[f64; MAX_ACTIONS]> {
         match self {
             Self::Local(m) => m.get(&hash).map(InfosetNode::get_average_strategy_arr),
-            Self::Shared(m) => m.get(&hash).map(|r| r.value().get_average_strategy_arr()),
         }
     }
 }
@@ -318,11 +263,17 @@ pub(super) fn compute_opponent_node_lock_multipliers(
         if prof.overbet_freq.is_some_and(|f| f >= 0.35) {
             raise_m = raise_m.clamp(1.15, 1.35);
         }
-        if game.round == ROUND_RIVER
+        if game.round >= ROUND_TURN
             && postflop_bucket.is_some_and(|b| b < BUCKET_WEAK_PAIR_MIN)
             && prof.overbet_value_rate.is_some_and(|vr| vr >= 0.75)
         {
             raise_m *= 0.65;
+        }
+        if !facing_bet
+            && postflop_bucket.is_some_and(|b| b < BUCKET_WEAK_PAIR_MIN)
+            && prof.small_bet_bluff_rate.is_some_and(|br| br >= 0.45)
+        {
+            raise_m = (raise_m * 1.25).min(1.50);
         }
     }
     (fold_m, raise_m)

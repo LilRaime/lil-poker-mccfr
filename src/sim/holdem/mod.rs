@@ -2,6 +2,7 @@
 pub mod benchmark;
 pub mod compact;
 pub mod engine;
+pub mod replay;
 pub mod strategy;
 
 pub use benchmark::{
@@ -17,6 +18,9 @@ pub use compact::{
     COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, QUANT_MAX, dequantize_probs, quantize_probs,
 };
 pub use engine::{SimHandConfig, simulate_holdem_hand, simulate_holdem_hand_traced};
+pub use replay::{
+    ReplayConfig, ReplaySpotDiff, ReplaySummary, replay_match_log_str, run_live_log_replay,
+};
 pub use strategy::{
     HoldemStrategy, STRATEGY_BIN_MAGIC, estimate_strategy_ram_mb, find_strategy_or_fallback,
     find_strategy_or_fallback_source, load_holdem_strategy, load_holdem_strategy_f32,

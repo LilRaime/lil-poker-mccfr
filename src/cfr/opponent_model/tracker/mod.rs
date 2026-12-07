@@ -86,6 +86,10 @@ pub struct OpponentTracker {
     pub showdown_overbet_hands: u64,
     #[serde(default)]
     pub showdown_overbet_value_hands: u64,
+    #[serde(default)]
+    pub showdown_small_bet_hands: u64,
+    #[serde(default)]
+    pub showdown_small_bet_bluffs: u64,
 
     /* Positional & 3-bet situational metrics */
     pub sb_vpip_hands: u64,
@@ -180,6 +184,8 @@ impl OpponentTracker {
             turn_barrel_made: 0,
             showdown_overbet_hands: 0,
             showdown_overbet_value_hands: 0,
+            showdown_small_bet_hands: 0,
+            showdown_small_bet_bluffs: 0,
             sb_vpip_hands: 0,
             sb_pfr_hands: 0,
             sb_total_hands: 0,
@@ -420,8 +426,13 @@ impl OpponentTracker {
     }
 
     pub fn end_hand(&mut self) {
+        const SLIDING_WINDOW_MAX_HANDS: u64 = 80;
+        const SLIDING_WINDOW_DECAY: f64 = 0.85;
         self.total_hands += 1;
         self.reset_hand_flags();
+        if self.total_hands >= SLIDING_WINDOW_MAX_HANDS {
+            self.apply_session_decay(SLIDING_WINDOW_DECAY);
+        }
     }
 
     pub fn record_showdown(&mut self) {
@@ -515,6 +526,11 @@ impl OpponentTracker {
                 self.showdown_overbet_hands += 1;
                 if cat >= 2 || (cat == 1 && bucket >= BUCKET_OVERPAIR_MIN) {
                     self.showdown_overbet_value_hands += 1;
+                }
+            } else if pct <= 65 {
+                self.showdown_small_bet_hands += 1;
+                if cat == 0 || (cat == 1 && bucket <= BUCKET_WEAK_PAIR_MIN + 1) {
+                    self.showdown_small_bet_bluffs += 1;
                 }
             }
         }

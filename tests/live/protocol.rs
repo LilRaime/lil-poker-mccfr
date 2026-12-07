@@ -421,6 +421,40 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         (four_bet_min, four_bet_amt, four_bet_half),
         (2940, 3360, 3920)
     );
+
+    /* 4. Compact 4-bet sizing also applies vs min-3-bets <= 5 BB when hero has already raised preflop */
+    for (bb, current_bet, to_call, pot, my_chips, expected) in [
+        (200, 890, 440, 1340, 13278, (1869, 2136, 2492)),
+        (100, 400, 175, 625, 8525, (840, 960, 1120)),
+    ] {
+        let min_4bet_req = ActionMapRequest {
+            legal: &legal,
+            to_call,
+            pot,
+            is_wet: false,
+            round: ROUND_PREFLOP,
+            table_bb: bb,
+            my_chips,
+            current_bet,
+            ..Default::default()
+        };
+        let (_, m_min) = map_action_index(&ActionMapRequest {
+            action_idx: RAISE_MIN as usize,
+            ..min_4bet_req
+        })
+        .expect("min 3bet 4bet-min");
+        let (_, m_third) = map_action_index(&ActionMapRequest {
+            action_idx: RAISE_THIRD_POT as usize,
+            ..min_4bet_req
+        })
+        .expect("min 3bet 4bet-third");
+        let (_, m_half) = map_action_index(&ActionMapRequest {
+            action_idx: RAISE_HALF_POT as usize,
+            ..min_4bet_req
+        })
+        .expect("min 3bet 4bet-half");
+        assert_eq!((m_min, m_third, m_half), expected);
+    }
 }
 
 #[test]
@@ -468,6 +502,41 @@ fn test_sb_150_300_allin_never_leaves_one_chip() {
         assert_eq!(raise_act, "raise");
         assert_eq!(raise_amt, expected_total);
     }
+
+    /* Micro-stack clamp: a bet larger than remaining stack must jam/clamp to exact my_chips */
+    let micro_allin = vec![
+        "check".to_string(),
+        "raise".to_string(),
+        "all_in".to_string(),
+    ];
+    let (m_act, m_amt) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        legal: &micro_allin,
+        to_call: 0,
+        pot: 16368,
+        round: ROUND_TURN,
+        table_bb: 400,
+        my_chips: 1,
+        current_bet: 0,
+        ..Default::default()
+    })
+    .expect("micro stack clamp allin");
+    assert_eq!((m_act.as_str(), m_amt), ("all_in", 0));
+
+    let micro_raise_only = vec!["check".to_string(), "raise".to_string()];
+    let (mr_act, mr_amt) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_MIN as usize,
+        legal: &micro_raise_only,
+        to_call: 0,
+        pot: 16368,
+        round: ROUND_TURN,
+        table_bb: 400,
+        my_chips: 1,
+        current_bet: 0,
+        ..Default::default()
+    })
+    .expect("micro stack clamp raise");
+    assert_eq!((mr_act.as_str(), mr_amt), ("raise", 1));
 }
 
 #[test]

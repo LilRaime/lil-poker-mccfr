@@ -3,6 +3,7 @@
  * Solves depth-limited subgame online at Turn/River nodes during live play.
  */
 
+use super::flop::solve_exact_flop;
 use super::reach::OpponentReachDistribution;
 use super::river::solve_exact_river;
 use super::root::{
@@ -12,6 +13,7 @@ use super::root::{
 use super::traversal::{
     ReadOnlySubgameStore, SubgameNodeStore, TraversalCtx, filter_subgame_legal_actions_buf,
 };
+use super::turn::solve_exact_turn;
 use crate::{
     cfr::{
         InfosetNode, StrategySource,
@@ -31,7 +33,6 @@ use crate::{
         holdem::{ALL_52_CARDS, Card, TexasHoldemGame},
     },
 };
-use dashmap::DashMap;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
@@ -188,6 +189,7 @@ pub struct OppStreetProfile {
     pub postflop_raise_rate: Option<f64>,
     pub overbet_freq: Option<f64>,
     pub overbet_value_rate: Option<f64>,
+    pub small_bet_bluff_rate: Option<f64>,
 }
 
 /** Zero-overhead hasher for pre-hashed 64-bit FNV-1a infoset keys. */
@@ -229,14 +231,10 @@ impl std::hash::BuildHasher for BuildIdentityHasher {
 /** Single-threaded subgame node table keyed by pre-hashed 64-bit FNV-1a infoset keys. */
 pub type SubgameNodeMap = HashMap<u64, InfosetNode, BuildIdentityHasher>;
 
-/** Thread-safe parallel subgame node table keyed by pre-hashed 64-bit FNV-1a infoset keys. */
-pub(super) type SharedSubgameNodeMap = DashMap<u64, InfosetNode, BuildIdentityHasher>;
-
 /** Reusable context holding allocated `InfosetNode` maps and cross-street posterior ranges. */
 #[derive(Default)]
 pub struct SubgameContext {
     pub nodes: SubgameNodeMap,
-    pub(super) shared_nodes: Option<SharedSubgameNodeMap>,
     pub last_opp_reach: Option<super::reach::CachedStreetReach>,
     pub last_hero_reach: Option<super::reach::CachedStreetReach>,
 }
@@ -245,7 +243,6 @@ impl SubgameContext {
     pub fn new() -> Self {
         SubgameContext {
             nodes: HashMap::with_capacity_and_hasher(512, BuildIdentityHasher),
-            shared_nodes: None,
             last_opp_reach: None,
             last_hero_reach: None,
         }
@@ -254,9 +251,6 @@ impl SubgameContext {
     #[inline]
     pub fn clear(&mut self) {
         self.nodes.clear();
-        if let Some(shared) = self.shared_nodes.as_mut() {
-            shared.clear();
-        }
     }
 
     /** Clears both node table and cached posterior ranges when transitioning to a new hand. */
@@ -525,6 +519,7 @@ impl SubgameSolver {
                 run_params.opp_profile,
                 blueprint_root_opt.as_ref(),
                 effective_iterations,
+                false,
             )
         {
             return finalize_root_strategy(
@@ -534,6 +529,50 @@ impl SubgameSolver {
                 to_call,
                 pot,
                 &exact.root_legal[..exact.root_legal_len],
+                true,
+            );
+        }
+        if req.round == ROUND_TURN
+            && req.board.len() == 4
+            && let Some(exact_turn) = solve_exact_turn(
+                &iter_ctx,
+                run_params.opp_prior_bias,
+                run_params.opp_profile,
+                blueprint_root_opt.as_ref(),
+                effective_max_depth,
+                effective_iterations,
+                false,
+            )
+        {
+            return finalize_root_strategy(
+                Some(exact_turn.root_strategy),
+                blueprint_root_opt.as_ref(),
+                &iter_ctx,
+                to_call,
+                pot,
+                &exact_turn.root_legal[..exact_turn.root_legal_len],
+                true,
+            );
+        }
+        if req.round == ROUND_FLOP
+            && req.board.len() == 3
+            && let Some(exact_flop) = solve_exact_flop(
+                &iter_ctx,
+                run_params.opp_prior_bias,
+                run_params.opp_profile,
+                blueprint_root_opt.as_ref(),
+                effective_max_depth,
+                effective_iterations,
+                false,
+            )
+        {
+            return finalize_root_strategy(
+                Some(exact_flop.root_strategy),
+                blueprint_root_opt.as_ref(),
+                &iter_ctx,
+                to_call,
+                pot,
+                &exact_flop.root_legal[..exact_flop.root_legal_len],
                 true,
             );
         }
@@ -640,34 +679,46 @@ impl SubgameSolver {
         if params.eff_threads > 1 && params.effective_iterations >= 600 {
             let num_threads = params.eff_threads.min(8);
             let iters_per_thread = params.effective_iterations.div_ceil(num_threads);
-            let shared_nodes = ctx.shared_nodes.get_or_insert_with(|| {
-                DashMap::with_capacity_and_hasher_and_shard_amount(512, BuildIdentityHasher, 64)
-            });
+            let worker_maps: Vec<SubgameNodeMap> = (0..num_threads)
+                .into_par_iter()
+                .map(|t_id| {
+                    let t_seed = params
+                        .seed
+                        .wrapping_add((t_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                        .wrapping_add(0x517c_c1b7_2722_0a95);
+                    let mut t_rng = SmallRng::seed_from_u64(t_seed);
+                    let mut local_nodes =
+                        HashMap::with_capacity_and_hasher(256, BuildIdentityHasher);
+                    if t_id == 0
+                        && let Some(bp_probs) = blueprint_root_opt
+                    {
+                        local_nodes.insert(params.root_hash, make_warm_root(bp_probs));
+                    }
+                    self.run_worker_iterations(
+                        iter_ctx,
+                        params,
+                        iters_per_thread,
+                        t_id,
+                        &mut local_nodes,
+                        &mut t_rng,
+                    );
+                    local_nodes
+                })
+                .collect();
 
-            if let Some(bp_probs) = blueprint_root_opt {
-                shared_nodes.insert(params.root_hash, make_warm_root(bp_probs));
+            for map in worker_maps {
+                for (hash, node) in map {
+                    if let Some(existing) = ctx.nodes.get(&hash) {
+                        existing.merge_from(&node);
+                    } else {
+                        ctx.nodes.insert(hash, node);
+                    }
+                }
             }
 
-            let shared_ref: &SharedSubgameNodeMap = shared_nodes;
-            (0..num_threads).into_par_iter().for_each(|t_id| {
-                let t_seed = params
-                    .seed
-                    .wrapping_add((t_id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                    .wrapping_add(0x517c_c1b7_2722_0a95);
-                let mut t_rng = SmallRng::seed_from_u64(t_seed);
-                self.run_worker_iterations(
-                    iter_ctx,
-                    params,
-                    iters_per_thread,
-                    t_id,
-                    shared_ref,
-                    &mut t_rng,
-                );
-            });
-
-            shared_ref
+            ctx.nodes
                 .get(&params.root_hash)
-                .map(|n| n.value().get_average_strategy_arr())
+                .map(super::super::node::InfosetNode::get_average_strategy_arr)
         } else {
             if let Some(bp_probs) = blueprint_root_opt {
                 ctx.nodes.insert(params.root_hash, make_warm_root(bp_probs));
@@ -725,7 +776,17 @@ impl SubgameSolver {
         let hist_rounds = extract_hist_rounds(history);
         let opp_prior_bias = compute_opp_prior_bias(req.opp_vpip, req.opp_pfr);
 
-        if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {
+        let root_pot = req.contributions[0] + req.contributions[1];
+        let effective_max_depth = if req.round == ROUND_FLOP && root_pot < BIG_BLIND * 8 {
+            self.max_depth_streets.min(1)
+        } else {
+            self.max_depth_streets
+        };
+        let is_exact_eligible = (req.round == ROUND_RIVER
+            && req.board.len() == NUM_COMMUNITY_CARDS)
+            || (req.round == ROUND_TURN && req.board.len() == 4)
+            || (req.round == ROUND_FLOP && req.board.len() == 3);
+        if is_exact_eligible {
             let solve_start = std::time::Instant::now();
             ctx_ref.clear();
             let (remaining_deck, board_only_deck) = build_subgame_decks(req.hole, req.board);
@@ -781,13 +842,37 @@ impl SubgameSolver {
                 reach_dist: &reach_dist,
                 hero_reach_opt: Some(&hero_reach),
             };
-            if let Some(exact) = solve_exact_river(
-                &iter_ctx,
-                opp_prior_bias,
-                req.opp_profile,
-                blueprint_root_opt.as_ref(),
-                effective_iterations,
-            ) {
+            let exact_res = if req.round == ROUND_RIVER {
+                solve_exact_river(
+                    &iter_ctx,
+                    opp_prior_bias,
+                    req.opp_profile,
+                    blueprint_root_opt.as_ref(),
+                    effective_iterations,
+                    true,
+                )
+            } else if req.round == ROUND_TURN {
+                solve_exact_turn(
+                    &iter_ctx,
+                    opp_prior_bias,
+                    req.opp_profile,
+                    blueprint_root_opt.as_ref(),
+                    effective_max_depth,
+                    effective_iterations,
+                    true,
+                )
+            } else {
+                solve_exact_flop(
+                    &iter_ctx,
+                    opp_prior_bias,
+                    req.opp_profile,
+                    blueprint_root_opt.as_ref(),
+                    effective_max_depth,
+                    effective_iterations,
+                    true,
+                )
+            };
+            if let Some(exact) = exact_res {
                 let legal = &exact.root_legal[..exact.root_legal_len];
                 let root_probs = finalize_root_strategy(
                     Some(exact.root_strategy),
@@ -799,35 +884,13 @@ impl SubgameSolver {
                     true,
                 );
                 let solve_ms = solve_start.elapsed().as_secs_f64() * 1_000.0;
-                let mut best_response_ev_chips = f64::NEG_INFINITY;
-                let mut prob_sum = 0.0f64;
-                for &a in legal {
-                    let ev = exact.root_action_evs[a as usize];
-                    if ev > best_response_ev_chips {
-                        best_response_ev_chips = ev;
-                    }
-                    prob_sum += root_probs[a as usize].max(0.0);
-                }
-                let mut root_ev_chips = 0.0f64;
-                for &a in legal {
-                    let ev = exact.root_action_evs[a as usize];
-                    let w = if prob_sum > 1e-12 {
-                        root_probs[a as usize].max(0.0) / prob_sum
-                    } else {
-                        1.0 / legal.len().max(1) as f64
-                    };
-                    root_ev_chips += w * ev;
-                }
-                let root_regret_bb =
-                    (best_response_ev_chips - root_ev_chips).max(0.0) / BIG_BLIND.max(1) as f64;
-                return SubgameExploitabilityReport {
-                    root_ev_chips,
-                    best_response_ev_chips,
-                    root_regret_bb,
-                    root_probs,
-                    iterations: effective_iterations,
+                return build_exact_convergence_report(
+                    &exact.root_action_evs,
+                    &root_probs,
+                    legal,
+                    effective_iterations,
                     solve_ms,
-                };
+                );
             }
             /* Restore prior reach state before falling back to generic path */
             ctx_ref.last_opp_reach = saved_opp_reach.clone();
@@ -867,9 +930,6 @@ impl SubgameSolver {
         } else {
             hash_holdem_infoset_key(&req.hole, req.board, req.round, history)
         };
-        let available_threads =
-            std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let eff_threads = self.threads.min(available_threads);
         let root_pot = req.contributions[0] + req.contributions[1];
         let effective_max_depth = if req.round == ROUND_FLOP && root_pot < BIG_BLIND * 8 {
             self.max_depth_streets.min(1)
@@ -890,16 +950,7 @@ impl SubgameSolver {
             reach_dist: &reach_dist,
             hero_reach_opt: Some(&hero_reach),
         };
-
-        let mut ro_store = if eff_threads > 1 && effective_iterations >= 600 {
-            if let Some(ref shared) = ctx_ref.shared_nodes {
-                ReadOnlySubgameStore::Shared(shared)
-            } else {
-                ReadOnlySubgameStore::Local(&ctx_ref.nodes)
-            }
-        } else {
-            ReadOnlySubgameStore::Local(&ctx_ref.nodes)
-        };
+        let mut ro_store = ReadOnlySubgameStore::Local(&ctx_ref.nodes);
 
         let mut action_ev_sum = [0.0f64; HOLDEM_NUM_ACTIONS];
         let mut eval_rng = SmallRng::seed_from_u64(seed ^ 0xA5A5_5A5A_1234_5678);
@@ -994,6 +1045,44 @@ struct SubgameRunParams {
     effective_max_depth: u8,
     eff_threads: usize,
     seed: u64,
+}
+
+fn build_exact_convergence_report(
+    action_evs: &[f64; HOLDEM_NUM_ACTIONS],
+    root_probs: &[f64; HOLDEM_NUM_ACTIONS],
+    legal: &[u8],
+    iterations: usize,
+    solve_ms: f64,
+) -> SubgameExploitabilityReport {
+    let mut best_response_ev_chips = f64::NEG_INFINITY;
+    let mut prob_sum = 0.0f64;
+    for &a in legal {
+        let ev = action_evs[a as usize];
+        if ev > best_response_ev_chips {
+            best_response_ev_chips = ev;
+        }
+        prob_sum += root_probs[a as usize].max(0.0);
+    }
+    let mut root_ev_chips = 0.0f64;
+    for &a in legal {
+        let ev = action_evs[a as usize];
+        let w = if prob_sum > 1e-12 {
+            root_probs[a as usize].max(0.0) / prob_sum
+        } else {
+            1.0 / legal.len().max(1) as f64
+        };
+        root_ev_chips += w * ev;
+    }
+    let root_regret_bb =
+        (best_response_ev_chips - root_ev_chips).max(0.0) / BIG_BLIND.max(1) as f64;
+    SubgameExploitabilityReport {
+        root_ev_chips,
+        best_response_ev_chips,
+        root_regret_bb,
+        root_probs: *root_probs,
+        iterations,
+        solve_ms,
+    }
 }
 
 fn compute_subgame_seed(

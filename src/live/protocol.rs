@@ -374,8 +374,10 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
         c.to_call
     };
     let my_posted_bet = c.current_bet.saturating_sub(c.to_call);
-    let is_preflop_4bet_plus =
-        c.round == ROUND_PREFLOP && !is_unopened_or_limped_pf && opp_bet_pf > bb * 5;
+    let is_preflop_4bet_plus = c.round == ROUND_PREFLOP
+        && !is_unopened_or_limped_pf
+        && c.to_call > 0
+        && (opp_bet_pf > bb * 5 || my_posted_bet > bb);
 
     if c.round == ROUND_PREFLOP {
         let amt = if is_unopened_or_limped_pf {
@@ -445,6 +447,7 @@ fn map_raise_action(
 ) -> Option<(String, i32)> {
     let (amt, my_posted_bet) = compute_raise_amount(idx, c);
     let max_total = c.my_chips + my_posted_bet;
+    let reaches_stack = c.my_chips > 0 && amt >= max_total;
     let leaves_tiny_postflop = c.round >= ROUND_FLOP
         && c.my_chips > 0
         && max_total > amt
@@ -453,12 +456,14 @@ fn map_raise_action(
         && c.my_chips > 0
         && c.to_call > 0
         && (amt * 20 >= max_total * 11 || max_total - amt <= c.table_bb * 3);
-    if is_preflop_commit_jam || leaves_tiny_postflop {
-        /* If a raise commits >= 55% preflop or leaves <= 1 BB behind on postflop, jam all-in! */
+    if reaches_stack || is_preflop_commit_jam || leaves_tiny_postflop {
+        /* If a raise reaches stack, commits >= 55% preflop, or leaves <= 1 BB behind on postflop, jam all-in! */
         if let Some(ai) = legal.first_allin_token() {
             return Some((ai.to_string(), 0));
         } else if legal.raise {
             return Some(("raise".to_string(), max_total));
+        } else if legal.bet {
+            return Some(("bet".to_string(), max_total));
         }
     }
     if legal.raise {

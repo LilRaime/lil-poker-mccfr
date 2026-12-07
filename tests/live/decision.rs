@@ -449,4 +449,57 @@ fn test_decision_seat_position_and_pot_odds_bps() {
     let (act, _, tr_utg) = decide_action_traced(&utg_req, &strategy_map, &tracker, None);
     assert_eq!(act, "fold");
     assert!(tr_utg.guard_reasons.contains(GuardId::MultiwayAdapt));
+
+    /* Short-stack Nash push with raise-only legal actions must send exact my_chips + my_posted_bet */
+    let legal_raise_only = legal_list(&["fold", "call", "raise"]);
+    for (cards, bb, my_chips, opp_chips, expected_total) in [
+        ("Ac 5s", 300, 1987, None, 2137),
+        ("Kd 5s", 400, 3593, None, 3793),
+        ("9d Ah", 600, 12_320, Some(3000), 12_620),
+    ] {
+        let sb = bb / 2;
+        let mut push_req = base_req(hole(cards), &[], &legal_raise_only, bb + sb, sb);
+        push_req.big_blind = bb;
+        push_req.current_bet = bb;
+        push_req.my_chips = my_chips;
+        push_req.opp_chips = opp_chips;
+        let (p_act, p_amt, p_tr) = decide_action_traced(&push_req, &strategy_map, &tracker, None);
+        assert_eq!(p_act, "raise", "{cards} at bb={bb}");
+        assert_eq!(p_amt, expected_total, "{cards} at bb={bb}");
+        assert!(
+            p_tr.guard_reasons.contains(GuardId::ShortStackNashPush),
+            "{cards} at bb={bb} reasons={:?}",
+            p_tr.guard_reasons
+        );
+    }
+}
+
+#[test]
+fn test_replay_match_log_str_parses_streets_and_showdowns() {
+    let sample_log = "\
+[MATCH_START] id=test-replay seat=0 blinds=50/100 stack=10000 players=2 seats=[s0:Hero,s1:Villain]
+[GAME] h=1 s=preflop pos=SB hole=4d2s board=- pot=150 call=50 stack=9950 bb=100 b=167 src=bp raw=[3,5,14,48,29,0] act=fold guards=[\"PF_DISCIPLINE_GUARD\"] opp=UNK(50/25) ms=1
+[HAND] h=1 board=- pot=100 win=[s1:+150]
+[OPP] h=2 s=preflop seat=1 act=raise(215) pot=315
+[GAME] h=2 s=preflop pos=BB hole=AcKc board=- pot=315 call=115 stack=9850 bb=100 b=13 src=bp raw=[0,10,20,30,40,0] act=raise(550) guards=[] opp=UNK(100/100) ms=1
+[OPP] h=2 s=preflop seat=1 act=call(335) pot=1100
+[GAME] h=2 s=flop pos=BB hole=AcKc board=Ah7s2c pot=1100 call=0 stack=9350 bb=100 b=50 src=bp raw=[0,10,30,60,0,0] act=raise(550) guards=[] opp=UNK(100/100) ms=1
+[OPP] h=2 s=flop seat=1 act=raise(1650) pot=3300
+[GAME] h=2 s=flop pos=BB hole=AcKc board=Ah7s2c pot=3300 call=1100 stack=8800 bb=100 b=50 src=subgame raw=[0,80,10,10,0,0] act=call guards=[] opp=UNK(100/100) ms=12
+[HAND] h=2 board=Ah7s2cTd3h pot=4400 win=[s0:+4400] sd=[s0:AcKc(Pair),s1:QdJd(High Card)]
+";
+    let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let summary = lil_poker_mccfr::sim::replay_match_log_str(
+        "synthetic.log",
+        sample_log,
+        &strategy_map,
+        None,
+        false,
+        0.70,
+        2026,
+    );
+    assert_eq!(summary.files, 1);
+    assert_eq!(summary.hands, 2);
+    assert_eq!(summary.total_spots, 4);
+    assert_eq!(summary.per_street_total, [2, 2, 0, 0]);
 }

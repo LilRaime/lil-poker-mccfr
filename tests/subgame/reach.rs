@@ -265,6 +265,53 @@ fn test_subgame_reach_aggression_bluff_multiplier() {
         w_aggro > w_neutral * 2.5 && w_neutral > w_nit * 1.8,
         "River bluff air likelihood must scale with opp_aggression: aggro={w_aggro:.5}, neutral={w_neutral:.5}, nit={w_nit:.5}"
     );
+
+    /* Sizing-conditioned showdown tells modulate overbet vs small-bet air weight */
+    let ob_val_dist = OpponentReachDistribution::build(
+        &ReachRequest {
+            opp_overbet_value_rate: Some(0.90),
+            ..reach_req(&rem, &b, 4, Some(0), Some(1))
+        },
+        &history,
+    );
+    let ob_bluff_dist = OpponentReachDistribution::build(
+        &ReachRequest {
+            opp_overbet_value_rate: Some(0.20),
+            ..reach_req(&rem, &b, 4, Some(0), Some(1))
+        },
+        &history,
+    );
+    let w_ob_val_air = combo_weight(&ob_val_dist, air_c1, air_c2);
+    let w_ob_bluff_air = combo_weight(&ob_bluff_dist, air_c1, air_c2);
+    assert!(
+        w_ob_val_air < w_neutral * 0.5 && w_ob_bluff_air > w_neutral * 1.3,
+        "Overbet value tell must shrink air weight ({w_ob_val_air:.5}) while bluff tell expands it ({w_ob_bluff_air:.5}) vs neutral ({w_neutral:.5})"
+    );
+
+    let mut small_hist = [RoundHistory::new(); NUM_ROUNDS];
+    small_hist[0].push(RAISE_MIN);
+    small_hist[0].push(CALL_CHECK);
+    small_hist[3].push(RAISE_MIN);
+    let w_small_neutral = combo_weight(
+        &OpponentReachDistribution::build(&reach_req(&rem, &b, 4, Some(0), Some(1)), &small_hist),
+        air_c1,
+        air_c2,
+    );
+    let w_small_bluff = combo_weight(
+        &OpponentReachDistribution::build(
+            &ReachRequest {
+                opp_small_bet_bluff_rate: Some(0.60),
+                ..reach_req(&rem, &b, 4, Some(0), Some(1))
+            },
+            &small_hist,
+        ),
+        air_c1,
+        air_c2,
+    );
+    assert!(
+        w_small_bluff > w_small_neutral * 1.3,
+        "Small-bet bluff tell must raise small-bet air weight ({w_small_bluff:.5} vs {w_small_neutral:.5})"
+    );
 }
 
 #[test]

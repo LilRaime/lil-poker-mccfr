@@ -203,7 +203,7 @@ pub fn run_holdem_ablation_benchmark(
     ];
 
     println!("============================================================");
-    println!("     🔬  Guard Ablation Study (Identical Seed={seed:?})      ");
+    println!("     Guard Ablation Study (Identical Seed={seed:?})      ");
     println!("============================================================");
     println!(
         "Baseline Gauntlet Avg: {base_avg:+.2} bb/100 | SELF: {base_self:+.2} | OVERBET_AGGRO: {base_ob:+.2}"

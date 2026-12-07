@@ -141,6 +141,32 @@ fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
         calls >= 45,
         "Ks 7d bluff-catcher vs overbet spammer must call frequently, got {calls}/100"
     );
+
+    let pure_subgame_fold: [f64; HOLDEM_NUM_ACTIONS] = [0.95, 0.05, 0.0, 0.0, 0.0, 0.0];
+    let (act_k7_fold, tr_k7_fold) = Spot::post("Ks 7d", "3d 9c 7h Js Jh")
+        .pot(4500, 7500)
+        .stacks(150, 5400)
+        .subgame()
+        .once(&overbet, &pure_subgame_fold, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_k7_fold == FOLD
+            && !tr_k7_fold
+                .guard_reasons
+                .contains(GuardId::OverbetBluffCatch),
+        "95% subgame fold with bluff-catcher must not be overridden by OVERBET_BLUFF_CATCH (act={act_k7_fold}, reasons={:?})",
+        tr_k7_fold.guard_reasons
+    );
+
+    /* Clean dry unpaired River <25 BB bet with middle pair and confident solver continue preserves CALL */
+    let (c_mid, r_mid) = Spot::post("8h 9s", "8d Qc 4h 2s 3d")
+        .pot(1500, 3000)
+        .stacks(100, 8500)
+        .subgame()
+        .sample(&neutral, &CALL_HEAVY_95, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_mid.contains(GuardId::ShoveDefenseFold) && c_mid[CALL_CHECK as usize] >= 35,
+        "Clean dry River middle pair with 5% solver fold must continue (counts: {c_mid:?}, reasons: {r_mid:?})"
+    );
 }
 
 #[test]

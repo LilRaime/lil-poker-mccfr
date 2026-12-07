@@ -130,7 +130,12 @@ pub(super) fn evaluate_policy_best_response(
 }
 
 #[inline]
-fn leaf_policy_propensities(b_base: usize, b_ext: usize, round: u8, pol: usize) -> (f64, f64) {
+pub(super) fn leaf_policy_propensities(
+    b_base: usize,
+    b_ext: usize,
+    round: u8,
+    pol: usize,
+) -> (f64, f64) {
     let (mut bet_p, fold_p): (f64, f64) = if b_base >= BUCKET_TWO_PAIR_MIN {
         match pol {
             POLICY_TIGHT_FOLD => (0.45, 0.10),

@@ -7,10 +7,11 @@ use lil_poker_mccfr::{
     game::{
         config::HOLDEM_NUM_ACTIONS,
         holdem::{
-            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank,
+            RoundHistory, Suit, TexasHoldemGame,
         },
     },
-    sim::OpponentArchetype,
+    sim::{OpponentArchetype, SimHandConfig, simulate_holdem_hand},
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -294,6 +295,40 @@ fn test_observe_blind_level_decay() {
         "Expected soft decay on 2x blind jump (100 -> 200), got total_hands={total}"
     );
     assert!(tracker.pfr_hands <= tracker.vpip_hands && tracker.vpip_hands <= tracker.total_hands);
+
+    /* Sliding window decay beyond 80 hands bounds effective sample and adapts after regime change */
+    let mut reg_tracker = OpponentTracker::new();
+    let sample_board = board("Kd 9c 4h 2s 7d");
+    for i in 0..85 {
+        reg_tracker.record_action_street_detailed(FOLD, 1, true, 0, 200);
+        if i == 0 {
+            reg_tracker.record_showdown_hand_detailed(hole("6h 3c"), &sample_board, true, 100, 300);
+        }
+        reg_tracker.end_hand();
+    }
+    assert!(
+        (68..=80).contains(&reg_tracker.total_hands),
+        "Sliding window must bound total_hands in 68..=80, got {}",
+        reg_tracker.total_hands
+    );
+    assert!(
+        reg_tracker.fold_ratio() > 0.80,
+        "Initial tight-passive window should have high fold ratio"
+    );
+
+    for _ in 0..55 {
+        reg_tracker.record_action_street_detailed(ALL_IN, 1, false, 3000, 300);
+        reg_tracker.record_preflop_positional(true, true, true);
+        reg_tracker.end_hand();
+    }
+    assert!(
+        reg_tracker.tactical_profile().is_known_maniac
+            && reg_tracker.classify_style().0 == OpponentStyle::Maniac,
+        "Sliding window must adapt from Rock to Maniac within 55 hands (vpip={:.2}, pfr={:.2}, raise={:.2})",
+        reg_tracker.vpip_ratio(),
+        reg_tracker.pfr_ratio(),
+        reg_tracker.raise_ratio()
+    );
 }
 
 #[test]
@@ -374,6 +409,44 @@ fn test_showdown_thin_value_pair_not_counted_as_bluff_and_street_profile() {
         tracker.flop_cbet_made <= tracker.flop_cbet_opps
             && tracker.turn_barrel_made <= tracker.turn_barrel_opps
             && tracker.showdown_overbet_value_hands <= tracker.showdown_overbet_hands
+            && tracker.showdown_small_bet_bluffs <= tracker.showdown_small_bet_hands
+    );
+
+    /* Offline simulator populates detailed showdown bet-sizing counters */
+    let mut sim_tracker = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(2026);
+    let hero = [
+        Card::new(Rank::Two, Suit::Spades),
+        Card::new(Rank::Two, Suit::Hearts),
+    ];
+    let opp = [
+        Card::new(Rank::Six, Suit::Clubs),
+        Card::new(Rank::Four, Suit::Diamonds),
+    ];
+    let runout = [
+        Card::new(Rank::Two, Suit::Clubs),
+        Card::new(Rank::Two, Suit::Diamonds),
+        Card::new(Rank::Seven, Suit::Spades),
+        Card::new(Rank::Nine, Suit::Hearts),
+        Card::new(Rank::Jack, Suit::Spades),
+    ];
+    let mut river_base = TexasHoldemGame::new_dealt(hero, opp, &runout);
+    for _ in 0..6 {
+        river_base = river_base.apply_action(CALL_CHECK);
+    }
+    let sim_cfg = SimHandConfig {
+        my_player: 0,
+        opp_archetype: OpponentArchetype::Maniac,
+        ..Default::default()
+    };
+    for _ in 0..60 {
+        let _ = simulate_holdem_hand(river_base, &sim_cfg, &mut sim_tracker, &mut rng);
+    }
+    assert!(
+        sim_tracker.showdown_overbet_hands > 0 && sim_tracker.showdown_small_bet_hands > 0,
+        "Offline simulator must populate detailed showdown sizing-tell counters (overbet={}, small={})",
+        sim_tracker.showdown_overbet_hands,
+        sim_tracker.showdown_small_bet_hands
     );
 }
 

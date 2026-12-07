@@ -3,7 +3,7 @@ use crate::opponent::{
     LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac,
 };
 use lil_poker_mccfr::{
-    cfr::{OpponentTracker, ShortStackRequest},
+    cfr::{GuardId, OpponentTracker, ShortStackRequest},
     game::{
         config::HOLDEM_NUM_ACTIONS,
         holdem::{ALL_IN, CALL_CHECK, FOLD},
@@ -317,6 +317,73 @@ fn test_preflop_deep_and_multiway_shove_defense() {
             "{msg}"
         );
     }
+
+    let mut extreme_shover = make_shove_maniac();
+    for _ in 0..4 {
+        extreme_shover.record_action_street(ALL_IN, 1, false);
+    }
+    for (cards, to_call, pot, my_chips, label) in [
+        (
+            "8h 8s",
+            2500,
+            3000,
+            9000,
+            "25 BB extreme-shover shove with 88",
+        ),
+        (
+            "8h 8s",
+            3600,
+            4100,
+            9000,
+            "36 BB extreme-shover shove with 88",
+        ),
+        ("8h 8s", 4000, 5000, 0, "40 BB extreme-shover shove with 88"),
+        (
+            "Ac Td",
+            4000,
+            5000,
+            9000,
+            "40 BB extreme-shover shove with ATo",
+        ),
+        (
+            "6h 6c",
+            4000,
+            5000,
+            9000,
+            "40 BB extreme-shover shove with 66",
+        ),
+    ] {
+        let (act, tr) = Spot::preflop(cards)
+            .pot(to_call, pot)
+            .stacks(100, my_chips)
+            .once(
+                &extreme_shover,
+                &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+                &legal,
+                &mut rng,
+            );
+        assert!(
+            act == CALL_CHECK && !tr.guard_reasons.contains(GuardId::ShoveDefenseFold),
+            "Must call {label} without ShoveDefenseFold (act={act}, reasons={:?})",
+            tr.guard_reasons
+        );
+    }
+
+    /* Deep 100 BB non-all-in 11 BB 3-bet/4-bet (< 40% of stack, 30.6% pot odds) must not trigger preflop shove fold */
+    let (act_jts, tr_jts) = Spot::preflop("Jh Th")
+        .pot(1100, 2500)
+        .stacks(100, 9750)
+        .once(
+            &tracker,
+            &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+            &LEGAL_FULL,
+            &mut rng,
+        );
+    assert!(
+        act_jts != FOLD && !tr_jts.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Deep 100 BB JTs facing non-all-in 11 BB raise must not force-fold (reasons: {:?})",
+        tr_jts.guard_reasons
+    );
 }
 
 #[test]

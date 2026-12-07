@@ -90,6 +90,17 @@ pub fn decide_action_traced<S: StrategySource + ?Sized>(
     tracker: &OpponentTracker,
     solver_ctx: Option<&mut SubgameContext>,
 ) -> (String, i32, DecisionTrace) {
+    let mut rng = rand::rng();
+    decide_action_traced_with_rng(req, strategy_map, tracker, solver_ctx, &mut rng)
+}
+
+pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
+    req: &LiveDecisionRequest<'_>,
+    strategy_map: &S,
+    tracker: &OpponentTracker,
+    solver_ctx: Option<&mut SubgameContext>,
+    rng: &mut R,
+) -> (String, i32, DecisionTrace) {
     let bb = if req.big_blind > 0 {
         req.big_blind
     } else {
@@ -150,7 +161,6 @@ pub fn decide_action_traced<S: StrategySource + ?Sized>(
         },
     );
 
-    let mut rng = rand::rng();
     let (chosen_u8, trace) = tracker.select_action_traced(
         &PolicyRequest {
             raw_probs: &raw_probs,
@@ -170,7 +180,7 @@ pub fn decide_action_traced<S: StrategySource + ?Sized>(
             my_player: Some(state.my_player),
             history: Some(state.history),
         },
-        &mut rng,
+        rng,
     );
     let chosen_idx = chosen_u8 as usize;
 

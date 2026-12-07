@@ -11,7 +11,9 @@ use crate::{
         },
     },
     game::{
-        config::{ALL_IN, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP},
+        config::{
+            ALL_IN, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP, ROUND_RIVER,
+        },
         holdem::{ALL_52_CARDS, Card, RoundHistory, fill_legal_actions_buf},
     },
 };
@@ -68,7 +70,7 @@ fn apply_safe_resolving(
     iter_ctx: &SubgameIterContext<'_>,
     to_call: i32,
     legal: &[u8],
-    is_exact_river: bool,
+    is_exact_solve: bool,
 ) -> [f64; HOLDEM_NUM_ACTIONS] {
     /* Safe Resolving (Burch et al. 2014): blend solved policy with robust GTO fallback bounds */
     let current_bucket = postflop_equity_bucket(iter_ctx.hole, iter_ctx.board);
@@ -86,17 +88,29 @@ fn apply_safe_resolving(
             }
         }
     }
-    let (solved_w, fb_w) = if is_exact_river {
-        if is_air_or_board_pair {
-            if to_call == 0 {
-                (0.85, 0.15)
-            } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
-                (0.96, 0.04)
+    let (solved_w, fb_w) = if is_exact_solve {
+        if round == ROUND_RIVER {
+            if is_air_or_board_pair {
+                if to_call == 0 {
+                    (0.85, 0.15)
+                } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
+                    (0.96, 0.04)
+                } else {
+                    (0.75, 0.25)
+                }
             } else {
+                (0.95, 0.05)
+            }
+        } else if is_air_or_board_pair {
+            if to_call == 0 {
                 (0.75, 0.25)
+            } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
+                (0.92, 0.08)
+            } else {
+                (0.70, 0.30)
             }
         } else {
-            (0.95, 0.05)
+            (0.90, 0.10)
         }
     } else if is_air_or_board_pair {
         if to_call == 0 {
@@ -152,7 +166,7 @@ pub(super) fn finalize_root_strategy(
     to_call: i32,
     pot: i32,
     legal: &[u8],
-    is_exact_river: bool,
+    is_exact_solve: bool,
 ) -> [f64; HOLDEM_NUM_ACTIONS] {
     let fallback = if let Some(bp) = blueprint_root_opt {
         *bp
@@ -169,7 +183,7 @@ pub(super) fn finalize_root_strategy(
     };
 
     if let Some(solved) = solved_strategy {
-        apply_safe_resolving(solved, &fallback, iter_ctx, to_call, legal, is_exact_river)
+        apply_safe_resolving(solved, &fallback, iter_ctx, to_call, legal, is_exact_solve)
     } else {
         fallback
     }
@@ -211,6 +225,8 @@ where
             opp_vpip: req.opp_vpip,
             opp_pfr: req.opp_pfr,
             opp_aggression: req.opp_aggression,
+            opp_overbet_value_rate: req.opp_profile.and_then(|p| p.overbet_value_rate),
+            opp_small_bet_bluff_rate: req.opp_profile.and_then(|p| p.small_bet_bluff_rate),
         },
         history,
         strategy_source,
@@ -223,9 +239,7 @@ where
             round: req.round,
             target_player: Some(req.my_player),
             active_player: Some(req.my_player),
-            opp_vpip: None,
-            opp_pfr: None,
-            opp_aggression: None,
+            ..Default::default()
         },
         history,
         strategy_source,
