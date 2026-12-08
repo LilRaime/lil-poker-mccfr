@@ -3,7 +3,8 @@ use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{
-    action_idx, first_action_idx, force_action, force_fold_min, split_mass_between, zero_and_sum,
+    action_idx, first_action_idx, force_action, force_fold_min, shift_action_to,
+    shift_where_to_check_floor, split_mass_between, split_mass_with_small_raise, zero_and_sum,
 };
 use crate::{
     cfr::abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
@@ -48,26 +49,12 @@ impl OpponentTracker {
             && (ctx.bucket <= 117 || matches!(ctx.bucket, 125 | 134 | 141 | 148 | 154 | 159 | 163));
 
         if ctx.to_call == 0 && pf_tier >= 6 && !allow_hu_bb_tier6_iso {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-            if shifted > 0.0 {
+            if shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.95) {
                 reasons.insert(GuardId::PfDisciplineGuard);
-            }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                let new_c = (probs[c_i] + shifted).max(0.95);
-                if new_c > probs[c_i] {
-                    reasons.insert(GuardId::PfDisciplineGuard);
-                }
-                probs[c_i] = new_c;
             }
             true
         } else if short_nash_call_ok {
-            if let Some(f_i) = action_idx(ctx.legal_actions, FOLD) {
-                let f_w = probs[f_i];
-                probs[f_i] = 0.0;
-                if let Some(c_i) = first_action_idx(ctx.legal_actions, &[CALL_CHECK, ALL_IN]) {
-                    probs[c_i] += f_w;
-                }
-            }
+            shift_action_to(probs, ctx.legal_actions, FOLD, &[CALL_CHECK, ALL_IN]);
             true
         } else if is_sb_open
             && !ctx.profile.is_tight_passive_bb
@@ -409,37 +396,26 @@ impl OpponentTracker {
         if ctx.eff_stack_bb > 20
             && (ctx.to_call <= ctx.bb
                 || (ctx.to_call <= ctx.bb * 4 && (ctx.bucket >= 3 || ctx.active_opponents >= 2)))
-            && let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
         {
-            let s = probs[ai_i];
-            if s > 0.0 {
-                probs[ai_i] = 0.0;
-                if let Some(t_i) =
-                    first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-                {
-                    probs[t_i] += s;
-                }
-            }
+            shift_action_to(
+                probs,
+                ctx.legal_actions,
+                ALL_IN,
+                &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+            );
         }
         if ctx.eff_stack_bb > 20
             && !ctx.is_allin_call
             && (pf_tier >= 4
                 || (pf_tier >= 3
                     && (ctx.profile.is_known_maniac || ctx.profile.is_extreme_shove_bot)))
-            && let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
         {
-            let s = probs[ai_i];
-            if s > 0.0 {
-                probs[ai_i] = 0.0;
-                let target = if ctx.pot_odds <= 0.34 && pf_tier <= 4 {
-                    CALL_CHECK
-                } else {
-                    FOLD
-                };
-                if let Some(t_i) = first_action_idx(ctx.legal_actions, &[target, CALL_CHECK]) {
-                    probs[t_i] += s;
-                }
-            }
+            let target = if ctx.pot_odds <= 0.34 && pf_tier <= 4 {
+                CALL_CHECK
+            } else {
+                FOLD
+            };
+            shift_action_to(probs, ctx.legal_actions, ALL_IN, &[target, CALL_CHECK]);
         }
     }
 
@@ -460,14 +436,7 @@ impl OpponentTracker {
             if s > 0.0 {
                 reasons.insert(GuardId::PfDisciplineGuard);
                 probs[hp_i] = 0.0;
-                let small_raise =
-                    first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN])
-                        .map(|i| ctx.legal_actions[i]);
-                if let Some(ra) = small_raise {
-                    split_mass_between(probs, ctx.legal_actions, s, ra, CALL_CHECK, 0.50);
-                } else if let Some(ci) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                    probs[ci] += s;
-                }
+                split_mass_with_small_raise(probs, ctx.legal_actions, s, 0.50);
             }
         }
         if ctx.eff_stack_bb > 35
@@ -496,18 +465,16 @@ impl OpponentTracker {
             && !ctx.is_preflop_commit_call
             && ctx.to_call > ctx.bb * 4
             && pf_tier >= 3
-            && let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
         {
-            let s = probs[ai_i];
-            if s > 0.0 {
+            let fallback = if pf_tier >= 7 { FOLD } else { CALL_CHECK };
+            if shift_action_to(
+                probs,
+                ctx.legal_actions,
+                ALL_IN,
+                &[fallback, CALL_CHECK, FOLD],
+            ) > 0.0
+            {
                 reasons.insert(GuardId::PfDisciplineGuard);
-                probs[ai_i] = 0.0;
-                let fallback = if pf_tier >= 7 { FOLD } else { CALL_CHECK };
-                if let Some(t_i) =
-                    first_action_idx(ctx.legal_actions, &[fallback, CALL_CHECK, FOLD])
-                {
-                    probs[t_i] += s;
-                }
             }
         }
         if !ctx.is_allin_call

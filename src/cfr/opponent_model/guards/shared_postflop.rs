@@ -2,7 +2,7 @@
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, first_action_idx, force_action, zero_and_sum};
+use super::helpers::{action_idx, force_action, shift_where_to, shift_where_to_check_floor};
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
@@ -141,6 +141,180 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_draw_odds_fold(
     }
 }
 
+fn cap_free_board_flush_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
+    let mut changed = false;
+    if ctx.is_four_flush_board && ctx.bucket <= BUCKET_SECOND_NUT_FLUSH {
+        let targets: &[u8] = if ctx.bucket >= BUCKET_FLUSH_MIN {
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
+        } else {
+            &[CALL_CHECK]
+        };
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| {
+                a == RAISE_HALF_POT
+                    || a == ALL_IN
+                    || (a >= RAISE_MIN && ctx.bucket < BUCKET_FLUSH_MIN)
+            },
+            targets,
+        );
+    }
+    if ctx.round == ROUND_TURN
+        && ctx.is_three_flush
+        && ctx.bucket >= BUCKET_WEAK_PAIR_MIN
+        && ctx.bucket < BUCKET_TRIPS_MIN
+    {
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| a == RAISE_HALF_POT || a == ALL_IN,
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+        );
+    }
+    changed
+}
+
+fn cap_free_turn_river_air_bluffs(
+    tracker: &OpponentTracker,
+    probs: &mut [f64],
+    ctx: &GuardContext<'_>,
+) -> bool {
+    let pb = ctx.post_bucket;
+    let mut changed = false;
+    if let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
+        && probs[hp_i] > 0.0
+    {
+        probs[hp_i] = 0.0;
+        changed = true;
+    }
+    let allow_clean_hu_river_stab = ctx.round == ROUND_RIVER
+        && ctx.active_opponents == 1
+        && !ctx.is_paired_board
+        && !ctx.is_three_flush
+        && !ctx.is_four_board_danger
+        && !ctx.profile.is_passive_station
+        && !ctx.profile.is_sticky_caller
+        && pb.is_pure_rag_air();
+    let allow_clean_hu_turn_barrel = ctx.round == ROUND_TURN
+        && ctx.active_opponents == 1
+        && !pb.is_high_card()
+        && !ctx.profile.is_passive_station
+        && !ctx.profile.is_sticky_caller
+        && !ctx.is_three_flush
+        && !ctx.is_four_board_danger;
+    let air_pot_cap = if allow_clean_hu_river_stab {
+        ctx.bb * 16
+    } else if allow_clean_hu_turn_barrel {
+        ctx.bb * 10
+    } else if pb.is_high_card() {
+        ctx.bb * 8
+    } else {
+        ctx.bb * 18
+    };
+    let confirmed_street_overfolder = ctx.active_opponents == 1
+        && !ctx.is_three_flush
+        && !ctx.is_four_board_danger
+        && !ctx.profile.is_passive_station
+        && !ctx.profile.is_sticky_caller
+        && ((ctx.round == ROUND_TURN
+            && tracker.turn_cbet_faced >= 4
+            && tracker.smoothed_turn_fold_to_cbet() >= 0.52)
+            || (ctx.round == ROUND_RIVER
+                && !ctx.is_paired_board
+                && tracker.river_bet_faced >= 4
+                && tracker.smoothed_river_fold_to_bet() >= 0.52));
+    let should_cap_bluff = (ctx.profile.is_passive_station
+        || ctx.profile.is_sticky_caller
+        || ctx.active_opponents >= 2
+        || ctx.pot >= air_pot_cap
+        || (ctx.is_three_flush && pb.is_air_or_weak_draw()))
+        && !confirmed_street_overfolder
+        && !ctx.has_river_nut_blocker;
+    if should_cap_bluff {
+        changed |= shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.95);
+    }
+    changed
+}
+
+fn cap_free_turn_draw_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
+    let mut changed = false;
+    if ctx.post_bucket.as_u8() < PostflopBucket::FLUSH_OESD_DRAW_MIN
+        && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot)
+    {
+        let targets: &[u8] = if ctx.profile.is_known_maniac
+            || ctx.profile.is_passive_station
+            || ctx.active_opponents >= 2
+        {
+            &[CALL_CHECK]
+        } else {
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
+        };
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| a == RAISE_HALF_POT || a == ALL_IN,
+            targets,
+        );
+    }
+    if !ctx.from_subgame && (ctx.profile.is_passive_station || ctx.active_opponents >= 2) {
+        if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
+            && probs[ai_i] > 0.0
+        {
+            probs[ai_i] = 0.0;
+            changed = true;
+        }
+        if ctx.profile.is_passive_station && ctx.is_three_flush {
+            changed |=
+                shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.90);
+        }
+    }
+    changed
+}
+
+fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
+    let pb = ctx.post_bucket;
+    let mut changed = false;
+    if !ctx.profile.is_passive_station {
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| {
+                a == RAISE_HALF_POT
+                    || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
+            },
+            &[RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
+        );
+    }
+    let danger_pair_pot_cap = if ctx.from_subgame {
+        ctx.bb * 5
+    } else {
+        ctx.bb * 8
+    };
+    if pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, PostflopBucket::MID_PAIR_REDRAW)
+        && !(ctx.profile.is_passive_station
+            && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
+            && !ctx.is_three_flush)
+        && ((ctx.round == ROUND_RIVER
+            && ctx.pot >= danger_pair_pot_cap
+            && (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
+                || ctx.is_paired_board
+                || ctx.is_three_flush
+                || ctx.is_four_board_danger))
+            || (ctx.round == ROUND_TURN
+                && (ctx.pot >= ctx.bb * 12
+                    || (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
+                        && ctx.pot >= ctx.bb * 8)
+                    || (ctx.pot >= danger_pair_pot_cap
+                        && (ctx.is_paired_board
+                            || ctx.is_three_flush
+                            || ctx.is_four_board_danger)))))
+    {
+        changed |= shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.95);
+    }
+    changed
+}
+
 /** Shared Turn/River free pot-control and weak-pair overbet-strip rules (`to_call == 0`). */
 pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
     tracker: &OpponentTracker,
@@ -155,243 +329,42 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
         return;
     }
     let pb = ctx.post_bucket;
-    let mut changed = false;
-    if ctx.is_four_flush_board && ctx.bucket <= BUCKET_SECOND_NUT_FLUSH {
-        let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || a == ALL_IN || (a >= RAISE_MIN && ctx.bucket < BUCKET_FLUSH_MIN)
-        });
-        if oversized > 0.0 {
-            changed = true;
-            let target = if ctx.bucket >= BUCKET_FLUSH_MIN {
-                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-            } else {
-                action_idx(ctx.legal_actions, CALL_CHECK)
-            };
-            if let Some(t_i) = target {
-                probs[t_i] += oversized;
-            }
-        }
-    }
-    if ctx.round == ROUND_TURN
-        && ctx.is_three_flush
-        && ctx.bucket >= BUCKET_WEAK_PAIR_MIN
-        && ctx.bucket < BUCKET_TRIPS_MIN
-    {
-        let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || a == ALL_IN
-        });
-        if oversized > 0.0 {
-            changed = true;
-            if let Some(t_i) =
-                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-            {
-                probs[t_i] += oversized;
-            }
-        }
-    }
+    let mut changed = cap_free_board_flush_overbets(probs, ctx);
     if ctx.from_subgame
         && ctx.is_four_straight_board
         && !ctx.is_four_flush_board
         && ctx.bucket >= BUCKET_TWO_PAIR_MIN
         && ctx.bucket < BUCKET_STRAIGHT_MIN
     {
-        let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || a == ALL_IN
-        });
-        if oversized > 0.0 {
-            changed = true;
-            if let Some(t_i) =
-                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-            {
-                probs[t_i] += oversized;
-            }
-        }
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| a == RAISE_HALF_POT || a == ALL_IN,
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+        );
     } else if ctx.is_four_board_danger && ctx.bucket < BUCKET_STRAIGHT_MIN {
-        let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-        if shifted > 0.0 {
-            changed = true;
-        }
-        if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-            let new_c = (probs[c_i] + shifted).max(0.95);
-            if new_c > probs[c_i] {
-                changed = true;
-            }
-            probs[c_i] = new_c;
-        }
+        changed |= shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.95);
     } else if (pb.is_air_or_weak_draw() || (ctx.round == ROUND_RIVER && pb.is_unpaired()))
         && !(ctx.from_subgame && ctx.has_river_nut_blocker)
     {
-        if let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
-            && probs[hp_i] > 0.0
-        {
-            probs[hp_i] = 0.0;
-            changed = true;
-        }
-        let allow_clean_hu_river_stab = ctx.round == ROUND_RIVER
-            && ctx.active_opponents == 1
-            && !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger
-            && !ctx.profile.is_passive_station
-            && !ctx.profile.is_sticky_caller
-            && pb.is_pure_rag_air();
-        let allow_clean_hu_turn_barrel = ctx.round == ROUND_TURN
-            && ctx.active_opponents == 1
-            && !pb.is_high_card()
-            && !ctx.profile.is_passive_station
-            && !ctx.profile.is_sticky_caller
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger;
-        let air_pot_cap = if allow_clean_hu_river_stab {
-            ctx.bb * 16
-        } else if allow_clean_hu_turn_barrel {
-            ctx.bb * 10
-        } else if pb.is_high_card() {
-            ctx.bb * 8
-        } else {
-            ctx.bb * 18
-        };
-        let confirmed_street_overfolder = ctx.active_opponents == 1
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger
-            && !ctx.profile.is_passive_station
-            && !ctx.profile.is_sticky_caller
-            && ((ctx.round == ROUND_TURN
-                && tracker.turn_cbet_faced >= 4
-                && tracker.smoothed_turn_fold_to_cbet() >= 0.52)
-                || (ctx.round == ROUND_RIVER
-                    && !ctx.is_paired_board
-                    && tracker.river_bet_faced >= 4
-                    && tracker.smoothed_river_fold_to_bet() >= 0.52));
-        let should_cap_bluff = (ctx.profile.is_passive_station
-            || ctx.profile.is_sticky_caller
-            || ctx.active_opponents >= 2
-            || ctx.pot >= air_pot_cap
-            || (ctx.is_three_flush && pb.is_air_or_weak_draw()))
-            && !confirmed_street_overfolder
-            && !ctx.has_river_nut_blocker;
-        if should_cap_bluff {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-            if shifted > 0.0 {
-                changed = true;
-            }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                let new_c = (probs[c_i] + shifted).max(0.95);
-                if new_c > probs[c_i] {
-                    changed = true;
-                }
-                probs[c_i] = new_c;
-            }
-        }
+        changed |= cap_free_turn_river_air_bluffs(tracker, probs, ctx);
     } else if ctx.round == ROUND_TURN && pb.is_strong_draw() {
-        if pb.as_u8() < PostflopBucket::FLUSH_OESD_DRAW_MIN
-            && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot)
-        {
-            let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-                a == RAISE_HALF_POT || a == ALL_IN
-            });
-            if oversized > 0.0 {
-                changed = true;
-                let target = if ctx.profile.is_known_maniac
-                    || ctx.profile.is_passive_station
-                    || ctx.active_opponents >= 2
-                {
-                    action_idx(ctx.legal_actions, CALL_CHECK)
-                } else {
-                    first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-                };
-                if let Some(t_i) = target {
-                    probs[t_i] += oversized;
-                }
-            }
-        }
-        if !ctx.from_subgame && (ctx.profile.is_passive_station || ctx.active_opponents >= 2) {
-            if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
-                && probs[ai_i] > 0.0
-            {
-                probs[ai_i] = 0.0;
-                changed = true;
-            }
-            if ctx.profile.is_passive_station && ctx.is_three_flush {
-                let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-                if shifted > 0.0 {
-                    changed = true;
-                }
-                if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                    let new_c = (probs[c_i] + shifted).max(0.90);
-                    if new_c > probs[c_i] {
-                        changed = true;
-                    }
-                    probs[c_i] = new_c;
-                }
-            }
-        }
+        changed |= cap_free_turn_draw_overbets(probs, ctx);
     } else if pb.is_weak_or_mid_pair() {
-        if !ctx.profile.is_passive_station {
-            let overbet_w = zero_and_sum(probs, ctx.legal_actions, |a| {
-                a == RAISE_HALF_POT
-                    || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
-            });
-            if overbet_w > 0.0 {
-                changed = true;
-                if let Some(t_i) =
-                    first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK])
-                {
-                    probs[t_i] += overbet_w;
-                }
-            }
-        }
-        let danger_pair_pot_cap = if ctx.from_subgame {
-            ctx.bb * 5
-        } else {
-            ctx.bb * 8
-        };
-        if pb.in_range(BUCKET_WEAK_PAIR_MIN as u8, PostflopBucket::MID_PAIR_REDRAW)
-            && !(ctx.profile.is_passive_station
-                && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
-                && !ctx.is_three_flush)
-            && ((ctx.round == ROUND_RIVER
-                && ctx.pot >= danger_pair_pot_cap
-                && (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
-                    || ctx.is_paired_board
-                    || ctx.is_three_flush
-                    || ctx.is_four_board_danger))
-                || (ctx.round == ROUND_TURN
-                    && (ctx.pot >= ctx.bb * 12
-                        || (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
-                            && ctx.pot >= ctx.bb * 8)
-                        || (ctx.pot >= danger_pair_pot_cap
-                            && (ctx.is_paired_board
-                                || ctx.is_three_flush
-                                || ctx.is_four_board_danger)))))
-        {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-            if shifted > 0.0 {
-                changed = true;
-            }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                let new_c = (probs[c_i] + shifted).max(0.95);
-                if new_c > probs[c_i] {
-                    changed = true;
-                }
-                probs[c_i] = new_c;
-            }
-        }
+        changed |= cap_free_weak_or_mid_pair_bets(probs, ctx);
     } else if ctx.round == ROUND_TURN
         && pb.in_range(BUCKET_TOP_PAIR_MIN as u8, PostflopBucket::DRY_WEAK_TOP_PAIR)
         && !ctx.profile.is_passive_station
     {
-        let overbet_w = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
-        });
-        if overbet_w > 0.0 {
-            changed = true;
-            if let Some(t_i) =
-                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
-            {
-                probs[t_i] += overbet_w;
-            }
-        }
+        changed |= shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| {
+                a == RAISE_HALF_POT
+                    || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
+            },
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+        );
     }
     if changed {
         reasons.insert(GuardId::PostPotControlCap);

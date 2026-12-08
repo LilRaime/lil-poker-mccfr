@@ -279,18 +279,6 @@ fn compute_bot_raw_probs(
         && (game.round >= ROUND_TURN
             || (game.round == ROUND_FLOP && pot >= cfg.subgame_flop_trigger_pot));
     let raw_probs = if used_subgame {
-        let obs_vpip = if opp_tracker.total_hands >= 6 || opp_tracker.is_overbet_bluffer() {
-            Some(opp_tracker.vpip_ratio())
-        } else {
-            None
-        };
-        let obs_pfr = if opp_tracker.is_overbet_bluffer() {
-            Some(opp_tracker.pfr_ratio().max(0.50))
-        } else if opp_tracker.total_hands >= 6 {
-            Some(opp_tracker.pfr_ratio())
-        } else {
-            None
-        };
         let subgame_contribs = if initial_chips != STACK_SIZE {
             let scale = STACK_SIZE as f64 / initial_chips.max(1) as f64;
             [
@@ -309,24 +297,18 @@ fn compute_bot_raw_probs(
             default_solver = SubgameSolver::default();
             &default_solver
         };
+        let req = SubgameRequest {
+            hole: game.hole[cfg.my_player],
+            board: &game.board,
+            round: game.round,
+            my_player: cfg.my_player,
+            contributions: subgame_contribs,
+            raises_this_round: game.raises_this_round,
+            ..Default::default()
+        }
+        .with_tracker(opp_tracker);
         subgame_solver
-            .solve_with_source_arr(
-                &SubgameRequest {
-                    hole: game.hole[cfg.my_player],
-                    board: &game.board,
-                    round: game.round,
-                    my_player: cfg.my_player,
-                    contributions: subgame_contribs,
-                    raises_this_round: game.raises_this_round,
-                    opp_vpip: obs_vpip,
-                    opp_pfr: obs_pfr,
-                    opp_aggression: opp_tracker.subgame_bluff_multiplier(),
-                    opp_profile: opp_tracker.subgame_street_profile(),
-                },
-                &game.history,
-                cfg.strategy,
-                Some(subgame_ctx),
-            )
+            .solve_with_source_arr(&req, &game.history, cfg.strategy, Some(subgame_ctx))
             .to_vec()
     } else if let Some(strat) = cfg.strategy {
         let eff_stack_bb = (initial_chips / BIG_BLIND.max(1)).max(1);

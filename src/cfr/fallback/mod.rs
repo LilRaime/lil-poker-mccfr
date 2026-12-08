@@ -4,6 +4,7 @@
 
 pub mod heuristic;
 pub mod index;
+pub mod lookup;
 
 use std::collections::HashMap;
 
@@ -11,11 +12,13 @@ use crate::game::config::HOLDEM_NUM_ACTIONS;
 
 pub use heuristic::{
     FallbackRequest, get_holdem_fallback_strategy, get_postflop_fallback_by_bucket,
+};
+pub use index::{StrategyIndexBuilder, StrategyLookupIndex};
+pub use lookup::{
     lookup_strategy_hierarchical, lookup_strategy_hierarchical_owned,
     lookup_strategy_hierarchical_owned_with_stack, lookup_strategy_hierarchical_with_stack,
     lookup_strategy_stack_interpolated,
 };
-pub use index::{StrategyIndexBuilder, StrategyLookupIndex};
 
 /** Action-probability slice conversion for strategy storage values (`[f64; 6]`, `[f32; 6]`, `Vec<f64>`). */
 pub trait StrategyProbSlice {

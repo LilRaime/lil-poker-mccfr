@@ -176,6 +176,17 @@ impl OpponentTracker {
         high_postflop_overbet || high_river_overbet || early_overbet_burst
     }
 
+    /** Observed opponent VPIP/PFR pair supplied to `SubgameSolver` reach priors. */
+    pub fn observed_subgame_vpip_pfr(&self) -> (Option<f64>, Option<f64>) {
+        if self.is_overbet_bluffer() {
+            (Some(self.vpip_ratio()), Some(self.pfr_ratio().max(0.50)))
+        } else if self.total_hands >= 6 {
+            (Some(self.vpip_ratio()), Some(self.pfr_ratio()))
+        } else {
+            (None, None)
+        }
+    }
+
     /** Opponent bluff-density multiplier passed to `SubgameSolver` reach likelihoods. */
     pub fn subgame_bluff_multiplier(&self) -> Option<f64> {
         if !self.exploit_enabled {

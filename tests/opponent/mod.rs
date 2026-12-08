@@ -55,6 +55,7 @@ pub(crate) struct Spot {
     pub table_bb: i32,
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
+    pub seat_position: Option<u8>,
     pub from_subgame: bool,
 }
 
@@ -73,6 +74,7 @@ impl Spot {
             table_bb: 100,
             my_chips: 0,
             opp_chips: None,
+            seat_position: None,
             from_subgame: false,
         }
     }
@@ -97,6 +99,7 @@ impl Spot {
             table_bb: 100,
             my_chips: 0,
             opp_chips: None,
+            seat_position: None,
             from_subgame: false,
         }
     }
@@ -113,6 +116,7 @@ impl Spot {
             table_bb: 100,
             my_chips: 0,
             opp_chips: None,
+            seat_position: None,
             from_subgame: false,
         }
     }
@@ -136,6 +140,11 @@ impl Spot {
 
     pub(crate) fn active(mut self, n: usize) -> Self {
         self.active_opponents = n;
+        self
+    }
+
+    pub(crate) fn seat(mut self, seat: u8) -> Self {
+        self.seat_position = Some(seat);
         self
     }
 
@@ -166,6 +175,7 @@ impl Spot {
                 table_bb: self.table_bb,
                 my_chips: self.my_chips,
                 opp_chips: self.opp_chips,
+                seat_position: self.seat_position,
                 from_subgame: self.from_subgame,
                 ..Default::default()
             },

@@ -1,15 +1,21 @@
 /*!
- * Shared Deterministic Vectorized CFR+ Primitives for Exact River, Turn, and Flop Solvers.
+ * Shared Deterministic Range Clustering, Action-Tree Filtering, and Blocker Math
+ * for Exact River, Turn, and Flop Solvers.
  */
 
+use super::reach::OpponentReachDistribution;
+use super::solver::{OppStreetProfile, SubgameIterContext};
 use super::traversal::{compute_opponent_node_lock_multipliers, filter_subgame_legal_actions_buf};
 use crate::{
-    cfr::fallback::get_postflop_fallback_by_bucket,
+    cfr::{
+        abstraction::postflop_equity_bucket_with_score, fallback::get_postflop_fallback_by_bucket,
+    },
     game::{
         config::{
-            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_CARDS_DECK, NUM_RANKS, NUM_SUITS, RAISE_MIN,
+            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_CARDS_DECK, NUM_RANKS, NUM_SUITS,
+            RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
         },
-        holdem::{Card, Rank, TexasHoldemGame},
+        holdem::{Board, Card, DeckRemaining, Rank, TexasHoldemGame, evaluate_7cards},
     },
 };
 
@@ -26,6 +32,22 @@ pub(super) struct ExactSolveResult {
 /** Packed `(score, card0_id, card1_id, norm_weight)` entry for $O(|H|+|O|)$ blocker-aware sweeps. */
 pub(super) type ScoredCardCombo = (u64, u8, u8, f64);
 
+/** Street-level quantile bucket holding normalized member hole combos. */
+pub(super) struct RangeBucket {
+    pub base_bucket: u8,
+    pub combos: Vec<([Card; 2], f64)>,
+}
+
+/** Clustered Turn or Flop ranges with Hero's exact hand isolated in slot 0. */
+pub(super) struct ClusteredStreetRanges {
+    pub hero_buckets: Vec<RangeBucket>,
+    pub opp_buckets: Vec<RangeBucket>,
+    pub hero_bases: Vec<u8>,
+    pub opp_bases: Vec<u8>,
+    pub hero_reach_init: Vec<f64>,
+    pub opp_reach_init: Vec<f64>,
+}
+
 #[inline(always)]
 pub(super) fn card_id(c: Card) -> u8 {
     (c.rank as u8) * (NUM_SUITS as u8) + (c.suit as u8)
@@ -36,47 +58,183 @@ pub(super) fn same_hole_cards(a: [Card; 2], b: [Card; 2]) -> bool {
     (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
 }
 
-pub(super) struct DepthFrame {
-    pub(super) cur_hero_reach: Vec<f64>,
-    pub(super) cur_opp_reach: Vec<f64>,
-    pub(super) ret_ev: Vec<f64>,
-    pub(super) child_evs: [Vec<f64>; HOLDEM_NUM_ACTIONS],
-    pub(super) node_strats: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
-}
-
-impl DepthFrame {
-    fn new(h_len: usize, o_len: usize) -> Self {
-        let max_len = h_len.max(o_len);
-        Self {
-            cur_hero_reach: vec![0.0; h_len],
-            cur_opp_reach: vec![0.0; o_len],
-            ret_ev: vec![0.0; max_len],
-            child_evs: std::array::from_fn(|_| vec![0.0; max_len]),
-            node_strats: vec![[0.0; HOLDEM_NUM_ACTIONS]; max_len],
+fn finalize_range_bucket(group: &[(u8, u64, [Card; 2], f64)]) -> (RangeBucket, f64) {
+    let mut combos = Vec::with_capacity(group.len());
+    let mut best_base = group[0].0;
+    let mut best_w = -1.0f64;
+    let mut total_w = 0.0f64;
+    for &(base, _, combo, w) in group {
+        combos.push((combo, w));
+        total_w += w;
+        if w > best_w {
+            best_w = w;
+            best_base = base;
         }
     }
+    let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
+    for (_, w) in &mut combos {
+        *w *= inv;
+    }
+    (
+        RangeBucket {
+            base_bucket: best_base,
+            combos,
+        },
+        total_w,
+    )
 }
 
-pub(super) struct SolverWorkspace {
-    pub(super) frames: Vec<DepthFrame>,
-    h_len: usize,
-    o_len: usize,
-}
+fn cluster_range_quantiles(
+    mut entries: Vec<(u8, u64, [Card; 2], f64)>,
+    max_buckets: usize,
+) -> (Vec<RangeBucket>, Vec<f64>) {
+    if entries.is_empty() || max_buckets == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    entries.sort_unstable_by_key(|&(base, score, _, _)| (base, score));
 
-impl SolverWorkspace {
-    pub(super) fn new(h_len: usize, o_len: usize) -> Self {
-        let frames = (0..12).map(|_| DepthFrame::new(h_len, o_len)).collect();
-        Self {
-            frames,
-            h_len,
-            o_len,
+    let total_w: f64 = entries.iter().map(|e| e.3).sum();
+    let target_w = (total_w / max_buckets as f64).max(1e-15);
+    let mut buckets = Vec::with_capacity(max_buckets);
+    let mut weights = Vec::with_capacity(max_buckets);
+
+    let mut start = 0usize;
+    let mut cur_w = 0.0f64;
+    for idx in 0..entries.len() {
+        cur_w += entries[idx].3;
+        let is_last = idx + 1 == entries.len();
+        let next_same_group = !is_last
+            && (entries[idx + 1].0, entries[idx + 1].1) == (entries[idx].0, entries[idx].1);
+        let can_split = buckets.len() + 1 < max_buckets;
+        if is_last || (!next_same_group && cur_w >= target_w && can_split) {
+            let (b, bw) = finalize_range_bucket(&entries[start..=idx]);
+            buckets.push(b);
+            weights.push(bw);
+            start = idx + 1;
+            cur_w = 0.0;
         }
     }
+    (buckets, weights)
+}
 
-    pub(super) fn ensure_depth(&mut self, depth: usize) {
-        while self.frames.len() <= depth {
-            self.frames.push(DepthFrame::new(self.h_len, self.o_len));
+pub(super) fn build_clustered_street_ranges(
+    hole: [Card; 2],
+    board: &[Card],
+    opp_dist: &OpponentReachDistribution,
+    hero_dist: &OpponentReachDistribution,
+    max_buckets: usize,
+) -> Option<ClusteredStreetRanges> {
+    let mut opp_entries = Vec::with_capacity(opp_dist.combos.len());
+    for (&combo, &w) in opp_dist.combos.iter().zip(opp_dist.weights.iter()) {
+        if !w.is_finite() || w <= 1e-12 {
+            continue;
         }
+        let score = evaluate_7cards(&combo, board);
+        let base = postflop_equity_bucket_with_score(&combo, board, score) as u8;
+        opp_entries.push((base, score, combo, w));
+    }
+    let (opp_buckets, mut opp_reach_init) = cluster_range_quantiles(opp_entries, max_buckets);
+    let opp_total: f64 = opp_reach_init.iter().sum();
+    if opp_buckets.is_empty() || opp_total <= 1e-12 {
+        return None;
+    }
+    let inv_opp = 1.0 / opp_total;
+    for w in &mut opp_reach_init {
+        *w *= inv_opp;
+    }
+
+    let hero_score = evaluate_7cards(&hole, board);
+    let hero_base = postflop_equity_bucket_with_score(&hole, board, hero_score) as u8;
+    let mut exact_hole_w = 0.0f64;
+    let mut hero_entries = Vec::with_capacity(hero_dist.combos.len());
+    for (&combo, &w) in hero_dist.combos.iter().zip(hero_dist.weights.iter()) {
+        if !w.is_finite() || w <= 1e-12 {
+            continue;
+        }
+        if same_hole_cards(combo, hole) {
+            exact_hole_w += w;
+            continue;
+        }
+        let score = evaluate_7cards(&combo, board);
+        let base = postflop_equity_bucket_with_score(&combo, board, score) as u8;
+        hero_entries.push((base, score, combo, w));
+    }
+    let (mut other_hero_buckets, other_hero_weights) =
+        cluster_range_quantiles(hero_entries, max_buckets);
+    let mut hero_buckets = Vec::with_capacity(other_hero_buckets.len() + 1);
+    let mut hero_reach_init = Vec::with_capacity(other_hero_weights.len() + 1);
+
+    hero_buckets.push(RangeBucket {
+        base_bucket: hero_base,
+        combos: vec![(hole, 1.0)],
+    });
+    hero_reach_init.push(exact_hole_w.max(1e-4));
+    hero_buckets.append(&mut other_hero_buckets);
+    hero_reach_init.extend(other_hero_weights);
+
+    let hero_total: f64 = hero_reach_init.iter().sum();
+    let inv_hero = 1.0 / hero_total.max(1e-12);
+    for w in &mut hero_reach_init {
+        *w *= inv_hero;
+    }
+
+    let hero_bases: Vec<u8> = hero_buckets.iter().map(|b| b.base_bucket).collect();
+    let opp_bases: Vec<u8> = opp_buckets.iter().map(|b| b.base_bucket).collect();
+    Some(ClusteredStreetRanges {
+        hero_buckets,
+        opp_buckets,
+        hero_bases,
+        opp_bases,
+        hero_reach_init,
+        opp_reach_init,
+    })
+}
+
+pub(super) fn normalize_weighted_equity_mats(
+    win_sum: &[f64],
+    lose_sum: &[f64],
+    compat_sum: &[f64],
+    w_sum: &[f64],
+) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let mat_len = w_sum.len();
+    let mut win_mat = vec![0.5f64; mat_len];
+    let mut lose_mat = vec![0.5f64; mat_len];
+    let mut compat_mat = vec![1.0f64; mat_len];
+    for c in 0..mat_len {
+        let w = w_sum[c];
+        if w > 1e-12 {
+            let inv = 1.0 / w;
+            win_mat[c] = win_sum[c] * inv;
+            lose_mat[c] = lose_sum[c] * inv;
+            compat_mat[c] = compat_sum[c] * inv;
+        }
+    }
+    (win_mat, lose_mat, compat_mat)
+}
+
+pub(super) fn build_exact_root_game(
+    iter_ctx: &SubgameIterContext<'_>,
+    board_slice: &[Card],
+    deck_rem: &[Card],
+    round: u8,
+) -> TexasHoldemGame {
+    let is_wet_flop = board_slice[0].suit == board_slice[1].suit
+        || board_slice[1].suit == board_slice[2].suit
+        || board_slice[0].suit == board_slice[2].suit;
+    TexasHoldemGame {
+        hole: [*iter_ctx.hole, *iter_ctx.hole],
+        board: Board::from_slice(board_slice),
+        deck_remaining: DeckRemaining::from_slice(deck_rem),
+        history: *iter_ctx.hist_rounds,
+        contributions: iter_ctx.contributions,
+        current_player: iter_ctx.my_player,
+        round,
+        raises_this_round: iter_ctx.raises_this_round,
+        stack_size: iter_ctx.stack_size,
+        terminal: false,
+        returns: [0.0, 0.0],
+        showdown_outcome: i8::MIN,
+        is_wet_flop,
     }
 }
 
@@ -339,6 +497,66 @@ pub(super) fn filter_exact_tree_actions_buf(
     out_len
 }
 
+#[inline]
+pub(super) fn filter_street_tree_actions_buf(
+    game: &TexasHoldemGame,
+    cur_p: usize,
+    is_root: bool,
+    in_next_street: bool,
+    buf: &mut [u8; HOLDEM_NUM_ACTIONS],
+) -> usize {
+    let raw_len = filter_subgame_legal_actions_buf(game, cur_p, buf);
+    if is_root {
+        return raw_len;
+    }
+    let src = *buf;
+    let src_slice = &src[..raw_len];
+    let mid_raise = if src_slice.contains(&RAISE_THIRD_POT) {
+        Some(RAISE_THIRD_POT)
+    } else {
+        src_slice.iter().copied().find(|&a| a >= RAISE_MIN)
+    };
+    let half_or_max = if src_slice.contains(&RAISE_HALF_POT) {
+        Some(RAISE_HALF_POT)
+    } else {
+        src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max()
+    };
+    let max_raise = src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max();
+
+    let mut out_len = 0usize;
+    if src_slice.contains(&FOLD) {
+        push_unique_action(buf, &mut out_len, FOLD);
+    }
+    if src_slice.contains(&CALL_CHECK) {
+        push_unique_action(buf, &mut out_len, CALL_CHECK);
+    }
+
+    if in_next_street {
+        if game.raises_this_round == 0 {
+            if let Some(m) = mid_raise {
+                push_unique_action(buf, &mut out_len, m);
+            }
+            if let Some(h) = half_or_max {
+                push_unique_action(buf, &mut out_len, h);
+            }
+        } else if game.raises_this_round == 1
+            && let Some(mx) = max_raise
+        {
+            push_unique_action(buf, &mut out_len, mx);
+        }
+    } else if game.raises_this_round <= 1 {
+        if let Some(m) = mid_raise {
+            push_unique_action(buf, &mut out_len, m);
+        }
+        if let Some(mx) = max_raise {
+            push_unique_action(buf, &mut out_len, mx);
+        }
+    } else if let Some(mx) = max_raise {
+        push_unique_action(buf, &mut out_len, mx);
+    }
+    out_len
+}
+
 pub(super) struct DecisionTables {
     pub regrets: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
     pub strat_sums: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
@@ -354,7 +572,7 @@ pub(super) struct DecisionNodeInitCfg<'a> {
     pub opp_bases: &'a [u8],
     pub blueprint_root_opt: Option<&'a [f64; HOLDEM_NUM_ACTIONS]>,
     pub opp_prior_bias: Option<(f64, f64)>,
-    pub opp_profile: Option<super::solver::OppStreetProfile>,
+    pub opp_profile: Option<OppStreetProfile>,
 }
 
 pub(super) fn init_decision_node_tables(
@@ -430,84 +648,6 @@ pub(super) fn init_decision_node_tables(
             regrets: regs,
             strat_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; o_len],
             opp_locks: locks,
-        }
-    }
-}
-
-#[inline]
-pub(super) fn cfr_plus_decision_update(
-    frame: &mut DepthFrame,
-    regrets: &mut [[f64; HOLDEM_NUM_ACTIONS]],
-    strat_sums: &mut [[f64; HOLDEM_NUM_ACTIONS]],
-    reach_is_hero: bool,
-    active_len: usize,
-    legal: &[u8],
-    strat_w: f64,
-) {
-    let reach_slice = if reach_is_hero {
-        &frame.cur_hero_reach
-    } else {
-        &frame.cur_opp_reach
-    };
-    for i in 0..active_len {
-        let st = &frame.node_strats[i];
-        let mut node_ev = 0.0f64;
-        for (k, &a) in legal.iter().enumerate() {
-            node_ev += st[a as usize] * frame.child_evs[k][i];
-        }
-        frame.ret_ev[i] = node_ev;
-
-        let r_row = &mut regrets[i];
-        let mut mask_reg = [false; HOLDEM_NUM_ACTIONS];
-        for (k, &a) in legal.iter().enumerate() {
-            let ai = a as usize;
-            mask_reg[ai] = true;
-            r_row[ai] = (r_row[ai] + frame.child_evs[k][i] - node_ev).max(0.0);
-        }
-        for (ai, &flag) in mask_reg.iter().enumerate() {
-            if !flag {
-                r_row[ai] = 0.0;
-            }
-        }
-
-        if strat_w > 0.0 {
-            let weight = strat_w * reach_slice[i];
-            let s_row = &mut strat_sums[i];
-            for &a in legal {
-                let ai = a as usize;
-                s_row[ai] += weight * st[ai];
-            }
-        }
-    }
-}
-
-#[inline]
-pub(super) fn fill_fold_ev_compat(
-    frame: &mut DepthFrame,
-    compat_mat: &[f64],
-    h_len: usize,
-    o_len: usize,
-    is_hero_sweep: bool,
-    payoff: f64,
-) {
-    if is_hero_sweep {
-        let opp_r = &frame.cur_opp_reach;
-        for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
-            let row = &compat_mat[h * o_len..(h + 1) * o_len];
-            let mut compat_mass = 0.0f64;
-            for o in 0..o_len {
-                compat_mass += opp_r[o] * row[o];
-            }
-            *slot = compat_mass * payoff;
-        }
-    } else {
-        let hero_r = &frame.cur_hero_reach;
-        for (o, slot) in frame.ret_ev.iter_mut().enumerate().take(o_len) {
-            let mut compat_mass = 0.0f64;
-            for (h, &hw) in hero_r.iter().enumerate().take(h_len) {
-                compat_mass += hw * compat_mat[h * o_len + o];
-            }
-            *slot = compat_mass * payoff;
         }
     }
 }

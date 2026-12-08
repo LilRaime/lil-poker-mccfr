@@ -15,13 +15,13 @@ flowchart LR
     Game["game (Rules, Domain Types, Bitwise Eval, Geometric Sizing)"] --> CFR["cfr (FlatInfosetTable, TrainState, MCCFR/DCFR, Checkpoint)"]
     Game --> Abstraction["cfr/abstraction (169 Preflop, 88/112 Postflop, Flop+Turn Texture, LUTs)"]
     Abstraction --> CFR
-    Abstraction --> Subgame["cfr/subgame (Exact River CFR+, Depth-Limited Flop/Turn, 4x4 Leaves, Reach)"]
-    CFR --> Fallback["cfr/fallback (GTO Heuristics, Lookup Index)"]
+    Abstraction --> Subgame["cfr/subgame (Exact Flop/Turn/River CFR+, 4x4 Leaves, Reach, Diagnostics)"]
+    CFR --> Fallback["cfr/fallback (GTO Heuristics, Lookup Index & Interpolation)"]
     Fallback --> Subgame
     Subgame --> OppModel["cfr/opponent_model (Tracker, Archetypes, Guards, GuardTuning)"]
     Fallback --> OppModel
     OppModel --> Live["live (SessionController, WS/REST Client, Commit & Fallback Safety)"]
-    OppModel --> Sim["sim (compact.rs .cbin mmap, Duplicate, Elo, Gauntlet, GuardTuner, Leduc)"]
+    OppModel --> Sim["sim (compact.rs .cbin mmap, Replay, Duplicate, Elo, Gauntlet, GuardTuner, Leduc)"]
     Live --> Bin["bin (play_live, train_holdem, evaluate, distill, analyze) & benches"]
     Sim --> Bin
     CFR --> Bin
@@ -33,15 +33,15 @@ flowchart LR
 | **Game Engine & Domain Types** | `src/game/` | Leduc & 52-card Texas Hold'em state machines, typed domain newtypes (`domain.rs`: `BigBlinds`, `Chips`, `HoldemAction`, `Street`, `LeducRound`), 1-based (`ROUND_*`) street constants, geometric bet sizing, and $O(1)$ bitwise 7-card evaluator (`evaluate_7cards`). |
 | **MCCFR Solver & Storage** | `src/cfr/` | Parallel DCFR/RBP Hold'em trainer (`holdem_mccfr.rs`) with thread-local `PreflopBatchBuffer`, lock-free 5-bank SoA `FlatInfosetTable`, compact `TrainState`, binary strategy/checkpoint I/O (`checkpoint.rs`), Leduc MCCFR, and exact Vanilla CFR+. |
 | **Card Abstraction** | `src/cfr/abstraction/` | 169 canonical preflop buckets, 88 base / 112 extended postflop buckets (`0..=111`), 4-state flop & 3-state turn textures, single-pass board/draw LUTs, and zero-alloc FNV-1a infoset key hashing. |
-| **Online Subgame & Fallbacks** | `src/cfr/subgame/`, `src/cfr/fallback/` | Exact deterministic vectorized River CFR+ solver (`river.rs`), depth-limited Flop/Turn CFR+ traversal (`solver.rs`, `traversal.rs`), Pluribus-style `4×4` continuation leaves (`leaf.rs`), safe resolving & root priors (`root.rs`), cross-street `CachedReach` carryover, `OppStreetProfile` node locking, `StrategyLookupIndex`, and stack-interpolated fallback lookup. |
+| **Online Subgame & Fallbacks** | `src/cfr/subgame/`, `src/cfr/fallback/` | Exact deterministic vectorized Flop (`flop.rs`), Turn (`turn.rs`), and River (`river.rs`) CFR+ solvers built on shared `exact_cfr.rs` & `exact_common.rs`, sampled depth-limited fallback (`solver.rs`, `traversal.rs`), root convergence diagnostics (`diagnostics.rs`), Pluribus-style `4×4` continuation leaves (`leaf.rs`), safe resolving & root priors (`root.rs`), cross-street `CachedStreetReach` carryover, `OppStreetProfile` node locking, `StrategyLookupIndex` (`index.rs`), GTO heuristics (`heuristic.rs`), and stack-interpolated fallback lookup (`lookup.rs`). |
 | **Opponent Modeling, Guards & Tuning** | `src/cfr/opponent_model/` | Persistent JSON profiles, VPIP/PFR/3-bet/c-bet/barrel stats, Wilson confidence bounds, showdown tells, style classification, short-stack Nash push/fold, priority tactical guards, and JSON-configurable `GuardTuning` (`guards/tuning.rs`). |
-| **Live Client, Sim & Binaries** | `src/live/`, `src/sim/`, `src/bin/`, `benches/` | Optional `live-client` Cargo feature gating Tokio WebSocket/REST runtime (`play_live`), pure sync `SessionController` (`controller.rs`), HU/6-max table state tracking, execution commit & non-escalating fallback guards, `.cbin` zero-copy `mmap` reader/writer (`compact.rs`), Duplicate/Elo/8-archetype Gauntlet/sweep benchmarks, automated `GuardTuner` (`tuner.rs`), CLI tools, and `hot_paths` microbenchmarks. |
+| **Live Client, Sim & Binaries** | `src/live/`, `src/sim/`, `src/bin/`, `benches/` | Optional `live-client` Cargo feature gating Tokio WebSocket/REST runtime (`play_live`, async `LiveBotSession` in `session.rs`), pure sync `SessionController` (`controller.rs`), HU/6-max table state tracking, execution commit & non-escalating fallback guards, `.cbin` zero-copy `mmap` reader/writer (`compact.rs`), offline live-match `.log` replay (`replay.rs`), Duplicate/Elo/8-archetype Gauntlet/sweep benchmarks, automated `GuardTuner` (`tuner.rs`), modular CLI tools (`src/bin/evaluate/{main,modes,diagnostics}.rs`, etc.), and `hot_paths` microbenchmarks. |
 
 ---
 
 ## 2. Live Decision & Priority Guard Pipeline
 
-Every turn received by `play_live` (`src/live/client/mod.rs` → `controller.rs` → `src/live/decision.rs` → `src/cfr/opponent_model/guards/mod.rs`) passes through a deterministic safety and decision hierarchy:
+Every turn received by `play_live` (`src/live/client/mod.rs` → `session.rs` → `controller.rs` → `src/live/decision.rs` → `src/cfr/opponent_model/guards/mod.rs`) passes through a deterministic safety and decision hierarchy:
 
 ```mermaid
 flowchart TD
@@ -51,11 +51,11 @@ flowchart TD
     Rescue -- No --> Nash{"Preflop & eff_chips <= 12 BB?"}
     Nash -- Yes --> ShortStack["Short-Stack Nash Push/Call Engine"] --> ExecCommit
     Nash -- No --> Source{"Subgame Eligible? (HU: Turn/River or Flop >= 8 BB)"}
-    Source -- Yes --> Subgame["SubgameSolver (Exact River CFR+ or Depth-Limited Flop/Turn + Safe Resolving)"] --> Guards
+    Source -- Yes --> Subgame["SubgameSolver (Exact Flop/Turn/River CFR+ or Sampled Fallback + Safe Resolving)"] --> Guards
     Source -- No --> Blueprint["Stack/Bet-Interpolated Blueprint / Lookup Index / Heuristic Fallback"] --> Guards
 
     subgraph Guards["Priority Guard Pipeline (guards/mod.rs + GuardTuning)"]
-        G1["1. Tier 1 Soft Boosts (tier1_boosts: value, steals, nut blockers)"] --> G2{"from_subgame && round >= Turn?"}
+        G1["1. Tier 1 Soft Boosts (tier1_preflop, tier1_postflop: value, steals, nut blockers)"] --> G2{"from_subgame && round >= Turn?"}
         G2 -- Yes --> GS["Subgame Safety Invariants (subgame.rs) & Return"]
         G2 -- No --> G3["2A. Preflop Discipline & Shove Defense (tier2_preflop, tier2_shove)"]
         G3 --> G4["2B. Postflop Raise Caps, Draw Odds & Pot Control (tier2_caps)"]
@@ -68,7 +68,7 @@ flowchart TD
 ```
 
 ### Live Execution, State Machine & Shutdown Safety (`src/live/client/`)
-* **Pure Sync `SessionController` (`controller.rs`)**: Isolates WebSocket reconnect backoff, turn deduplication, terminal showdown profile recording, and street tracking into a deterministic state machine independent of Tokio async I/O.
+* **Async `LiveBotSession` (`session.rs`) & Pure Sync `SessionController` (`controller.rs`)**: `LiveBotSession` drives WebSocket/REST I/O and action retry orchestration, while `SessionController` isolates reconnect backoff, turn deduplication, terminal showdown profile recording, and street tracking into a deterministic state machine independent of Tokio async I/O.
 * **Graceful Shutdown**: On Unix, `play_live` handles `SIGINT` / `SIGTERM` to flush persistent opponent profiles before closing the WebSocket session.
 * **Effective Stack Calculation** (`opp_chips: Option<i32>`): Separates unknown opponent stack (`None`, defaults to `my_chips`) from an all-in opponent (`Some(0)`, capping effective stack at `my_chips.min(to_call)`).
 * **Live Commit Guards (`commit_guards.rs`)**: Prevents accidental over-commitment or stacking off with postflop air against oversized bets.
@@ -196,8 +196,11 @@ cargo run --release --bin evaluate -- --game holdem --hands 1000 --opponent gaun
 cargo run --release --bin evaluate -- --game holdem --hands 1000 --opponent elo --elo-dir models --subgame
 cargo run --release --bin evaluate -- --game holdem --hands 1000 --opponent 6max --subgame
 
-# Turn/River SubgameSolver convergence & root-regret diagnostics
+# Flop SRP, Flop 3-Bet, Turn 2-Street & River SubgameSolver convergence/root-regret diagnostics
 cargo run --release --bin evaluate -- --game holdem --subgame-diag
+
+# Offline live-match .log replay & action-diff inspection
+cargo run --release --bin evaluate -- --game holdem --replay <LOG_OR_DIR> --subgame
 
 # Coordinate-ascent optimization over GuardTuning thresholds
 cargo run --release --bin evaluate -- \
@@ -213,7 +216,7 @@ cargo run --release --bin evaluate -- \
 # Exact Leduc NashConv / Best Response analysis
 cargo run --release --bin evaluate -- --game leduc --strategy models/leduc_strategy.json --hands 500000
 ```
-Additional `evaluate` options: `--exploit-factor` (default `0.70`), `--stack-bb` (default `100`), `--disable-guard <CODES>` (comma-separated guard ablation), `--guard-config <PATH>`, `--opponent ablate`, `--elo-dir <DIR>`, `--elo-models <PATHS>`, `--subgame-diag`, `--tune-guards`, `--tune-rounds <N>` (default `2`), `--tune-output <PATH>`, and `-v, --verbose`.
+Additional `evaluate` options: `--exploit-factor` (default `0.70`), `--stack-bb` (default `100`), `--disable-guard <CODES>` (comma-separated guard ablation), `--guard-config <PATH>`, `--opponent ablate`, `--elo-dir <DIR>`, `--elo-models <PATHS>`, `--subgame-diag`, `--subgame-iters <N>` (default `5000`), `--subgame-flop-bb <N>` (default `8`), `--replay <PATH>`, `--tune-guards`, `--tune-rounds <N>` (default `2`), `--tune-output <PATH>`, and `-v, --verbose`.
 
 ### Leduc Hold'em Training (`train`, `train_vanilla`)
 ```bash
@@ -234,7 +237,7 @@ cargo bench --bench hot_paths
 
 ## 5. Integration Test Suites
 
-All tests live cleanly under `tests/` (`0` inline `#[cfg(test)]` blocks in `src/`). Run `cargo test --all-targets` to execute all **172** deterministic integration tests across 9 suites:
+All tests live cleanly under `tests/` (`0` inline `#[cfg(test)]` blocks in `src/`). Run `cargo test --all-targets` to execute all **181** deterministic integration tests across 9 suites:
 
 | Test Suite | Coverage |
 | :--- | :--- |
@@ -246,4 +249,4 @@ All tests live cleanly under `tests/` (`0` inline `#[cfg(test)]` blocks in `src/
 | `tests/test_live.rs` | Live protocol translation, HU/6-max snapshots, `SessionController` FSM, continuous bet-blend & non-escalating fallbacks |
 | `tests/test_opponent.rs` | Metrics/Wilson bounds, style classification, sizing/station & preflop/postflop/subgame guards, `GuardTuning` |
 | `tests/test_properties.rs` | Seeded property & behavioral invariants: suit-isomorphism of `evaluate_7cards`/`postflop_equity_bucket`, simplex conservation, `.cbin` quantization & lookup invariance, domain types |
-| `tests/test_subgame.rs` | Bayesian opponent/hero reach ranges, exact vectorized River CFR+, cross-street carryover, `4×4` continuation leaves, adaptive budgeting, multi-threaded solver |
+| `tests/test_subgame.rs` | Bayesian opponent/hero reach ranges, exact vectorized Flop/Turn/River CFR+, cross-street carryover, `4×4` continuation leaves, adaptive budgeting, multi-threaded solver, `SubgameSpot` root-regret diagnostics |

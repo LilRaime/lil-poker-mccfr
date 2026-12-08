@@ -112,6 +112,78 @@ pub(super) fn shift_action_to(probs: &mut [f64], legal: &[u8], from: u8, targets
     removed
 }
 
+#[inline]
+pub(super) fn shift_where_to(
+    probs: &mut [f64],
+    legal: &[u8],
+    pred: impl Fn(u8) -> bool,
+    targets: &[u8],
+) -> bool {
+    let shifted = zero_and_sum(probs, legal, pred);
+    if shifted <= 0.0 {
+        return false;
+    }
+    if let Some(t_i) = first_action_idx(legal, targets) {
+        probs[t_i] += shifted;
+    }
+    true
+}
+
+#[inline]
+pub(super) fn shift_where_to_check_floor(
+    probs: &mut [f64],
+    legal: &[u8],
+    pred: impl Fn(u8) -> bool,
+    min_check: f64,
+) -> bool {
+    let shifted = zero_and_sum(probs, legal, pred);
+    let mut changed = shifted > 0.0;
+    if let Some(c_i) = action_idx(legal, CALL_CHECK) {
+        let new_c = (probs[c_i] + shifted).max(min_check);
+        if new_c > probs[c_i] {
+            changed = true;
+        }
+        probs[c_i] = new_c;
+    }
+    changed
+}
+
+#[inline]
+pub(super) fn split_mass_with_small_raise(
+    probs: &mut [f64],
+    legal: &[u8],
+    mass: f64,
+    small_raise_frac: f64,
+) {
+    if mass <= 0.0 {
+        return;
+    }
+    if let Some(r_i) = first_action_idx(legal, &[RAISE_THIRD_POT, RAISE_MIN]) {
+        split_mass_between(probs, legal, mass, legal[r_i], CALL_CHECK, small_raise_frac);
+    } else if let Some(c_i) = action_idx(legal, CALL_CHECK) {
+        probs[c_i] += mass;
+    }
+}
+
+#[inline]
+pub(super) fn drain_where_to(
+    probs: &mut [f64],
+    legal: &[u8],
+    target: u8,
+    frac_for: impl FnMut(usize, u8, f64) -> f64,
+) -> bool {
+    let Some(t_i) = action_idx(legal, target) else {
+        return false;
+    };
+    let shifted = drain_where_frac(probs, legal, frac_for);
+    if shifted > 0.0 {
+        probs[t_i] += shifted;
+        true
+    } else {
+        false
+    }
+}
+
 /** Splits `mass` between `first` (`first_frac`) and `second` (`1 - first_frac`), or puts all on whichever exists. */
 #[inline]
 pub(super) fn split_mass_between(
@@ -190,44 +262,29 @@ pub(super) fn apply_overbet_allin_cap(
     if !is_extreme_overbet && !is_deep_one_pair_jam && !is_four_flush_non_nut_jam {
         return;
     }
-    let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN) else {
-        return;
-    };
-    let removed = probs[ai_i];
-    if removed <= 0.0 {
-        return;
-    }
-    reasons.insert(GuardId::PostOverbetAllinCap);
-    probs[ai_i] = 0.0;
-    let target_idx = if ctx.to_call == 0 {
+    let targets: &[u8] = if ctx.to_call == 0 {
         if ctx.is_four_flush_board {
             if ctx.bucket >= BUCKET_FLUSH_MIN {
-                first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
+                &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
             } else {
-                action_idx(ctx.legal_actions, CALL_CHECK)
+                &[CALL_CHECK]
             }
         } else if ctx.bucket < BUCKET_TRIPS_MIN
             && (ctx.is_paired_board || ctx.is_three_flush || ctx.is_four_board_danger)
         {
-            first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, CALL_CHECK])
+            &[RAISE_THIRD_POT, CALL_CHECK]
         } else if is_deep_one_pair_jam {
-            first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK])
+            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
         } else {
-            first_action_idx(
-                ctx.legal_actions,
-                &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK],
-            )
+            &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
         }
     } else if ctx.bucket >= BUCKET_TRIPS_MIN && !ctx.is_four_board_danger {
-        first_action_idx(
-            ctx.legal_actions,
-            &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK],
-        )
+        &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
     } else {
-        action_idx(ctx.legal_actions, CALL_CHECK)
+        &[CALL_CHECK]
     };
-    if let Some(t_i) = target_idx {
-        probs[t_i] += removed;
+    if shift_action_to(probs, ctx.legal_actions, ALL_IN, targets) > 0.0 {
+        reasons.insert(GuardId::PostOverbetAllinCap);
     }
 }
 
@@ -251,21 +308,22 @@ pub(super) fn apply_river_bluff_cap(
         if !strip_half_and_allin_for_air && ctx.has_river_nut_blocker {
             return;
         }
-        let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-            (strip_half_and_allin_for_air && (a == ALL_IN || a == RAISE_HALF_POT))
-                || ((8..=BUCKET_HIGH_CARD_MAX).contains(&ctx.bucket)
-                    && !ctx.has_river_nut_blocker
-                    && a >= RAISE_MIN)
-                || (ctx.is_paired_board
-                    && pb.is_high_card()
-                    && !ctx.has_river_nut_blocker
-                    && a == RAISE_MIN)
-        });
-        if shifted > 0.0 {
+        if shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| {
+                (strip_half_and_allin_for_air && (a == ALL_IN || a == RAISE_HALF_POT))
+                    || ((8..=BUCKET_HIGH_CARD_MAX).contains(&ctx.bucket)
+                        && !ctx.has_river_nut_blocker
+                        && a >= RAISE_MIN)
+                    || (ctx.is_paired_board
+                        && pb.is_high_card()
+                        && !ctx.has_river_nut_blocker
+                        && a == RAISE_MIN)
+            },
+            &[CALL_CHECK],
+        ) {
             reasons.insert(GuardId::PostRiverBluffCap);
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                probs[c_i] += shifted;
-            }
         }
     } else {
         let is_low_spr_value_exempt = ctx.my_chips > 0

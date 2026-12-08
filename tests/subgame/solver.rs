@@ -1,15 +1,15 @@
-use super::{combo_weight, remaining_deck_excluding};
+use super::{
+    SubgameSpot, assert_deterministic, assert_valid_probs, board, card, combo_weight, hole,
+    l1_distance, remaining_deck_excluding,
+};
 use lil_poker_mccfr::{
     cfr::{
-        OppStreetProfile, OpponentReachDistribution, ReachRequest, SubgameContext, SubgameRequest,
-        SubgameSolver, fallback::get_postflop_fallback_by_bucket,
+        OppStreetProfile, OpponentReachDistribution, ReachRequest, SubgameContext, SubgameSolver,
+        fallback::get_postflop_fallback_by_bucket,
     },
-    game::{
-        config::{
-            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            SMALL_BLIND, SUBGAME_BET_PRESSURE, SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
-        },
-        holdem::{Card, Rank, Suit},
+    game::config::{
+        ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+        SMALL_BLIND, SUBGAME_BET_PRESSURE, SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
     },
 };
 
@@ -52,38 +52,16 @@ fn test_subgame_solver_adaptive_budget() {
 }
 
 fn assert_turn_nut_straight_subgame(threads: usize) {
-    let hole = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::King, Suit::Spades),
-    ];
-    let board = [
-        Card::new(Rank::Queen, Suit::Hearts),
-        Card::new(Rank::Jack, Suit::Hearts),
-        Card::new(Rank::Ten, Suit::Clubs),
-        Card::new(Rank::Two, Suit::Diamonds),
-    ];
+    let spot = SubgameSpot::new("As Ks", "Qh Jh Tc 2d")
+        .contribs(200, 240)
+        .raises(1);
     let history_dummy = [vec![1u8, 2u8], vec![1u8], vec![], vec![]];
 
     let solver = SubgameSolver::new(400).with_threads(threads);
     assert_eq!(solver.threads, threads);
 
-    let probs = solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board,
-            contributions: [200, 240],
-            raises_this_round: 1,
-            ..Default::default()
-        },
-        &history_dummy,
-        None,
-    );
-    assert_eq!(probs.len(), 6);
-    let sum: f64 = probs.iter().sum();
-    assert!(
-        (sum - 1.0).abs() < 1e-4,
-        "Subgame probs (threads={threads}) must sum to 1.0, got {sum}"
-    );
+    let probs = spot.solve(&solver, &history_dummy, None);
+    assert_valid_probs(&probs, 1e-4, &format!("Subgame probs (threads={threads})"));
     /* Nut straight in position facing small bet should have very low fold probability */
     assert!(
         probs[FOLD as usize] < 0.15,
@@ -104,56 +82,31 @@ fn test_subgame_solver_single_threaded() {
 
 #[test]
 fn test_bet_size_aware_reach_and_depth_limited_subgame() {
-    let card = |rank, suit| Card { rank, suit };
-    let hole = [card(Rank::Ace, Suit::Spades), card(Rank::Ace, Suit::Hearts)];
+    let h = hole("As Ah");
     /* Paired board: 7d 7c 3s */
-    let board = [
-        card(Rank::Seven, Suit::Diamonds),
-        card(Rank::Seven, Suit::Clubs),
-        card(Rank::Three, Suit::Spades),
-    ];
-    let used = [hole[0], hole[1], board[0], board[1], board[2]];
+    let b = board("7d 7c 3s");
+    let used = [h[0], h[1], b[0], b[1], b[2]];
     let remaining = remaining_deck_excluding(&used);
 
     /* Opponent shoves ALL_IN (5) on Flop vs min-bets RAISE_MIN (2) */
     let hist_min = [vec![2u8, 1u8], vec![2u8], vec![], vec![]];
     let hist_shove = [vec![2u8, 1u8], vec![5u8], vec![], vec![]];
+    let req = ReachRequest {
+        remaining_deck: &remaining,
+        board: &b,
+        round: 2,
+        target_player: Some(0),
+        active_player: Some(1),
+        ..Default::default()
+    };
 
-    let dist_min = OpponentReachDistribution::build(
-        &ReachRequest {
-            remaining_deck: &remaining,
-            board: &board,
-            round: 2,
-            target_player: Some(0),
-            active_player: Some(1),
-            ..Default::default()
-        },
-        &hist_min,
-    );
-    let dist_shove = OpponentReachDistribution::build(
-        &ReachRequest {
-            remaining_deck: &remaining,
-            board: &board,
-            round: 2,
-            target_player: Some(0),
-            active_player: Some(1),
-            ..Default::default()
-        },
-        &hist_shove,
-    );
+    let dist_min = OpponentReachDistribution::build(&req, &hist_min);
+    let dist_shove = OpponentReachDistribution::build(&req, &hist_shove);
 
     /* Unimproved King-Ten offsuit on 7-7-3 board must be treated as air (not One Pair),
      * and weighted even lower against an ALL_IN shove than against a min-bet */
-    let w_kt_min = combo_weight(
-        &dist_min,
-        card(Rank::King, Suit::Spades),
-        card(Rank::Ten, Suit::Hearts),
-    );
-    let w_kt_shove = combo_weight(
-        &dist_shove,
-        card(Rank::King, Suit::Spades),
-        card(Rank::Ten, Suit::Hearts),
-    );
+    let w_kt_min = combo_weight(&dist_min, card("Ks"), card("Th"));
+    let w_kt_shove = combo_weight(&dist_shove, card("Ks"), card("Th"));
     assert!(
         w_kt_shove < w_kt_min,
         "All-in shove must polarize air weight lower ({w_kt_shove}) than min-bet ({w_kt_min})"
@@ -162,21 +115,12 @@ fn test_bet_size_aware_reach_and_depth_limited_subgame() {
     /* Depth-limited subgame solver with max_depth_streets = 1 */
     let solver = SubgameSolver::new(200).with_max_depth_streets(1);
     assert_eq!(solver.max_depth_streets, 1);
-    let probs = solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board,
-            round: 2,
-            my_player: 1,
-            contributions: [300, 200],
-            raises_this_round: 1,
-            ..Default::default()
-        },
-        &hist_min,
-        None,
-    );
-    let sum: f64 = probs.iter().sum();
-    assert!((sum - 1.0).abs() < 1e-4);
+    let probs = SubgameSpot::new("As Ah", "7d 7c 3s")
+        .player(1)
+        .contribs(300, 200)
+        .raises(1)
+        .solve(&solver, &hist_min, None);
+    assert_valid_probs(&probs, 1e-4, "depth-1 flop subgame");
 }
 
 #[test]
@@ -206,36 +150,14 @@ fn test_subgame_child_prior_and_symmetric_hero_reach() {
     );
 
     /* Now solve a Turn subgame with symmetric 50/50 hero_reach sampling under a modest budget */
-    let hero_hole = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::King, Suit::Spades),
-    ];
-    let board = [
-        Card::new(Rank::Ace, Suit::Hearts),
-        Card::new(Rank::King, Suit::Clubs),
-        Card::new(Rank::Seven, Suit::Diamonds),
-        Card::new(Rank::Two, Suit::Spades),
-    ];
     let history = [vec![1u8, 1u8], vec![1u8, 1u8], vec![], vec![]];
-
     let solver = SubgameSolver::new(250);
     let mut ctx = SubgameContext::new();
-    let probs = solver.solve(
-        &SubgameRequest {
-            hole: hero_hole,
-            board: &board,
-            contributions: [2000, 2000],
-            ..Default::default()
-        },
-        &history,
-        Some(&mut ctx),
-    );
+    let probs = SubgameSpot::new("As Ks", "Ah Kc 7d 2s")
+        .contribs(2000, 2000)
+        .solve(&solver, &history, Some(&mut ctx));
 
-    let sum: f64 = probs.iter().sum();
-    assert!(
-        (sum - 1.0).abs() < 1e-6,
-        "Solver probs must sum to 1.0, got {sum}"
-    );
+    assert_valid_probs(&probs, 1e-6, "turn top two pair");
     let value_bet_prob = probs[RAISE_MIN as usize]
         + probs[RAISE_THIRD_POT as usize]
         + probs[RAISE_HALF_POT as usize]
@@ -251,33 +173,16 @@ fn test_subgame_child_prior_and_symmetric_hero_reach() {
 
 #[test]
 fn test_subgame_filters_extreme_overbet_allin() {
-    let hole_flush = [
-        Card::new(Rank::Four, Suit::Diamonds),
-        Card::new(Rank::Ten, Suit::Diamonds),
-    ];
-    let board_flush = [
-        Card::new(Rank::Ace, Suit::Diamonds),
-        Card::new(Rank::Three, Suit::Clubs),
-        Card::new(Rank::Nine, Suit::Diamonds),
-        Card::new(Rank::Seven, Suit::Diamonds),
-    ];
     let history = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![CALL_CHECK, CALL_CHECK],
         vec![CALL_CHECK],
         vec![],
     ];
-    let solver = SubgameSolver::new(200).with_stack_size(10000);
-    let probs = solver.solve(
-        &SubgameRequest {
-            hole: hole_flush,
-            board: &board_flush,
-            contributions: [200, 200],
-            ..Default::default()
-        },
-        &history,
-        None,
-    );
+    let solver = SubgameSolver::new(200).with_stack_size(10_000);
+    let probs = SubgameSpot::new("4d Td", "Ad 3c 9d 7d")
+        .contribs(200, 200)
+        .solve(&solver, &history, None);
     assert!(
         probs[ALL_IN as usize] < 1e-6,
         "SubgameSolver must filter extreme >3x pot ALL_IN shoves from tree/root: {probs:?}"
@@ -290,28 +195,6 @@ fn test_subgame_filters_extreme_overbet_allin() {
 
 #[test]
 fn test_subgame_street_profile_node_locking_and_carryover() {
-    let hole = [
-        Card::new(Rank::Ten, Suit::Clubs),
-        Card::new(Rank::Nine, Suit::Clubs),
-    ];
-    let board_flop = [
-        Card::new(Rank::King, Suit::Spades),
-        Card::new(Rank::Seven, Suit::Diamonds),
-        Card::new(Rank::Two, Suit::Hearts),
-    ];
-    let board_turn = [
-        board_flop[0],
-        board_flop[1],
-        board_flop[2],
-        Card::new(Rank::Jack, Suit::Clubs),
-    ];
-    let board_river = [
-        board_turn[0],
-        board_turn[1],
-        board_turn[2],
-        board_turn[3],
-        Card::new(Rank::Four, Suit::Diamonds),
-    ];
     let hist_flop = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
     let hist_river = [
         vec![RAISE_MIN, CALL_CHECK],
@@ -319,33 +202,15 @@ fn test_subgame_street_profile_node_locking_and_carryover() {
         vec![CALL_CHECK, CALL_CHECK],
         vec![],
     ];
+    let flop_spot = SubgameSpot::new("Tc 9c", "Ks 7d 2h").contribs(800, 800);
+    let river_spot = SubgameSpot::new("Tc 9c", "Ks 7d 2h Jc 4d").contribs(1400, 1400);
 
     /* 1. Context carries posterior 1326-combo reach from Flop -> River and clears cleanly on reset_hand */
     let solver = SubgameSolver::new(150);
     let mut ctx = SubgameContext::new();
-    let _ = solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board_flop,
-            round: 2,
-            contributions: [800, 800],
-            ..Default::default()
-        },
-        &hist_flop,
-        Some(&mut ctx),
-    );
+    let _ = flop_spot.solve(&solver, &hist_flop, Some(&mut ctx));
     assert_eq!(ctx.last_opp_reach.as_ref().map(|r| r.round), Some(2));
-    let _ = solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board_river,
-            round: 4,
-            contributions: [1400, 1400],
-            ..Default::default()
-        },
-        &hist_river,
-        Some(&mut ctx),
-    );
+    let _ = river_spot.solve(&solver, &hist_river, Some(&mut ctx));
     assert_eq!(ctx.last_opp_reach.as_ref().map(|r| r.round), Some(4));
     ctx.reset_hand();
     assert!(ctx.last_opp_reach.is_none() && ctx.last_hero_reach.is_none());
@@ -363,30 +228,14 @@ fn test_subgame_street_profile_node_locking_and_carryover() {
         ..Default::default()
     };
 
-    let p_vs_folder = nl_solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board_river,
-            round: 4,
-            contributions: [1400, 1400],
-            opp_profile: Some(high_fold_prof),
-            ..Default::default()
-        },
-        &hist_river,
-        None,
-    );
-    let p_vs_station = nl_solver.solve(
-        &SubgameRequest {
-            hole,
-            board: &board_river,
-            round: 4,
-            contributions: [1400, 1400],
-            opp_profile: Some(station_prof),
-            ..Default::default()
-        },
-        &hist_river,
-        None,
-    );
+    let p_vs_folder =
+        river_spot
+            .clone()
+            .profile(high_fold_prof)
+            .solve(&nl_solver, &hist_river, None);
+    let p_vs_station = river_spot
+        .profile(station_prof)
+        .solve(&nl_solver, &hist_river, None);
     let bet_folder: f64 = p_vs_folder[2..=5].iter().sum();
     let bet_station: f64 = p_vs_station[2..=5].iter().sum();
     assert!(
@@ -399,57 +248,24 @@ fn test_subgame_street_profile_node_locking_and_carryover() {
 fn test_subgame_multi_policy_continuation_leaves_and_srp_flop() {
     assert_eq!(SUBGAME_FLOP_TRIGGER_POT, BIG_BLIND * 8);
 
-    let board_flop = [
-        Card::new(Rank::Nine, Suit::Spades),
-        Card::new(Rank::Six, Suit::Spades),
-        Card::new(Rank::Two, Suit::Diamonds),
-    ];
-    let nfd_overcards = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::King, Suit::Spades),
-    ];
-    let air_hand = [
-        Card::new(Rank::Seven, Suit::Clubs),
-        Card::new(Rank::Three, Suit::Hearts),
-    ];
     let hist_srp_flop = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![CALL_CHECK],
         vec![],
         vec![],
     ];
+    let nfd_spot = SubgameSpot::new("As Ks", "9s 6s 2d")
+        .contribs(250, 400)
+        .raises(1);
 
     /* 1. SRP Flop (5 BB pot = [250, 250]): NFD + two overcards facing small flop bet must continue
      * more often than pure air under depth-limited multi-policy continuation leaves */
     let srp_solver = SubgameSolver::new(300).with_threads(1);
-    let p_nfd = srp_solver.solve(
-        &SubgameRequest {
-            hole: nfd_overcards,
-            board: &board_flop,
-            round: 2,
-            my_player: 0,
-            contributions: [250, 400],
-            raises_this_round: 1,
-            ..Default::default()
-        },
-        &hist_srp_flop,
-        None,
-    );
-    let p_air = srp_solver.solve(
-        &SubgameRequest {
-            hole: air_hand,
-            board: &board_flop,
-            round: 2,
-            my_player: 0,
-            contributions: [250, 400],
-            raises_this_round: 1,
-            ..Default::default()
-        },
-        &hist_srp_flop,
-        None,
-    );
-    assert!((p_nfd.iter().sum::<f64>() - 1.0).abs() < 1e-6);
-    assert!(p_nfd.iter().all(|x| x.is_finite()));
+    let p_nfd = nfd_spot.solve(&srp_solver, &hist_srp_flop, None);
+    let p_air = nfd_spot
+        .with_hole("7c 3h")
+        .solve(&srp_solver, &hist_srp_flop, None);
+    assert_valid_probs(&p_nfd, 1e-6, "SRP flop NFD");
     assert!(
         p_nfd[FOLD as usize] < 0.08 && p_nfd[FOLD as usize] < p_air[FOLD as usize],
         "NFD+2OC on SRP flop must rarely fold ({:.3}) and fold less than air ({:.3})",
@@ -459,16 +275,7 @@ fn test_subgame_multi_policy_continuation_leaves_and_srp_flop() {
 
     /* 2. Turn depth-1 multi-policy continuation leaf with extended nut-flush-blocker river cutoff
      * remains finite and normalized in both single-thread and multi-thread runs */
-    let turn_board = [
-        Card::new(Rank::King, Suit::Spades),
-        Card::new(Rank::Nine, Suit::Spades),
-        Card::new(Rank::Four, Suit::Spades),
-        Card::new(Rank::Seven, Suit::Clubs),
-    ];
-    let blocker_hand = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::Two, Suit::Diamonds),
-    ];
+    let turn_spot = SubgameSpot::new("As 2d", "Ks 9s 4s 7c").contribs(800, 800);
     let hist_turn = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![CALL_CHECK, CALL_CHECK],
@@ -479,38 +286,13 @@ fn test_subgame_multi_policy_continuation_leaves_and_srp_flop() {
         let turn_solver = SubgameSolver::new(250)
             .with_threads(threads)
             .with_max_depth_streets(1);
-        let p_turn = turn_solver.solve(
-            &SubgameRequest {
-                hole: blocker_hand,
-                board: &turn_board,
-                round: 3,
-                my_player: 0,
-                contributions: [800, 800],
-                ..Default::default()
-            },
-            &hist_turn,
-            None,
-        );
-        assert!((p_turn.iter().sum::<f64>() - 1.0).abs() < 1e-6);
-        assert!(p_turn.iter().all(|x| x.is_finite()));
+        let p_turn = turn_spot.solve(&turn_solver, &hist_turn, None);
+        assert_valid_probs(&p_turn, 1e-6, &format!("Turn blocker (threads={threads})"));
     }
 }
 
 #[test]
 fn test_flop_two_street_depth_limited_differentiation() {
-    let board_flop = [
-        Card::new(Rank::King, Suit::Spades),
-        Card::new(Rank::Nine, Suit::Hearts),
-        Card::new(Rank::Four, Suit::Clubs),
-    ];
-    let strong_hand = [
-        Card::new(Rank::King, Suit::Hearts),
-        Card::new(Rank::King, Suit::Diamonds),
-    ];
-    let air_hand = [
-        Card::new(Rank::Six, Suit::Diamonds),
-        Card::new(Rank::Two, Suit::Spades),
-    ];
     let hist_open = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
     let hist_bet = [
         vec![RAISE_MIN, CALL_CHECK],
@@ -520,40 +302,17 @@ fn test_flop_two_street_depth_limited_differentiation() {
     ];
     let solver = SubgameSolver::new(240).with_max_depth_streets(2);
 
-    let p_strong = solver.solve(
-        &SubgameRequest {
-            hole: strong_hand,
-            board: &board_flop,
-            round: 2,
-            my_player: 0,
-            contributions: [800, 800],
-            ..Default::default()
-        },
-        &hist_open,
-        None,
-    );
-    let p_air = solver.solve(
-        &SubgameRequest {
-            hole: air_hand,
-            board: &board_flop,
-            round: 2,
-            my_player: 0,
-            contributions: [800, 1400],
-            raises_this_round: 1,
-            ..Default::default()
-        },
-        &hist_bet,
-        None,
-    );
+    let strong_spot = SubgameSpot::new("Kh Kd", "Ks 9h 4c").contribs(800, 800);
+    let p_strong = strong_spot.solve(&solver, &hist_open, None);
+    let p_air = strong_spot
+        .with_hole("6d 2s")
+        .contribs(800, 1400)
+        .raises(1)
+        .solve(&solver, &hist_bet, None);
 
-    assert!((p_strong.iter().sum::<f64>() - 1.0).abs() < 1e-6);
-    assert!((p_air.iter().sum::<f64>() - 1.0).abs() < 1e-6);
-    assert!(p_strong.iter().all(|x| x.is_finite()) && p_air.iter().all(|x| x.is_finite()));
-    let l1: f64 = p_strong
-        .iter()
-        .zip(p_air.iter())
-        .map(|(a, b)| (a - b).abs())
-        .sum();
+    assert_valid_probs(&p_strong, 1e-6, "Flop 2-street strong");
+    assert_valid_probs(&p_air, 1e-6, "Flop 2-street air");
+    let l1 = l1_distance(&p_strong, &p_air);
     assert!(
         l1 > 0.25,
         "2-street flop depth-limited solve should differentiate value vs air facing bet (L1={l1:.3})"
@@ -562,17 +321,6 @@ fn test_flop_two_street_depth_limited_differentiation() {
 
 #[test]
 fn test_subgame_root_convergence_diagnostics() {
-    let river_board = [
-        Card::new(Rank::Ace, Suit::Hearts),
-        Card::new(Rank::Ten, Suit::Spades),
-        Card::new(Rank::Four, Suit::Clubs),
-        Card::new(Rank::Two, Suit::Spades),
-        Card::new(Rank::Seven, Suit::Diamonds),
-    ];
-    let hole = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::King, Suit::Clubs),
-    ];
     let hist = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![],
@@ -581,22 +329,11 @@ fn test_subgame_root_convergence_diagnostics() {
     ];
     let solver = SubgameSolver::new(200).with_adaptive(false);
     let mut ctx = SubgameContext::new();
-    let req = SubgameRequest {
-        hole,
-        board: &river_board,
-        round: 4,
-        my_player: 1,
-        contributions: [800, 400],
-        raises_this_round: 1,
-        ..Default::default()
-    };
-    let report = solver
-        .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
-            &req,
-            &hist,
-            None,
-            Some(&mut ctx),
-        );
+    let report = SubgameSpot::new("As Kc", "Ah Ts 4c 2s 7d")
+        .player(1)
+        .contribs(800, 400)
+        .raises(1)
+        .eval_convergence(&solver, &hist, Some(&mut ctx));
     assert_eq!(report.iterations, 200);
     assert!(report.root_ev_chips.is_finite());
     assert!(report.best_response_ev_chips.is_finite());
@@ -606,57 +343,33 @@ fn test_subgame_root_convergence_diagnostics() {
 
     /* Exact deterministic River solver checks: determinism, air fold vs pot bet, TPTK defense */
     let river_solver = SubgameSolver::new(800).with_adaptive(false);
-    let air_hole = [
-        Card::new(Rank::Queen, Suit::Spades),
-        Card::new(Rank::Jack, Suit::Spades),
-    ];
     let air_hist = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![RAISE_MIN], vec![]];
-    let air_req = SubgameRequest {
-        hole: air_hole,
-        board: &river_board,
-        round: 4,
-        my_player: 1,
-        contributions: [BIG_BLIND * 10, BIG_BLIND * 5],
-        raises_this_round: 1,
-        opp_vpip: Some(0.35),
-        opp_pfr: Some(0.25),
-        opp_aggression: Some(1.5),
-        opp_profile: None,
-    };
-    let probs1 = river_solver.solve(&air_req, &air_hist, None);
-    let probs2 = river_solver.solve(&air_req, &air_hist, None);
-    for (a, b) in probs1.iter().zip(probs2.iter()) {
-        assert!(
-            (a - b).abs() < 1e-12,
-            "Exact River solve must be deterministic"
-        );
-    }
+    let air_spot = SubgameSpot::new("Qs Js", "Ah Ts 4c 2s 7d")
+        .player(1)
+        .contribs(BIG_BLIND * 10, BIG_BLIND * 5)
+        .raises(1)
+        .opp_stats(0.35, 0.25, 1.5);
+    let probs1 = assert_deterministic(&river_solver, &air_spot, &air_hist, "Exact River air");
     assert!(
         probs1[FOLD as usize] > 0.85,
         "River air QsJs vs pot bet must fold > 0.85, got {:.3} ({probs1:?})",
         probs1[FOLD as usize]
     );
-    let air_report = river_solver
-        .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
-            &air_req, &air_hist, None, None,
-        );
+    let air_report = air_spot.eval_convergence(&river_solver, &air_hist, None);
     assert!(
         air_report.root_regret_bb < 1.0,
         "Exact River air root regret must be < 1.0 BB, got {:.3}",
         air_report.root_regret_bb
     );
 
-    let tptk_req = SubgameRequest { hole, ..air_req };
-    let probs_tptk = river_solver.solve(&tptk_req, &air_hist, None);
+    let tptk_spot = air_spot.with_hole("As Kc");
+    let probs_tptk = tptk_spot.solve(&river_solver, &air_hist, None);
     assert!(
         probs_tptk[FOLD as usize] < 0.25,
         "River TPTK AsKc vs pot bet must fold < 0.25, got {:.3} ({probs_tptk:?})",
         probs_tptk[FOLD as usize]
     );
-    let tptk_report = river_solver
-        .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
-            &tptk_req, &air_hist, None, None,
-        );
+    let tptk_report = tptk_spot.eval_convergence(&river_solver, &air_hist, None);
     assert!(
         tptk_report.root_regret_bb < 1.5,
         "Exact River TPTK root regret must be < 1.5 BB, got {:.3}",
@@ -664,35 +377,16 @@ fn test_subgame_root_convergence_diagnostics() {
     );
 
     /* Exact deterministic Turn 2-street solver checks: bit-identical determinism & low regret */
-    let turn_board = &river_board[..4];
     let turn_solver = SubgameSolver::new(1600).with_adaptive(false);
-    let turn_req = SubgameRequest {
-        hole,
-        board: turn_board,
-        round: 3,
-        my_player: 0,
-        contributions: [400, 400],
-        raises_this_round: 0,
-        ..Default::default()
-    };
+    let turn_spot = SubgameSpot::new("As Kc", "Ah Ts 4c 2s").contribs(400, 400);
     let turn_hist = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![CALL_CHECK, CALL_CHECK],
         vec![],
         vec![],
     ];
-    let tp1 = turn_solver.solve(&turn_req, &turn_hist, None);
-    let tp2 = turn_solver.solve(&turn_req, &turn_hist, None);
-    for (a, b) in tp1.iter().zip(tp2.iter()) {
-        assert!(
-            (a - b).abs() < 1e-12,
-            "Exact Turn solve must be deterministic"
-        );
-    }
-    let turn_report = turn_solver
-        .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
-            &turn_req, &turn_hist, None, None,
-        );
+    let _ = assert_deterministic(&turn_solver, &turn_spot, &turn_hist, "Exact Turn");
+    let turn_report = turn_spot.eval_convergence(&turn_solver, &turn_hist, None);
     assert!(
         turn_report.root_regret_bb < 1.0,
         "Exact Turn root regret must be < 1.0 BB, got {:.3}",
@@ -700,68 +394,27 @@ fn test_subgame_root_convergence_diagnostics() {
     );
 
     /* Multi-threaded Flop solver must produce bit-identical deterministic results across runs */
-    let flop_board = &river_board[..3];
     let mt_flop_solver = SubgameSolver::new(800).with_adaptive(false).with_threads(4);
-    let flop_req = SubgameRequest {
-        hole,
-        board: flop_board,
-        round: 2,
-        my_player: 0,
-        contributions: [250, 250],
-        raises_this_round: 0,
-        ..Default::default()
-    };
+    let flop_spot = SubgameSpot::new("As Kc", "Ah Ts 4c").contribs(250, 250);
     let flop_hist = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
-    let fp1 = mt_flop_solver.solve(&flop_req, &flop_hist, None);
-    let fp2 = mt_flop_solver.solve(&flop_req, &flop_hist, None);
-    for (a, b) in fp1.iter().zip(fp2.iter()) {
-        assert!(
-            (a - b).abs() < 1e-12,
-            "Parallel/exact Flop solve must be deterministic across runs"
-        );
-    }
+    let _ = assert_deterministic(
+        &mt_flop_solver,
+        &flop_spot,
+        &flop_hist,
+        "Parallel/exact Flop",
+    );
 
     /* Exact deterministic Flop SRP and Flop 3-Bet root convergence must be < 1.0 BB */
-    let srp_flop_board = [
-        Card::new(Rank::Ace, Suit::Hearts),
-        Card::new(Rank::Ten, Suit::Spades),
-        Card::new(Rank::Four, Suit::Clubs),
-    ];
-    let srp_req = SubgameRequest {
-        hole,
-        board: &srp_flop_board,
-        round: 2,
-        my_player: 0,
-        contributions: [250, 250],
-        raises_this_round: 0,
-        ..Default::default()
-    };
-    let three_bet_flop_board = [
-        Card::new(Rank::Ten, Suit::Diamonds),
-        Card::new(Rank::Eight, Suit::Spades),
-        Card::new(Rank::Two, Suit::Diamonds),
-    ];
-    let tb_req = SubgameRequest {
-        hole: [
-            Card::new(Rank::Queen, Suit::Diamonds),
-            Card::new(Rank::Jack, Suit::Diamonds),
-        ],
-        board: &three_bet_flop_board,
-        round: 2,
-        my_player: 0,
-        contributions: [900, 900],
-        raises_this_round: 0,
-        ..Default::default()
-    };
+    let tb_spot = SubgameSpot::new("Qd Jd", "Td 8s 2d").contribs(900, 900);
     let flop_exact_solver = SubgameSolver::new(2500).with_adaptive(false);
-    for (req_f, hist_f, label) in [
+    for (spot_f, hist_f, label) in [
         (
-            &srp_req,
+            &flop_spot,
             &[vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]],
             "Flop SRP",
         ),
         (
-            &tb_req,
+            &tb_spot,
             &[
                 vec![RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
                 vec![],
@@ -771,10 +424,7 @@ fn test_subgame_root_convergence_diagnostics() {
             "Flop 3-Bet",
         ),
     ] {
-        let rep = flop_exact_solver
-            .evaluate_root_convergence::<_, std::collections::HashMap<String, Vec<f64>>>(
-                req_f, hist_f, None, None,
-            );
+        let rep = spot_f.eval_convergence(&flop_exact_solver, hist_f, None);
         assert!(
             rep.root_regret_bb < 1.0,
             "Exact {label} root regret must be < 1.0 BB, got {:.3}",
@@ -783,47 +433,20 @@ fn test_subgame_root_convergence_diagnostics() {
     }
 
     /* Card-removal blocker effect on 3-spade river differentiates As blocker from non-blocker Ac */
-    let flush_river = [
-        Card::new(Rank::King, Suit::Spades),
-        Card::new(Rank::Nine, Suit::Spades),
-        Card::new(Rank::Four, Suit::Spades),
-        Card::new(Rank::Seven, Suit::Hearts),
-        Card::new(Rank::Three, Suit::Diamonds),
-    ];
-    let blocker_req = SubgameRequest {
-        hole: [
-            Card::new(Rank::Ace, Suit::Spades),
-            Card::new(Rank::Two, Suit::Diamonds),
-        ],
-        board: &flush_river,
-        round: 4,
-        my_player: 0,
-        contributions: [600, 600],
-        raises_this_round: 0,
-        ..Default::default()
-    };
-    let non_blocker_req = SubgameRequest {
-        hole: [
-            Card::new(Rank::Ace, Suit::Clubs),
-            Card::new(Rank::Two, Suit::Diamonds),
-        ],
-        ..blocker_req
-    };
+    let blocker_spot = SubgameSpot::new("As 2d", "Ks 9s 4s 7h 3d").contribs(600, 600);
+    let non_blocker_spot = blocker_spot.clone().with_hole("Ac 2d");
     let b_hist = [
         vec![RAISE_MIN, CALL_CHECK],
         vec![CALL_CHECK, CALL_CHECK],
         vec![CALL_CHECK, CALL_CHECK],
         vec![],
     ];
-    let p_blk = river_solver.solve(&blocker_req, &b_hist, None);
-    let p_noblk = river_solver.solve(&non_blocker_req, &b_hist, None);
-    let l1_blk: f64 = p_blk
-        .iter()
-        .zip(p_noblk.iter())
-        .map(|(a, b)| (a - b).abs())
-        .sum();
+    let p_blk = blocker_spot.solve(&river_solver, &b_hist, None);
+    let p_noblk = non_blocker_spot.solve(&river_solver, &b_hist, None);
+    assert_valid_probs(&p_blk, 1e-6, "River flush blocker");
+    let l1_blk = l1_distance(&p_blk, &p_noblk);
     assert!(
-        (p_blk.iter().sum::<f64>() - 1.0).abs() < 1e-6 && l1_blk > 1e-4,
+        l1_blk > 1e-4,
         "Nut flush blocker As2d must differ from Ac2d on 3-spade river (L1={l1_blk:.5})"
     );
 }

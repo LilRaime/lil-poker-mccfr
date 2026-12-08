@@ -99,7 +99,7 @@ RUSTFLAGS="-Ctarget-cpu=native -Cprofile-use=/tmp/pgo-data/merged.profdata" \
 * **Blueprint Abstraction Flags (`--board-texture`, `--multi-stack`, `--extended`)**:
   * `--board-texture`: appends compact 4-state postflop flop texture codes (`m` monotone, `p` paired, `w` wet two-tone connected, `d` dry).
   * `--multi-stack`: interleaves `15 BB` (`S15|`), `30 BB` (`S30|`), and `100 BB` (default unprefixed) episodes (`25% / 25% / 50%` schedule) in one binary, with optional short-stack repair via `--short-stacks-only`.
-  * `--extended`: enables all `112` postflop buckets (`0..=111`), 4-state flop texture + 3-state turn texture (`c` clean, `p` paired, `x` 3-flush/4-flush/4-straight danger), and a 4-tier tournament stack grid (`15 / 25 / 45 / 100 BB` via `S15|`, `S25|`, `S45|`, and unprefixed keys). During inference, `lookup_strategy_stack_interpolated` smoothly interpolates adjacent anchors (`15/25/45/100 BB`) and maintains backward compatibility with 3-tier `S30|` models.
+  * `--extended`: enables all `112` postflop buckets (`0..=111`), 4-state flop texture + 3-state turn texture (`c` clean, `p` paired, `x` 3-flush/4-flush/4-straight danger), and a 4-tier tournament stack grid (`15 / 25 / 45 / 100 BB` via `S15|`, `S25|`, `S45|`, and unprefixed keys). During inference, `lookup_strategy_stack_interpolated` (`src/cfr/fallback/lookup.rs`) smoothly interpolates adjacent anchors (`15/25/45/100 BB`) and maintains backward compatibility with 3-tier `S30|` models.
 
 ### Geometric Street-Aware Bet Sizing (`src/game/holdem/actions.rs`, `src/game/holdem/state.rs`)
 Actions use discrete index codes `FOLD = 0`, `CALL_CHECK = 1`, `RAISE_MIN = 2`, `RAISE_THIRD_POT = 3`, `RAISE_HALF_POT = 4`, `ALL_IN = 5`:
@@ -114,11 +114,13 @@ $$
 
 ## 5. Real-Time Subgame Search, Safe Resolving & Action Translation
 
-### Depth-Limited Subgame & Exact River Solvers (`src/cfr/subgame/`)
-In Heads-Up play, `SubgameSolver` triggers at `ROUND_TURN`, `ROUND_RIVER`, and `ROUND_FLOP` pots $\ge 8\text{ BB}$ (`SUBGAME_FLOP_TRIGGER_POT`), dispatching either to the exact deterministic River solver or the depth-limited Flop/Turn CFR+ solver (when `< 8 BB` SRP Flop spots are invoked directly, a 1-street depth cap and `0.90×` fast budget apply when `to_call == 0`):
-* **Exact Deterministic Vectorized River CFR+ Solver** (`src/cfr/subgame/river.rs`): On 5-card `ROUND_RIVER` nodes, `solve_exact_river` compresses opponent and non-clairvoyant hero ranges into at most `MAX_RIVER_BUCKETS = 16` score-quantile buckets while preserving Hero's exact private hand in slot `0`, precomputes exact showdown win/lose matrices, prunes non-root deep re-raise branches (`raises_this_round >= 2`) to fold/call/largest raise, and runs `(effective_iterations / 5).clamp(40, 160)` zero-allocation vectorized CFR+ sweeps with a 25% linear burn-in.
-* **Bayesian Opponent Reach Ranges & Cross-Street Carryover**: `OpponentReachDistribution` initializes priors from preflop action lines (limp, open, 3-bet) adapted by observed VPIP/PFR and updates weights across postflop streets, textures, and bet sizes. Solved `CachedReach` distributions carry forward across Flop $\to$ Turn $\to$ River transitions via `RoundTracker`, and `OppStreetProfile` enables street-specific opponent node locking for fold/raise/overbet-bluff tendencies.
-* **Depth-Limited Flop/Turn CFR+, Symmetry & Burn-In** (`src/cfr/subgame/solver.rs`, `src/cfr/subgame/traversal.rs`): When updating Hero, root hands alternate between exact private hole cards and `hero_reach`; when updating Opponent, Hero hole cards are always sampled from `hero_reach` so Opponent cannot learn a clairvoyant counter-strategy. `run_worker_iterations` uses a 20% burn-in (when `num_iters >= 20`) with linear strategy weighting afterwards, and fans out across threads when `effective_iterations >= 600`.
+### Exact Flop/Turn/River & Depth-Limited Subgame Solvers (`src/cfr/subgame/`)
+In Heads-Up play, `SubgameSolver` triggers at `ROUND_TURN`, `ROUND_RIVER`, and `ROUND_FLOP` pots $\ge 8\text{ BB}$ (`SUBGAME_FLOP_TRIGGER_POT`), dispatching eligible 3-/4-/5-card boards to exact deterministic vectorized CFR+ solvers (`flop.rs`, `turn.rs`, `river.rs`) built on a shared zero-allocation CFR+ kernel (`exact_cfr.rs`) and range/matrix utilities (`exact_common.rs`), with sampled depth-limited CFR+ (`solver.rs`, `traversal.rs`) as fallback and root-regret diagnostics in `diagnostics.rs` (when `< 8 BB` SRP Flop spots are invoked directly, a 1-street depth cap and `0.90×` fast budget apply when `to_call == 0`):
+* **Exact Vectorized River CFR+ Solver** (`src/cfr/subgame/river.rs`): Compresses opponent and non-clairvoyant hero ranges into at most `MAX_RIVER_BUCKETS = 16` score-quantile buckets while preserving Hero's exact private hand in slot `0`, precomputes blocker-aware showdown `win`/`lose`/`compat` matrices, and runs `(effective_iterations / 5).clamp(40, 160)` zero-allocation vectorized CFR+ sweeps with a 25% linear burn-in.
+* **Exact 2-Street Turn+River CFR+ Solver** (`src/cfr/subgame/turn.rs`): Compresses ranges into at most `MAX_TURN_BUCKETS = 12` `(base_bucket, score)` quantile buckets, evaluates `MAX_STRATIFIED_RIVERS = 8` stratified River board runouts plus stratum-weighted All-In equity matrices, and runs `(effective_iterations / 16).clamp(32, 96)` sweeps with a 25% linear burn-in (falling back to depth-1 sampled continuation if `max_depth_streets == 1`).
+* **Exact Depth-Limited Flop CFR+ Solver** (`src/cfr/subgame/flop.rs`): Compresses ranges into at most `MAX_FLOP_BUCKETS = 10` `(base_bucket, score)` quantile buckets, evaluates stratified Turn/River runouts (`MAX_STRATIFIED_TURNS_D2 = 4` / `MAX_STRATIFIED_TURNS_D1 = 6`, `RIVERS_PER_TURN = 3`) paired with Pluribus-style `4×4` Turn continuation leaves, and runs `(effective_iterations / 16).clamp(48, 140)` sweeps.
+* **Bayesian Opponent Reach Ranges & Cross-Street Carryover**: `OpponentReachDistribution` initializes priors from preflop action lines (limp, open, 3-bet) adapted by observed VPIP/PFR and updates weights across postflop streets, textures, and bet sizes. Solved `CachedStreetReach` distributions carry forward across Flop $\to$ Turn $\to$ River transitions via `RoundTracker`, and `OppStreetProfile` enables street-specific opponent node locking for fold/raise/overbet-bluff tendencies.
+* **Sampled Depth-Limited Fallback, Symmetry & Burn-In** (`src/cfr/subgame/solver.rs`, `src/cfr/subgame/traversal.rs`): When falling back to sampled traversal, root Hero updates alternate between exact private hole cards and `hero_reach`, while Opponent updates always sample Hero hole cards from `hero_reach` so Opponent cannot learn a clairvoyant counter-strategy. `run_worker_iterations` uses a 20% burn-in (when `num_iters >= 20`) with linear strategy weighting afterwards, and fans out across threads when `effective_iterations >= 600`.
 * **Pluribus-Style `4 × 4` Multi-Policy Continuation Leaves** (`src/cfr/subgame/leaf.rs`): At depth-limited Flop/Turn cutoffs, both players select simultaneously over 4 continuation policies (`balanced`, `tight-fold`, `station-call`, `aggressive`) initialized from `opp_prior_bias` and `OppStreetProfile`. The zero-sum leaf evaluator models future realization (`IP 1.08×` vs `OOP 0.92×`), turn strong-draw implied odds (`buckets 15..=27`), and river nut-blocker bluffing propensities (`buckets 88..=90`).
 * **Adaptive Iteration Budget**:
 
@@ -137,12 +139,15 @@ $$
 Results are clamped to `[max(100, base / 3).min(base), max(base * 3, 6000)]`.
 
 ### Safe Resolving (`src/cfr/subgame/root.rs`, Burch et al. 2014)
-To prevent out-of-distribution exploitation, `finalize_root_strategy` blends subgame CFR+ policies with blueprint/GTO fallback distributions (`src/cfr/fallback/heuristic.rs`):
-* **Exact River (`is_exact_river = true`)**:
+To prevent out-of-distribution exploitation, `finalize_root_strategy` blends subgame CFR+ policies with blueprint/GTO fallback distributions (`src/cfr/fallback/{heuristic,lookup}.rs`):
+* **Exact River (`is_exact_solve && round == ROUND_RIVER`)**:
   * Standard made hands & strong draws: `95%` solved / `5%` fallback.
   * Air & weak board-pair holdings (`bucket < BUCKET_STRONG_DRAW_MIN`, `BUCKET_WEAK_PAIR_MIN`, or `THREE_FLUSH_BOTTOM_PAIR`): zeroes `ALL_IN` (and all raises when facing a bet with air/`BUCKET_WEAK_PAIR_MIN`), then blends `85%` solved / `15%` fallback when `to_call == 0`, `96%` solved / `4%` fallback when `solved[FOLD] >= fallback[FOLD]`, or `75%` solved / `25%` fallback otherwise.
-* **Depth-Limited Flop & Turn (`is_exact_river = false`)**:
-  * Standard made hands & strong draws: `88%` solved / `12%` fallback.
+* **Exact Flop & Turn (`is_exact_solve && round < ROUND_RIVER`)**:
+  * Standard made hands & strong draws: `90%` solved / `10%` fallback.
+  * Air & weak board-pair holdings: applies the same raise/`ALL_IN` clamping, then blends `75%` solved / `25%` fallback when `to_call == 0`, `92%` solved / `8%` fallback when `solved[FOLD] >= fallback[FOLD]`, or `70%` solved / `30%` fallback otherwise.
+* **Sampled Fallback (`!is_exact_solve`)**:
+  * Standard made hands & strong draws: `72%` solved / `28%` fallback on Flop, `88%` solved / `12%` fallback on Turn/River.
   * Air & weak board-pair holdings: applies the same raise/`ALL_IN` clamping, then blends `65%` solved / `35%` fallback when `to_call == 0`, or `40%` solved / `60%` fallback when facing a bet.
 
 ### Pseudo-Harmonic Action Translation (`src/live/protocol.rs`, `src/live/decision.rs`)

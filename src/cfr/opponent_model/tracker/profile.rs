@@ -14,7 +14,11 @@ static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 impl OpponentTracker {
     /** Applies exponential session decay to historical counters so recent hands adapt faster */
     pub fn apply_session_decay(&mut self, factor: f64) {
-        let f = factor.clamp(0.1, 1.0);
+        self.scale_session_counters(factor.clamp(0.1, 1.0));
+        self.clamp_session_counter_invariants();
+    }
+
+    fn scale_session_counters(&mut self, f: f64) {
         let scale = |v: &mut u64| *v = (*v as f64 * f).round() as u64;
         for field in [
             &mut self.total_hands,
@@ -77,7 +81,9 @@ impl OpponentTracker {
                 scale(a);
             }
         }
+    }
 
+    fn clamp_session_counter_invariants(&mut self) {
         self.vpip_hands = self.vpip_hands.min(self.total_hands);
         self.pfr_hands = self.pfr_hands.min(self.vpip_hands);
         self.check_count = self.check_count.min(self.call_count);

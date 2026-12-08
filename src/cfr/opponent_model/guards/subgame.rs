@@ -4,7 +4,7 @@ use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{
     action_idx, allow_sub_tp_river_overbet_catch, apply_overbet_allin_cap, apply_pot_commit_rescue,
-    apply_river_bluff_cap, first_action_idx, force_action, shift_action_to, zero_and_sum,
+    apply_river_bluff_cap, first_action_idx, force_action, shift_action_to, shift_where_to,
 };
 use super::shared_postflop::{
     apply_shared_turn_draw_odds_fold, apply_shared_turn_river_free_pot_control,
@@ -295,17 +295,18 @@ impl OpponentTracker {
         {
             return;
         }
-        let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-        if shifted > 0.0 {
+        let primary = if pb.is_air_or_weak_draw() || pb.is_crushed_pair() {
+            FOLD
+        } else {
+            CALL_CHECK
+        };
+        if shift_where_to(
+            probs,
+            ctx.legal_actions,
+            |a| a >= RAISE_MIN,
+            &[primary, CALL_CHECK, FOLD],
+        ) {
             reasons.insert(GuardId::PostSubgameReraiseCap);
-            let primary = if pb.is_air_or_weak_draw() || pb.is_crushed_pair() {
-                FOLD
-            } else {
-                CALL_CHECK
-            };
-            if let Some(t_i) = first_action_idx(ctx.legal_actions, &[primary, CALL_CHECK, FOLD]) {
-                probs[t_i] += shifted;
-            }
         }
     }
 

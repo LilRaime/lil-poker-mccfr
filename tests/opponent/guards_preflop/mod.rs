@@ -1,4 +1,5 @@
-mod open_and_3bet;
+mod bb_defense_and_3bet;
+mod sb_opens;
 mod shove_and_nash;
 
 use crate::opponent::hole;

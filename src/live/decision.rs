@@ -481,17 +481,6 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
         && s.active_opponents == 1
         && (s.round >= ROUND_TURN || (s.round == ROUND_FLOP && s.pot >= flop_trigger_pot));
 
-    let (opp_vpip_opt, opp_pfr_opt) = if tracker.is_overbet_bluffer() {
-        (
-            Some(tracker.vpip_ratio()),
-            Some(tracker.pfr_ratio().max(0.50)),
-        )
-    } else if tracker.total_hands >= 6 {
-        (Some(tracker.vpip_ratio()), Some(tracker.pfr_ratio()))
-    } else {
-        (None, None)
-    };
-
     let raw_probs = if use_subgame {
         let effective_contributions = if s.has_uncallable_overbet && s.active_opponents == 1 {
             let my_c_real = (s.pot - s.to_call).max(0) / 2;
@@ -509,23 +498,17 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
         };
         let default_solver = SubgameSolver::default();
         let active_solver = sp.solver.unwrap_or(&default_solver);
-        active_solver.solve_with_source_arr(
-            &SubgameRequest {
-                hole: *s.hole,
-                board: s.board,
-                round: s.round,
-                my_player: s.my_player,
-                contributions: effective_contributions,
-                raises_this_round: sp.raises_this_round,
-                opp_vpip: opp_vpip_opt,
-                opp_pfr: opp_pfr_opt,
-                opp_aggression: tracker.subgame_bluff_multiplier(),
-                opp_profile: tracker.subgame_street_profile(),
-            },
-            s.history,
-            Some(sp.strategy_map),
-            sp.solver_ctx,
-        )
+        let req = SubgameRequest {
+            hole: *s.hole,
+            board: s.board,
+            round: s.round,
+            my_player: s.my_player,
+            contributions: effective_contributions,
+            raises_this_round: sp.raises_this_round,
+            ..Default::default()
+        }
+        .with_tracker(tracker);
+        active_solver.solve_with_source_arr(&req, s.history, Some(sp.strategy_map), sp.solver_ctx)
     } else {
         /* 2. Abstract Strategy Model Lookup (single-model multi-stack & pseudo-harmonic interpolation aware) */
         let eff_stack_bb = if s.eff_chips > 0 && s.bb > 0 {

@@ -249,6 +249,232 @@ fn finalize_replay_hand(
     tracker.end_hand();
 }
 
+fn replay_legal_actions(to_call: i32, stack: i32) -> Vec<String> {
+    if to_call == 0 {
+        if stack <= 0 {
+            vec!["check".to_string()]
+        } else {
+            vec![
+                "check".to_string(),
+                "bet".to_string(),
+                "raise".to_string(),
+                "all_in".to_string(),
+            ]
+        }
+    } else if stack > 0 && stack <= to_call {
+        vec!["fold".to_string(), "call".to_string()]
+    } else {
+        vec![
+            "fold".to_string(),
+            "call".to_string(),
+            "raise".to_string(),
+            "all_in".to_string(),
+        ]
+    }
+}
+
+struct ReplayRunner<'a, S: StrategySource + ?Sized> {
+    file_name: &'a str,
+    strategy: &'a S,
+    strategy_index: Option<&'a StrategyLookupIndex>,
+    enable_subgame: bool,
+    exploit_factor: f64,
+    tracker: OpponentTracker,
+    solver: SubgameSolver,
+    solver_ctx: SubgameContext,
+    rng: SmallRng,
+    bb: i32,
+    stack_size: i32,
+    hand: ReplayHandState,
+    summary: ReplaySummary,
+}
+
+impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
+    fn sync_hand(&mut self, hand_id: u64) {
+        if hand_id != self.hand.hand_id {
+            self.hand.reset_for_hand(hand_id, self.bb);
+            self.solver_ctx.reset_hand();
+        }
+    }
+
+    fn handle_match_start(&mut self, rest: &str) {
+        if let Some(b) = find_kv(rest, "blinds=")
+            && let Some((_, bb_s)) = b.split_once('/')
+            && let Ok(parsed_bb) = bb_s.parse::<i32>()
+        {
+            self.bb = parsed_bb.max(1);
+        }
+        if let Some(st) = find_kv(rest, "stack=")
+            && let Ok(parsed_st) = st.parse::<i32>()
+        {
+            self.stack_size = parsed_st.max(self.bb * 2);
+            self.solver = self.solver.with_stack_size(self.stack_size);
+        }
+        self.tracker = OpponentTracker::new();
+        self.tracker.set_exploit_factor(self.exploit_factor);
+        self.solver_ctx.reset_hand();
+        self.hand.reset_for_hand(0, self.bb);
+    }
+
+    fn handle_opp_line(&mut self, rest: &str) {
+        let Some(h_id) = find_kv(rest, "h=").and_then(|v| v.parse::<u64>().ok()) else {
+            return;
+        };
+        self.sync_hand(h_id);
+        let Some(round) = find_kv(rest, "s=").and_then(street_name_to_round) else {
+            return;
+        };
+        let (act_name, amt) = find_kv(rest, "act=").map_or(("check", 0), parse_action_token);
+        let pot_after = find_kv(rest, "pot=")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(self.hand.prev_pot);
+        let opp_pot_before = (pot_after - amt).max(self.hand.prev_pot).max(self.bb);
+        let act_u8 = map_logged_action_to_u8(act_name, amt, opp_pot_before);
+        let facing_bet = round >= ROUND_FLOP && normalize_action_class(act_name) != "check";
+        let bet_added = if amt > 0 { amt } else { 0 };
+        if round == ROUND_PREFLOP {
+            self.hand.opp_acted_pf = true;
+            if act_u8 >= RAISE_MIN {
+                self.hand.opp_vpip = true;
+                self.hand.opp_pfr = true;
+            } else if act_u8 == CALL_CHECK && normalize_action_class(act_name) == "call" {
+                self.hand.opp_vpip = true;
+            }
+        } else {
+            if round == ROUND_RIVER && act_u8 >= RAISE_MIN {
+                self.hand.opp_raised_river = true;
+            }
+            if act_u8 >= RAISE_MIN && bet_added > 0 {
+                self.hand.last_opp_post_bet = bet_added;
+                self.hand.last_opp_post_pot = opp_pot_before;
+            }
+        }
+        self.tracker.record_action_street_detailed(
+            act_u8,
+            round,
+            facing_bet,
+            bet_added,
+            opp_pot_before,
+        );
+        self.hand.history[(round - 1) as usize].push(act_u8);
+        self.hand.prev_pot = pot_after.max(self.hand.prev_pot);
+    }
+
+    fn handle_game_line(&mut self, rest: &str) {
+        let Some(h_id) = find_kv(rest, "h=").and_then(|v| v.parse::<u64>().ok()) else {
+            return;
+        };
+        self.sync_hand(h_id);
+        let Some(street_str) = find_kv(rest, "s=") else {
+            return;
+        };
+        let Some(round) = street_name_to_round(street_str) else {
+            return;
+        };
+        let hole_vec = find_kv(rest, "hole=").map_or_else(Vec::new, parse_compact_cards);
+        if hole_vec.len() != 2 {
+            return;
+        }
+        let hole = [hole_vec[0], hole_vec[1]];
+        let board = find_kv(rest, "board=").map_or_else(Vec::new, parse_compact_cards);
+        let pos = find_kv(rest, "pos=").unwrap_or("SB");
+        self.hand.hero_player = usize::from(pos == "BB");
+        let pot = find_kv(rest, "pot=")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(self.bb);
+        let to_call = find_kv(rest, "call=")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0);
+        let stack = find_kv(rest, "stack=")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(self.stack_size);
+        self.bb = find_kv(rest, "bb=")
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(self.bb)
+            .max(1);
+        let (old_guards, _) = extract_bracket_kv(rest, "guards=");
+        let old_act_raw = find_kv(rest, "act=").unwrap_or("check");
+        let (old_act_name, old_amt) = parse_action_token(old_act_raw);
+
+        let my_contrib = ((pot - to_call) / 2).max(0);
+        let opp_contrib = (pot - my_contrib).max(my_contrib + to_call);
+        let contributions = if self.hand.hero_player == 0 {
+            [my_contrib, opp_contrib]
+        } else {
+            [opp_contrib, my_contrib]
+        };
+        let raises_this_round = self.hand.history[(round - 1) as usize]
+            .iter()
+            .filter(|&&a| a >= RAISE_MIN)
+            .count() as u8;
+        let legal = replay_legal_actions(to_call, stack);
+
+        let req = LiveDecisionRequest {
+            hole,
+            board: &board,
+            legal: &legal,
+            to_call,
+            pot,
+            subgame_search: self.enable_subgame,
+            history: self.hand.history,
+            my_player: self.hand.hero_player,
+            contributions,
+            raises_this_round,
+            active_opponents: 1,
+            big_blind: self.bb,
+            my_chips: stack,
+            opp_chips: None,
+            current_bet: to_call,
+            seat_position: Some(self.hand.hero_player as u8),
+            active_bet_blend: None,
+            strategy_index: self.strategy_index,
+            solver: Some(&self.solver),
+        };
+        let (new_act, new_amt, trace) = decide_action_traced_with_rng(
+            &req,
+            self.strategy,
+            &self.tracker,
+            Some(&mut self.solver_ctx),
+            &mut self.rng,
+        );
+
+        let old_cls = normalize_action_class(old_act_name);
+        let new_cls = normalize_action_class(&new_act);
+        let s_idx = (round - 1) as usize;
+        self.summary.total_spots += 1;
+        self.summary.per_street_total[s_idx] += 1;
+        if old_cls == new_cls {
+            self.summary.matched_class_spots += 1;
+            self.summary.per_street_matched[s_idx] += 1;
+        } else {
+            self.summary.diffs.push(ReplaySpotDiff {
+                file_name: self.file_name.to_string(),
+                hand_id: h_id,
+                street: street_str.to_string(),
+                hole: find_kv(rest, "hole=").unwrap_or("-").to_string(),
+                board: find_kv(rest, "board=").unwrap_or("-").to_string(),
+                pot,
+                to_call,
+                old_action: old_act_raw.to_string(),
+                new_action: format_new_action(&new_act, new_amt),
+                old_guards: old_guards.to_string(),
+                new_guards: format!("{:?}", trace.guard_reasons),
+            });
+        }
+
+        let old_u8 = map_logged_action_to_u8(old_act_name, old_amt, pot.max(self.hand.prev_pot));
+        self.hand.history[s_idx].push(old_u8);
+        self.hand.prev_pot = pot.max(self.hand.prev_pot);
+    }
+
+    fn handle_hand_line(&mut self, rest: &str) {
+        self.summary.hands += 1;
+        let board = find_kv(rest, "board=").map_or_else(Vec::new, parse_compact_cards);
+        let (sd_tok, _) = extract_bracket_kv(rest, "sd=");
+        finalize_replay_hand(&self.hand, &mut self.tracker, &board, sd_tok, self.bb);
+    }
+}
+
 /**
  * Deterministically replays a single live match transcript string against `strategy` and returns
  * per-street action agreement counts and spot-level differences.
@@ -262,220 +488,41 @@ pub fn replay_match_log_str<S: StrategySource + ?Sized>(
     exploit_factor: f64,
     seed: u64,
 ) -> ReplaySummary {
-    let mut summary = ReplaySummary {
-        files: 1,
-        ..Default::default()
-    };
     let mut tracker = OpponentTracker::new();
     tracker.set_exploit_factor(exploit_factor);
-    let mut solver = SubgameSolver::default();
-    let mut solver_ctx = SubgameContext::new();
-    let mut rng = SmallRng::seed_from_u64(seed);
-    let mut bb = BIG_BLIND;
-    let mut stack_size = 10_000;
-    let mut hand = ReplayHandState::default();
+    let mut runner = ReplayRunner {
+        file_name,
+        strategy,
+        strategy_index,
+        enable_subgame,
+        exploit_factor,
+        tracker,
+        solver: SubgameSolver::default(),
+        solver_ctx: SubgameContext::new(),
+        rng: SmallRng::seed_from_u64(seed),
+        bb: BIG_BLIND,
+        stack_size: 10_000,
+        hand: ReplayHandState::default(),
+        summary: ReplaySummary {
+            files: 1,
+            ..Default::default()
+        },
+    };
 
     for line in content.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("[MATCH_START]") {
-            if let Some(b) = find_kv(rest, "blinds=")
-                && let Some((_, bb_s)) = b.split_once('/')
-                && let Ok(parsed_bb) = bb_s.parse::<i32>()
-            {
-                bb = parsed_bb.max(1);
-            }
-            if let Some(st) = find_kv(rest, "stack=")
-                && let Ok(parsed_st) = st.parse::<i32>()
-            {
-                stack_size = parsed_st.max(bb * 2);
-                solver = solver.with_stack_size(stack_size);
-            }
-            tracker = OpponentTracker::new();
-            tracker.set_exploit_factor(exploit_factor);
-            solver_ctx.reset_hand();
-            hand.reset_for_hand(0, bb);
+            runner.handle_match_start(rest);
         } else if let Some(rest) = trimmed.strip_prefix("[OPP]") {
-            let Some(h_id) = find_kv(rest, "h=").and_then(|v| v.parse::<u64>().ok()) else {
-                continue;
-            };
-            if h_id != hand.hand_id {
-                hand.reset_for_hand(h_id, bb);
-                solver_ctx.reset_hand();
-            }
-            let Some(round) = find_kv(rest, "s=").and_then(street_name_to_round) else {
-                continue;
-            };
-            let (act_name, amt) = find_kv(rest, "act=").map_or(("check", 0), parse_action_token);
-            let pot_after = find_kv(rest, "pot=")
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(hand.prev_pot);
-            let opp_pot_before = (pot_after - amt).max(hand.prev_pot).max(bb);
-            let act_u8 = map_logged_action_to_u8(act_name, amt, opp_pot_before);
-            let facing_bet = round >= ROUND_FLOP && normalize_action_class(act_name) != "check";
-            let bet_added = if amt > 0 { amt } else { 0 };
-            if round == ROUND_PREFLOP {
-                hand.opp_acted_pf = true;
-                if act_u8 >= RAISE_MIN {
-                    hand.opp_vpip = true;
-                    hand.opp_pfr = true;
-                } else if act_u8 == CALL_CHECK && normalize_action_class(act_name) == "call" {
-                    hand.opp_vpip = true;
-                }
-            } else {
-                if round == ROUND_RIVER && act_u8 >= RAISE_MIN {
-                    hand.opp_raised_river = true;
-                }
-                if act_u8 >= RAISE_MIN && bet_added > 0 {
-                    hand.last_opp_post_bet = bet_added;
-                    hand.last_opp_post_pot = opp_pot_before;
-                }
-            }
-            tracker.record_action_street_detailed(
-                act_u8,
-                round,
-                facing_bet,
-                bet_added,
-                opp_pot_before,
-            );
-            hand.history[(round - 1) as usize].push(act_u8);
-            hand.prev_pot = pot_after.max(hand.prev_pot);
+            runner.handle_opp_line(rest);
         } else if let Some(rest) = trimmed.strip_prefix("[GAME]") {
-            let Some(h_id) = find_kv(rest, "h=").and_then(|v| v.parse::<u64>().ok()) else {
-                continue;
-            };
-            if h_id != hand.hand_id {
-                hand.reset_for_hand(h_id, bb);
-                solver_ctx.reset_hand();
-            }
-            let Some(street_str) = find_kv(rest, "s=") else {
-                continue;
-            };
-            let Some(round) = street_name_to_round(street_str) else {
-                continue;
-            };
-            let hole_vec = find_kv(rest, "hole=").map_or_else(Vec::new, parse_compact_cards);
-            if hole_vec.len() != 2 {
-                continue;
-            }
-            let hole = [hole_vec[0], hole_vec[1]];
-            let board = find_kv(rest, "board=").map_or_else(Vec::new, parse_compact_cards);
-            let pos = find_kv(rest, "pos=").unwrap_or("SB");
-            hand.hero_player = usize::from(pos == "BB");
-            let pot = find_kv(rest, "pot=")
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(bb);
-            let to_call = find_kv(rest, "call=")
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(0);
-            let stack = find_kv(rest, "stack=")
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(stack_size);
-            bb = find_kv(rest, "bb=")
-                .and_then(|v| v.parse::<i32>().ok())
-                .unwrap_or(bb)
-                .max(1);
-            let (old_guards, _) = extract_bracket_kv(rest, "guards=");
-            let old_act_raw = find_kv(rest, "act=").unwrap_or("check");
-            let (old_act_name, old_amt) = parse_action_token(old_act_raw);
-
-            let my_contrib = ((pot - to_call) / 2).max(0);
-            let opp_contrib = (pot - my_contrib).max(my_contrib + to_call);
-            let contributions = if hand.hero_player == 0 {
-                [my_contrib, opp_contrib]
-            } else {
-                [opp_contrib, my_contrib]
-            };
-            let raises_this_round = hand.history[(round - 1) as usize]
-                .iter()
-                .filter(|&&a| a >= RAISE_MIN)
-                .count() as u8;
-            let legal: &[String] = if to_call == 0 {
-                if stack <= 0 {
-                    &["check".to_string()]
-                } else {
-                    &[
-                        "check".to_string(),
-                        "bet".to_string(),
-                        "raise".to_string(),
-                        "all_in".to_string(),
-                    ]
-                }
-            } else if stack > 0 && stack <= to_call {
-                &["fold".to_string(), "call".to_string()]
-            } else {
-                &[
-                    "fold".to_string(),
-                    "call".to_string(),
-                    "raise".to_string(),
-                    "all_in".to_string(),
-                ]
-            };
-
-            let req = LiveDecisionRequest {
-                hole,
-                board: &board,
-                legal,
-                to_call,
-                pot,
-                subgame_search: enable_subgame,
-                history: hand.history,
-                my_player: hand.hero_player,
-                contributions,
-                raises_this_round,
-                active_opponents: 1,
-                big_blind: bb,
-                my_chips: stack,
-                opp_chips: None,
-                current_bet: to_call,
-                seat_position: Some(hand.hero_player as u8),
-                active_bet_blend: None,
-                strategy_index,
-                solver: Some(&solver),
-            };
-            let (new_act, new_amt, trace) = decide_action_traced_with_rng(
-                &req,
-                strategy,
-                &tracker,
-                Some(&mut solver_ctx),
-                &mut rng,
-            );
-
-            let old_cls = normalize_action_class(old_act_name);
-            let new_cls = normalize_action_class(&new_act);
-            let s_idx = (round - 1) as usize;
-            summary.total_spots += 1;
-            summary.per_street_total[s_idx] += 1;
-            if old_cls == new_cls {
-                summary.matched_class_spots += 1;
-                summary.per_street_matched[s_idx] += 1;
-            } else {
-                summary.diffs.push(ReplaySpotDiff {
-                    file_name: file_name.to_string(),
-                    hand_id: h_id,
-                    street: street_str.to_string(),
-                    hole: find_kv(rest, "hole=").unwrap_or("-").to_string(),
-                    board: find_kv(rest, "board=").unwrap_or("-").to_string(),
-                    pot,
-                    to_call,
-                    old_action: old_act_raw.to_string(),
-                    new_action: format_new_action(&new_act, new_amt),
-                    old_guards: old_guards.to_string(),
-                    new_guards: format!("{:?}", trace.guard_reasons),
-                });
-            }
-
-            let old_u8 = map_logged_action_to_u8(old_act_name, old_amt, pot.max(hand.prev_pot));
-            hand.history[s_idx].push(old_u8);
-            hand.prev_pot = pot.max(hand.prev_pot);
+            runner.handle_game_line(rest);
         } else if let Some(rest) = trimmed.strip_prefix("[HAND]") {
-            summary.hands += 1;
-            let board = find_kv(rest, "board=").map_or_else(Vec::new, parse_compact_cards);
-            let (sd_tok, _) = extract_bracket_kv(rest, "sd=");
-            finalize_replay_hand(&hand, &mut tracker, &board, sd_tok, bb);
+            runner.handle_hand_line(rest);
         }
     }
 
-    summary
+    runner.summary
 }
 
 fn collect_log_files(path: &Path) -> Vec<PathBuf> {

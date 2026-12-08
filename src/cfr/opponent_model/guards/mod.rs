@@ -1,7 +1,7 @@
 /*! Priority-Ordered Tactical Guards Architecture:
  * - context / helpers: precomputed decision context and zero-cost probability helpers
  * - subgame: Essential safety invariants for Turn/River online subgame solves
- * - Tier 1 (`tier1_boosts`): Soft value/sizing boosts, button steals, and blocker bluffs
+ * - Tier 1 (`tier1_preflop`, `tier1_postflop`): Soft value/sizing boosts, button steals, and blocker bluffs
  * - Tier 2 (`tier2_preflop`, `tier2_shove` & `tier2_caps`): Hard preflop discipline, shove defense, raise caps, and pot control
  * - Tier 3 (`station::apply_postflop_barrel_and_pot_commitment_guards`): Terminal barrel folds & pot-commitment rescue
  */
@@ -11,7 +11,8 @@ mod helpers;
 mod post_selection;
 mod shared_postflop;
 mod subgame;
-mod tier1_boosts;
+mod tier1_postflop;
+mod tier1_preflop;
 mod tier2_caps;
 mod tier2_preflop;
 mod tier2_shove;
