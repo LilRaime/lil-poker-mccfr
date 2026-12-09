@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use rand::SeedableRng;
 use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng};
 
 use super::super::compact::CompactStrategy;
 use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
@@ -282,11 +282,12 @@ fn summarize_standard_result(
 
 struct BenchmarkLoopState<'a> {
     opp_tracker: &'a mut OpponentTracker,
-    rng: &'a mut SmallRng,
+    deal_rng: &'a mut SmallRng,
     total_stats: &'a mut SimStats,
     pos_stats: &'a mut [SimStats; 2],
     duplicate_stats: &'a mut SimStats,
     guard_telemetry: &'a mut HashMap<GuardId, (u64, f64)>,
+    deal_net_chips: &'a mut Vec<f64>,
 }
 
 fn run_duplicate_deals(
@@ -297,10 +298,14 @@ fn run_duplicate_deals(
 ) {
     let show_logs = !cfg.quiet && (cfg.delay_ms > 0 || cfg.total_episodes <= 10);
     for ep in 1..=cfg.total_episodes {
-        let deck = deal_cards_prefix(st.rng, CARDS_PER_DEAL);
+        let deck = deal_cards_prefix(st.deal_rng, CARDS_PER_DEAL);
         let hole_a = [deck[0], deck[1]];
         let hole_b = [deck[2], deck[3]];
         let runout = &deck[4..CARDS_PER_DEAL];
+        let seed1: u64 = st.deal_rng.random();
+        let seed2: u64 = st.deal_rng.random();
+        let mut hand_rng1 = SmallRng::seed_from_u64(seed1);
+        let mut hand_rng2 = SmallRng::seed_from_u64(seed2);
 
         if show_logs {
             println!("\n=== Deal {}/{} (Duplicate) ===", ep, cfg.total_episodes);
@@ -317,7 +322,7 @@ fn run_duplicate_deals(
                 ..*base_hand_cfg
             },
             st.opp_tracker,
-            st.rng,
+            &mut hand_rng1,
         );
         st.pos_stats[0].record(ret1);
         st.total_stats.record(ret1);
@@ -334,7 +339,7 @@ fn run_duplicate_deals(
                 ..*base_hand_cfg
             },
             st.opp_tracker,
-            st.rng,
+            &mut hand_rng2,
         );
         st.pos_stats[1].record(ret2);
         st.total_stats.record(ret2);
@@ -342,6 +347,7 @@ fn run_duplicate_deals(
 
         let net_edge = ret1 + ret2;
         st.duplicate_stats.record(net_edge);
+        st.deal_net_chips.push(net_edge);
 
         if !cfg.quiet && (show_logs || ep % 200 == 0 || ep == cfg.total_episodes) {
             println!(
@@ -365,7 +371,14 @@ fn run_standard_episodes(
             _ => ((ep - 1) % 2) as usize,
         };
         let label = format!("Episode {ep}");
-        let game = TexasHoldemGame::new_random(st.rng).with_stack(stack_size);
+        let deck = deal_cards_prefix(st.deal_rng, CARDS_PER_DEAL);
+        let game = TexasHoldemGame::new_dealt_with_stack(
+            [deck[0], deck[1]],
+            [deck[2], deck[3]],
+            &deck[4..CARDS_PER_DEAL],
+            stack_size,
+        );
+        let mut hand_rng = SmallRng::seed_from_u64(st.deal_rng.random());
         let (ret, reasons) = simulate_holdem_hand_traced(
             game,
             &SimHandConfig {
@@ -375,7 +388,7 @@ fn run_standard_episodes(
                 ..*base_hand_cfg
             },
             st.opp_tracker,
-            st.rng,
+            &mut hand_rng,
         );
         st.pos_stats[my_player].record(ret);
         st.total_stats.record(ret);
@@ -421,13 +434,19 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
     let mut pos_stats = [SimStats::default(), SimStats::default()];
     let mut duplicate_stats = SimStats::default();
     let mut guard_telemetry: HashMap<GuardId, (u64, f64)> = HashMap::new();
+    let mut deal_net_chips = Vec::with_capacity(if cfg.duplicate_mode {
+        cfg.total_episodes as usize
+    } else {
+        0
+    });
     let mut loop_state = BenchmarkLoopState {
         opp_tracker: &mut opp_tracker,
-        rng: &mut rng,
+        deal_rng: &mut rng,
         total_stats: &mut total_stats,
         pos_stats: &mut pos_stats,
         duplicate_stats: &mut duplicate_stats,
         guard_telemetry: &mut guard_telemetry,
+        deal_net_chips: &mut deal_net_chips,
     };
 
     if cfg.duplicate_mode {
@@ -468,6 +487,7 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
         println!("============================================================\n");
     }
     res.guard_telemetry = guard_telemetry;
+    res.deal_net_chips = deal_net_chips;
     res
 }
 

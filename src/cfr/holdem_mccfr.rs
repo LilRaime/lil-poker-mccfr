@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::{
     cfr::{
-        flat_table::{FastU64BuildHasher, FlatInfosetTable, NodeRef},
+        flat_table::{FlatInfosetTable, NodeRef},
         node::SCALE_F64,
         train_state::{EpisodeCtx, deal_9_cards},
     },
@@ -22,6 +22,9 @@ pub use crate::game::config::HOLDEM_NUM_ACTIONS;
 
 const PARALLEL_CHUNK_ITERS: u64 = 2048;
 const RBP_POT_REGRET_MULT_SCALED: i64 = (SCALE_F64 * 3.5) as i64;
+const HOT_BATCH_FLUSH_INTERVAL: u64 = 256;
+const REGRET_BATCH_SLOTS: usize = 1024;
+const STRAT_BATCH_SLOTS: usize = 512;
 
 #[derive(Clone, Copy)]
 struct TraversalParams {
@@ -30,24 +33,90 @@ struct TraversalParams {
     allow_prune: bool,
 }
 
-const PREFLOP_BATCH_FLUSH_INTERVAL: u64 = 64;
-
-/** Thread-local preflop delta accumulator reducing shared atomic cache-line bouncing under high thread counts. */
-struct PreflopBatchBuffer {
-    entries: std::collections::HashMap<
-        u64,
-        ([i64; HOLDEM_NUM_ACTIONS], [i64; HOLDEM_NUM_ACTIONS]),
-        FastU64BuildHasher,
-    >,
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+struct DeltaLine {
+    slot_idx: u32,
+    _pad: u32,
+    delta: [i64; HOLDEM_NUM_ACTIONS],
 }
 
-impl PreflopBatchBuffer {
-    fn with_capacity(cap: usize) -> Self {
+const _: () = assert!(std::mem::size_of::<DeltaLine>() == 64);
+
+struct SlotDeltaCache<const SLOTS: usize> {
+    lines: Box<[DeltaLine]>,
+    dirty: Vec<u16>,
+}
+
+impl<const SLOTS: usize> SlotDeltaCache<SLOTS> {
+    fn new() -> Self {
+        assert!(SLOTS.is_power_of_two() && SLOTS <= usize::from(u16::MAX) + 1);
+        let empty = DeltaLine {
+            slot_idx: u32::MAX,
+            _pad: 0,
+            delta: [0; HOLDEM_NUM_ACTIONS],
+        };
         Self {
-            entries: std::collections::HashMap::with_capacity_and_hasher(
-                cap,
-                FastU64BuildHasher::default(),
-            ),
+            lines: vec![empty; SLOTS].into_boxed_slice(),
+            dirty: Vec::with_capacity(SLOTS.min(1024)),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn evict_slot<F>(line: &mut DeltaLine, slot_u32: u32, ci: usize, dirty: &mut Vec<u16>, evict: F)
+    where
+        F: FnOnce(usize, &[i64; HOLDEM_NUM_ACTIONS]),
+    {
+        if line.slot_idx != u32::MAX {
+            evict(line.slot_idx as usize, &line.delta);
+            line.delta = [0; HOLDEM_NUM_ACTIONS];
+        } else {
+            dirty.push(ci as u16);
+        }
+        line.slot_idx = slot_u32;
+    }
+
+    #[inline]
+    fn acquire_line<F>(&mut self, slot_idx: usize, evict: F) -> &mut [i64; HOLDEM_NUM_ACTIONS]
+    where
+        F: FnOnce(usize, &[i64; HOLDEM_NUM_ACTIONS]),
+    {
+        let slot_u32 = slot_idx as u32;
+        let ci = slot_idx & (SLOTS - 1);
+        let line = &mut self.lines[ci];
+        if line.slot_idx != slot_u32 {
+            Self::evict_slot(line, slot_u32, ci, &mut self.dirty, evict);
+        }
+        &mut line.delta
+    }
+
+    #[inline]
+    fn flush<F>(&mut self, mut apply: F)
+    where
+        F: FnMut(usize, &[i64; HOLDEM_NUM_ACTIONS]),
+    {
+        for &ci in &self.dirty {
+            let line = &mut self.lines[ci as usize];
+            apply(line.slot_idx as usize, &line.delta);
+            line.slot_idx = u32::MAX;
+            line.delta = [0; HOLDEM_NUM_ACTIONS];
+        }
+        self.dirty.clear();
+    }
+}
+
+/** Thread-local L2-resident direct-mapped delta cache eliminating per-node atomic contention on hot slots. */
+struct HotBatchBuffer {
+    regret: SlotDeltaCache<REGRET_BATCH_SLOTS>,
+    strat: SlotDeltaCache<STRAT_BATCH_SLOTS>,
+}
+
+impl HotBatchBuffer {
+    fn new() -> Self {
+        Self {
+            regret: SlotDeltaCache::new(),
+            strat: SlotDeltaCache::new(),
         }
     }
 
@@ -59,15 +128,15 @@ impl PreflopBatchBuffer {
         explored: [bool; HOLDEM_NUM_ACTIONS],
         action_utils: &[f64; HOLDEM_NUM_ACTIONS],
         node_util: f64,
+        table: &FlatInfosetTable,
     ) {
-        let entry = self
-            .entries
-            .entry(slot_idx as u64)
-            .or_insert(([0; HOLDEM_NUM_ACTIONS], [0; HOLDEM_NUM_ACTIONS]));
+        let delta_row = self.regret.acquire_line(slot_idx, |evict_idx, d| {
+            table.add_regret_deltas(evict_idx, d)
+        });
         for (i, &act) in actions.iter().enumerate() {
             if explored[i] {
                 let delta = ((action_utils[i] - node_util) * SCALE_F64) as i64;
-                entry.0[act as usize] += delta;
+                delta_row[act as usize] += delta;
             }
         }
     }
@@ -79,23 +148,24 @@ impl PreflopBatchBuffer {
         actions: &[u8],
         legal_probs: &[f64; HOLDEM_NUM_ACTIONS],
         weight: f64,
+        table: &FlatInfosetTable,
     ) {
-        let entry = self
-            .entries
-            .entry(slot_idx as u64)
-            .or_insert(([0; HOLDEM_NUM_ACTIONS], [0; HOLDEM_NUM_ACTIONS]));
+        let delta_row = self.strat.acquire_line(slot_idx, |evict_idx, d| {
+            table.add_strat_deltas(evict_idx, d)
+        });
         let scale_w = weight * SCALE_F64;
         for (i, &act) in actions.iter().enumerate() {
             let delta = (legal_probs[i] * scale_w) as i64;
-            entry.1[act as usize] += delta;
+            delta_row[act as usize] += delta;
         }
     }
 
     #[inline]
     fn flush(&mut self, table: &FlatInfosetTable) {
-        for (slot, (r_delta, s_delta)) in self.entries.drain() {
-            table.add_batched_deltas(slot as usize, &r_delta, &s_delta);
-        }
+        self.regret
+            .flush(|slot, delta| table.add_regret_deltas(slot, delta));
+        self.strat
+            .flush(|slot, delta| table.add_strat_deltas(slot, delta));
     }
 }
 
@@ -106,6 +176,7 @@ pub struct HoldemMCCFRSolver {
     pub dcfr: bool,
     pub dcfr_neg_floor: f64,
     pub strategy_delay_frac: f64,
+    pub strat_interval: u64,
     pub stack_size: i32,
     pub multi_stack: bool,
     pub short_stacks_only: bool,
@@ -143,6 +214,7 @@ impl HoldemMCCFRSolver {
             dcfr,
             dcfr_neg_floor: 0.0,
             strategy_delay_frac: 0.0,
+            strat_interval: 1,
             stack_size: STACK_SIZE,
             multi_stack: false,
             short_stacks_only: false,
@@ -165,6 +237,22 @@ impl HoldemMCCFRSolver {
             0.0
         };
         self
+    }
+
+    /** Sets Pluribus-style strategy-sum subsampling interval `1..=64` (default `1` = every iteration). */
+    pub fn with_strat_interval(mut self, interval: u64) -> Self {
+        self.strat_interval = interval.clamp(1, 64);
+        self
+    }
+
+    /** Returns true when `deal_pair_idx` should accumulate opponent `strategy_sum` under `strat_interval`. */
+    #[inline(always)]
+    pub fn should_accumulate_strategy(deal_pair_idx: u64, strat_interval: u64) -> bool {
+        if strat_interval <= 1 {
+            return true;
+        }
+        let x = deal_pair_idx.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (x ^ (x >> 33)).is_multiple_of(strat_interval)
     }
 
     pub fn with_stack_size(mut self, stack_size: i32) -> Self {
@@ -244,6 +332,7 @@ impl HoldemMCCFRSolver {
         let warmup = (total_target / 20).clamp(1_000, 500_000);
         let train_iters_after_warmup = (total_target.saturating_sub(warmup).max(1)) as f64;
         let strategy_delay_end = ((total_target as f64) * self.strategy_delay_frac).round() as u64;
+        let strat_interval = self.strat_interval.clamp(1, 64);
         let run_seed_base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0xcafe_babe_dead_beef, |d| d.as_nanos() as u64);
@@ -254,109 +343,123 @@ impl HoldemMCCFRSolver {
             let num_subchunks = batch_count.div_ceil(PARALLEL_CHUNK_ITERS);
             let batch_start = std::time::Instant::now();
 
-            (0..num_subchunks).into_par_iter().for_each(|sub_idx| {
-                let rel_start = sub_idx * PARALLEL_CHUNK_ITERS;
-                let rel_end = (rel_start + PARALLEL_CHUNK_ITERS).min(batch_count);
-                let start_global = base_iters + done + rel_start;
-                let end_global = base_iters + done + rel_end;
-                let rng_seed = run_seed_base
-                    ^ start_global.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                    ^ sub_idx.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                let mut rng = SmallRng::seed_from_u64(rng_seed);
-                let mut pf_batch = PreflopBatchBuffer::with_capacity(256);
-                let mut local_eps = 0u64;
+            (0..num_subchunks).into_par_iter().for_each_init(
+                HotBatchBuffer::new,
+                |hot_batch, sub_idx| {
+                    let rel_start = sub_idx * PARALLEL_CHUNK_ITERS;
+                    let rel_end = (rel_start + PARALLEL_CHUNK_ITERS).min(batch_count);
+                    let start_global = base_iters + done + rel_start;
+                    let end_global = base_iters + done + rel_end;
+                    let rng_seed = run_seed_base
+                        ^ start_global.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ sub_idx.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    let mut rng = SmallRng::seed_from_u64(rng_seed);
+                    let mut local_eps = 0u64;
 
-                let mut g_idx = start_global;
-                while g_idx < end_global {
-                    let deal_pair_idx = g_idx / 2;
-                    let ep_stack = if self.extended_abstraction {
-                        if repair_short_only {
-                            match deal_pair_idx % 3 {
-                                0 => BIG_BLIND * 15,
-                                1 => BIG_BLIND * 25,
-                                _ => BIG_BLIND * 45,
+                    let mut g_idx = start_global;
+                    while g_idx < end_global {
+                        let deal_pair_idx = g_idx / 2;
+                        let ep_stack = if self.extended_abstraction {
+                            if repair_short_only {
+                                match deal_pair_idx % 3 {
+                                    0 => BIG_BLIND * 15,
+                                    1 => BIG_BLIND * 25,
+                                    _ => BIG_BLIND * 45,
+                                }
+                            } else {
+                                match deal_pair_idx % 20 {
+                                    0..=2 => BIG_BLIND * 15,
+                                    3..=6 => BIG_BLIND * 25,
+                                    7..=11 => BIG_BLIND * 45,
+                                    _ => STACK_SIZE,
+                                }
                             }
-                        } else {
-                            match deal_pair_idx % 20 {
-                                0..=2 => BIG_BLIND * 15,
-                                3..=6 => BIG_BLIND * 25,
-                                7..=11 => BIG_BLIND * 45,
+                        } else if repair_short_only {
+                            match deal_pair_idx % 2 {
+                                0 => BIG_BLIND * 15,
+                                _ => BIG_BLIND * 30,
+                            }
+                        } else if self.multi_stack {
+                            match deal_pair_idx % 4 {
+                                0 => BIG_BLIND * 15,
+                                1 => BIG_BLIND * 30,
                                 _ => STACK_SIZE,
                             }
-                        }
-                    } else if repair_short_only {
-                        match deal_pair_idx % 2 {
-                            0 => BIG_BLIND * 15,
-                            _ => BIG_BLIND * 30,
-                        }
-                    } else if self.multi_stack {
-                        match deal_pair_idx % 4 {
-                            0 => BIG_BLIND * 15,
-                            1 => BIG_BLIND * 30,
-                            _ => STACK_SIZE,
-                        }
-                    } else {
-                        self.stack_size
-                    };
+                        } else {
+                            self.stack_size
+                        };
 
-                    let (hole, runout) = deal_9_cards(&mut rng);
-                    let ep = EpisodeCtx::new_with_mode(
-                        hole,
-                        runout,
-                        ep_stack,
-                        self.extended_abstraction,
-                    );
-                    let root = TrainState::new_hand(ep.stack_size);
+                        let (hole, runout) = deal_9_cards(&mut rng);
+                        let ep = EpisodeCtx::new_with_mode(
+                            hole,
+                            runout,
+                            ep_stack,
+                            self.extended_abstraction,
+                        );
+                        let root = TrainState::new_hand(ep.stack_size);
+                        let accum_strat =
+                            Self::should_accumulate_strategy(deal_pair_idx, strat_interval);
 
-                    if (g_idx & 1) == 0 && g_idx + 1 < end_global {
-                        for p in 0..2usize {
-                            let cur_g = g_idx + p as u64;
-                            let weight = Self::iter_weight(
+                        if (g_idx & 1) == 0 && g_idx + 1 < end_global {
+                            for p in 0..2usize {
+                                let cur_g = g_idx + p as u64;
+                                let base_w = Self::iter_weight(
+                                    is_dcfr,
+                                    cur_g,
+                                    warmup,
+                                    train_iters_after_warmup,
+                                    strategy_delay_end,
+                                );
+                                let weight = if accum_strat && base_w > 0.0 {
+                                    base_w * (strat_interval as f64)
+                                } else {
+                                    0.0
+                                };
+                                let allow_prune =
+                                    self.pruning && cur_g >= warmup && rng.random::<f64>() < 0.95;
+                                let params = TraversalParams {
+                                    updating_player: p,
+                                    weight,
+                                    allow_prune,
+                                };
+                                self.traverse_fast(&root, &ep, params, hot_batch, &mut rng);
+                            }
+                            g_idx += 2;
+                            local_eps += 2;
+                        } else {
+                            let p = (g_idx & 1) as usize;
+                            let base_w = Self::iter_weight(
                                 is_dcfr,
-                                cur_g,
+                                g_idx,
                                 warmup,
                                 train_iters_after_warmup,
                                 strategy_delay_end,
                             );
+                            let weight = if accum_strat && base_w > 0.0 {
+                                base_w * (strat_interval as f64)
+                            } else {
+                                0.0
+                            };
                             let allow_prune =
-                                self.pruning && cur_g >= warmup && rng.random::<f64>() < 0.95;
+                                self.pruning && g_idx >= warmup && rng.random::<f64>() < 0.95;
                             let params = TraversalParams {
                                 updating_player: p,
                                 weight,
                                 allow_prune,
                             };
-                            self.traverse_fast(&root, &ep, params, &mut pf_batch, &mut rng);
+                            self.traverse_fast(&root, &ep, params, hot_batch, &mut rng);
+                            g_idx += 1;
+                            local_eps += 1;
                         }
-                        g_idx += 2;
-                        local_eps += 2;
-                    } else {
-                        let p = (g_idx & 1) as usize;
-                        let weight = Self::iter_weight(
-                            is_dcfr,
-                            g_idx,
-                            warmup,
-                            train_iters_after_warmup,
-                            strategy_delay_end,
-                        );
-                        let allow_prune =
-                            self.pruning && g_idx >= warmup && rng.random::<f64>() < 0.95;
-                        let params = TraversalParams {
-                            updating_player: p,
-                            weight,
-                            allow_prune,
-                        };
-                        self.traverse_fast(&root, &ep, params, &mut pf_batch, &mut rng);
-                        g_idx += 1;
-                        local_eps += 1;
+                        if is_dcfr && (local_eps & (HOT_BATCH_FLUSH_INTERVAL - 1)) == 0 {
+                            hot_batch.flush(&self.table);
+                        }
                     }
-                    if is_dcfr && (local_eps & (PREFLOP_BATCH_FLUSH_INTERVAL - 1)) == 0 {
-                        pf_batch.flush(&self.table);
+                    if is_dcfr {
+                        hot_batch.flush(&self.table);
                     }
-                }
-                if is_dcfr {
-                    pf_batch.flush(&self.table);
-                }
-            });
+                },
+            );
 
             done = batch_end;
             let cur_global = base_iters + done;
@@ -442,11 +545,11 @@ impl HoldemMCCFRSolver {
         step_res: StepResult,
         ep: &EpisodeCtx,
         params: TraversalParams,
-        pf_batch: &mut PreflopBatchBuffer,
+        hot_batch: &mut HotBatchBuffer,
         rng: &mut SmallRng,
     ) -> f64 {
         match step_res {
-            StepResult::Continue(child) => self.traverse_fast(&child, ep, params, pf_batch, rng),
+            StepResult::Continue(child) => self.traverse_fast(&child, ep, params, hot_batch, rng),
             StepResult::FoldWin {
                 loser_contrib,
                 loser,
@@ -485,7 +588,7 @@ impl HoldemMCCFRSolver {
         state: &TrainState,
         ep: &EpisodeCtx,
         params: TraversalParams,
-        pf_batch: &mut PreflopBatchBuffer,
+        hot_batch: &mut HotBatchBuffer,
         rng: &mut SmallRng,
     ) -> f64 {
         let mut actions = [0u8; HOLDEM_NUM_ACTIONS];
@@ -532,6 +635,15 @@ impl HoldemMCCFRSolver {
             })
         };
 
+        if curr_player != params.updating_player && params.weight == 0.0 {
+            let chosen_idx =
+                self.table
+                    .sample_legal_action_fast(&node, &actions[..n], rng.random::<u64>());
+            let chosen_act = actions[chosen_idx];
+            let step_res = state.step(chosen_act, ep.stack_size, ep.is_wet_flop, rich_hist);
+            return self.eval_step(step_res, ep, params, hot_batch, rng);
+        }
+
         let mut legal_probs = [0.0f64; HOLDEM_NUM_ACTIONS];
         let mut raw_regrets = [0i64; HOLDEM_NUM_ACTIONS];
         self.table.legal_strategy_and_regrets_buf(
@@ -540,6 +652,8 @@ impl HoldemMCCFRSolver {
             &mut legal_probs,
             &mut raw_regrets,
         );
+
+        let hot_batchable = self.dcfr && state.round == ROUND_PREFLOP;
 
         if curr_player == params.updating_player {
             let mut action_utils = [0.0f64; HOLDEM_NUM_ACTIONS];
@@ -565,16 +679,20 @@ impl HoldemMCCFRSolver {
                 }
 
                 let step_res = state.step(act, ep.stack_size, ep.is_wet_flop, rich_hist);
-                let u = self.eval_step(step_res, ep, params, pf_batch, rng);
+                let u = self.eval_step(step_res, ep, params, hot_batch, rng);
                 action_utils[i] = u;
                 node_util += legal_probs[i] * u;
             }
 
-            if self.dcfr
-                && state.round == ROUND_PREFLOP
-                && let NodeRef::Flat(slot_idx) = node
-            {
-                pf_batch.record_regret(slot_idx, &actions[..n], explored, &action_utils, node_util);
+            if hot_batchable && let NodeRef::Flat(slot_idx) = node {
+                hot_batch.record_regret(
+                    slot_idx,
+                    &actions[..n],
+                    explored,
+                    &action_utils,
+                    node_util,
+                    &self.table,
+                );
             } else {
                 self.table.update_regrets_explored(
                     &node,
@@ -591,11 +709,14 @@ impl HoldemMCCFRSolver {
             let chosen_act = actions[chosen_idx];
 
             if params.weight > 0.0 {
-                if self.dcfr
-                    && state.round == ROUND_PREFLOP
-                    && let NodeRef::Flat(slot_idx) = node
-                {
-                    pf_batch.record_strategy(slot_idx, &actions[..n], &legal_probs, params.weight);
+                if hot_batchable && let NodeRef::Flat(slot_idx) = node {
+                    hot_batch.record_strategy(
+                        slot_idx,
+                        &actions[..n],
+                        &legal_probs,
+                        params.weight,
+                        &self.table,
+                    );
                 } else {
                     self.table.accumulate_legal_strategy(
                         &node,
@@ -607,7 +728,7 @@ impl HoldemMCCFRSolver {
             }
 
             let step_res = state.step(chosen_act, ep.stack_size, ep.is_wet_flop, rich_hist);
-            self.eval_step(step_res, ep, params, pf_batch, rng)
+            self.eval_step(step_res, ep, params, hot_batch, rng)
         }
     }
 }

@@ -13,6 +13,7 @@ use crate::game::{
 };
 
 use super::draws::detect_draws_detailed;
+use super::texture::{FastBoardSummary, compute_board_summary};
 pub use extended::*;
 use high_card::bucket_high_card_or_draw;
 use pairs::{bucket_one_pair, bucket_two_pair_or_paired_board};
@@ -298,17 +299,40 @@ pub fn postflop_equity_bucket_with_score(
     score: u64,
 ) -> usize {
     let category = score_category(score);
-
     let bucket = match category {
         8 => bucket_straight_flush(score, board),
         7 => bucket_quads(score, *hole, board),
         6 => bucket_full_house(score, board),
         5 => bucket_flush(*hole, board),
-        4 => bucket_straight(score, *hole, board),
-        3 => bucket_trips_or_set(score, *hole, board),
-        2 => bucket_two_pair_or_paired_board(score, *hole, board),
-        1 => bucket_one_pair(score, *hole, board),
+        4 => bucket_straight(score, *hole, board, compute_board_summary(board)),
+        3 => bucket_trips_or_set(score, *hole, board, compute_board_summary(board)),
+        2 => bucket_two_pair_or_paired_board(score, *hole, board, compute_board_summary(board)),
+        1 => bucket_one_pair(score, *hole, board, compute_board_summary(board)),
         _ => bucket_high_card_or_draw(*hole, board),
+    };
+    bucket.min(BUCKET_MAX)
+}
+
+/** Maps `(hole, board, score)` to the base postflop bucket (`0..=87`) reusing a precomputed board summary. */
+#[inline]
+pub(crate) fn postflop_equity_bucket_with_summary(
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    score: u64,
+    summary: FastBoardSummary,
+) -> usize {
+    let category = score_category(score);
+
+    let bucket = match category {
+        8 => bucket_straight_flush(score, board),
+        7 => bucket_quads(score, hole, board),
+        6 => bucket_full_house(score, board),
+        5 => bucket_flush(hole, board),
+        4 => bucket_straight(score, hole, board, summary),
+        3 => bucket_trips_or_set(score, hole, board, summary),
+        2 => bucket_two_pair_or_paired_board(score, hole, board, summary),
+        1 => bucket_one_pair(score, hole, board, summary),
+        _ => bucket_high_card_or_draw(hole, board),
     };
 
     bucket.min(BUCKET_MAX)
@@ -489,7 +513,12 @@ fn bucket_flush(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
     }
 }
 
-fn bucket_straight(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
+fn bucket_straight(
+    score: u64,
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    summary: FastBoardSummary,
+) -> usize {
     let st_high = (score & 0xF) as usize;
     let is_board_straight = board_only_score(board).is_some_and(|b_score| {
         score_category(b_score) == 4 && ((b_score & 0xF) as usize == st_high)
@@ -502,7 +531,7 @@ fn bucket_straight(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> 
     let board_pairs = rank_counts.iter().filter(|&&cnt| cnt == 2).count();
     let board_trips = rank_counts.iter().any(|&cnt| cnt >= 3);
 
-    if board_trips || board_pairs >= 2 || super::texture::is_four_flush_board(board) {
+    if board_trips || board_pairs >= 2 || summary.is_four_fl() {
         40 /* Crushed straight on double-paired/trips or 4-flush board */
     } else if is_board_straight || is_idiot_end_straight(hole, board, st_high) {
         73 /* Board Straight / Idiot-End Dummy Straight */
@@ -518,14 +547,19 @@ fn bucket_straight(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> 
     }
 }
 
-fn bucket_trips_or_set(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
+fn bucket_trips_or_set(
+    score: u64,
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    summary: FastBoardSummary,
+) -> usize {
     let trips_rank = score_primary_rank(score) as usize;
     let is_pocket_pair = hole[0].rank == hole[1].rank && hole[0].rank as usize == trips_rank;
     let hole_hit_trips =
         (hole[0].rank as usize == trips_rank) || (hole[1].rank as usize == trips_rank);
     let draws = detect_draws_detailed(&hole, board);
-    let dangerous_board = board.len() >= 4 && super::texture::is_dangerous_board(board);
-    let four_flush_board = super::texture::is_four_flush_board(board);
+    let dangerous_board = board.len() >= 4 && summary.is_dangerous();
+    let four_flush_board = summary.is_four_fl();
 
     if is_pocket_pair {
         if board.len() < 5 && draws.is_flush_draw {

@@ -39,7 +39,22 @@ const fn build_board_span_lut() -> [u8; 8192] {
         if (m & 0x1007).count_ones() >= 3 {
             flags |= FLAG_THREE_IN_FOUR;
         }
-        lut[m] = flags;
+        let mut top_3in5_code = 0u8;
+        let mut s5_rev = 8usize;
+        loop {
+            if ((m >> s5_rev) & 0x1F).count_ones() >= 3 {
+                top_3in5_code = (s5_rev + 1) as u8;
+                break;
+            }
+            if s5_rev == 0 {
+                break;
+            }
+            s5_rev -= 1;
+        }
+        if top_3in5_code == 0 && (m & 0x100F).count_ones() >= 3 {
+            top_3in5_code = 10;
+        }
+        lut[m] = flags | (top_3in5_code << 4);
         m += 1;
     }
     lut
@@ -61,34 +76,144 @@ pub struct BoardTextureInfo {
     pub is_connected: bool,
 }
 
+const SUMMARY_TWO_TONE: u16 = 1 << 0;
+const SUMMARY_CONNECTED: u16 = 1 << 1;
+const SUMMARY_FOUR_FL: u16 = 1 << 2;
+const SUMMARY_FOUR_ST: u16 = 1 << 3;
+const SUMMARY_THREE_FL: u16 = 1 << 4;
+const SUMMARY_THREE_IN_FOUR: u16 = 1 << 5;
+const SUMMARY_DANGEROUS: u16 = 1 << 6;
+const SUMMARY_PAIRED: u16 = 1 << 7;
+
 #[derive(Clone, Copy)]
 pub(crate) struct FastBoardSummary {
-    pub(crate) board_len: usize,
-    pub(crate) is_four_fl: bool,
-    pub(crate) is_four_st: bool,
-    pub(crate) is_three_fl: bool,
-    pub(crate) is_three_in_four: bool,
-    pub(crate) is_dangerous: bool,
-    pub(crate) is_paired: bool,
-    pub(crate) max_rank: usize,
-    pub(crate) min_rank: usize,
+    pub(crate) suit_packed: u32,
+    pub(crate) rank_mask: u16,
+    flags: u16,
+    pub(crate) board_len: u8,
+    pub(crate) max_rank: u8,
+    pub(crate) min_rank: u8,
+    _pad: u8,
+}
+
+const _: () = assert!(std::mem::size_of::<FastBoardSummary>() == 12);
+
+impl FastBoardSummary {
+    pub(crate) const EMPTY: Self = Self {
+        suit_packed: 0,
+        rank_mask: 0,
+        flags: 0,
+        board_len: 0,
+        max_rank: 0,
+        min_rank: 0,
+        _pad: 0,
+    };
+
+    #[inline(always)]
+    pub(crate) fn is_two_tone(self) -> bool {
+        (self.flags & SUMMARY_TWO_TONE) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_connected(self) -> bool {
+        (self.flags & SUMMARY_CONNECTED) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_four_fl(self) -> bool {
+        (self.flags & SUMMARY_FOUR_FL) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_four_st(self) -> bool {
+        (self.flags & SUMMARY_FOUR_ST) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_three_fl(self) -> bool {
+        (self.flags & SUMMARY_THREE_FL) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_three_in_four(self) -> bool {
+        (self.flags & SUMMARY_THREE_IN_FOUR) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_dangerous(self) -> bool {
+        (self.flags & SUMMARY_DANGEROUS) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_paired(self) -> bool {
+        (self.flags & SUMMARY_PAIRED) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn top_3in5_win_code(self) -> u8 {
+        (self.flags >> 8) as u8
+    }
+
+    #[inline(always)]
+    pub(crate) fn board_len_usize(self) -> usize {
+        self.board_len as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn max_rank_usize(self) -> usize {
+        self.max_rank as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn min_rank_usize(self) -> usize {
+        self.min_rank as usize
+    }
+
+    /** Compact 4-state postflop flop texture char (`'m'`, `'p'`, `'w'`, `'d'`). */
+    #[inline(always)]
+    pub(crate) fn compact_flop_texture_char(self) -> char {
+        if self.board_len == 0 {
+            'd'
+        } else if self.is_three_fl() {
+            'm'
+        } else if self.is_paired() {
+            'p'
+        } else if self.is_two_tone() && self.is_connected() {
+            'w'
+        } else {
+            'd'
+        }
+    }
+
+    /** Compact 3-state turn texture char (`'x'`, `'p'`, `'c'`). */
+    #[inline(always)]
+    pub(crate) fn compact_turn_texture_char(self) -> char {
+        if self.board_len < 4 {
+            'c'
+        } else if self.is_three_fl() || self.is_four_fl() || self.is_four_st() {
+            'x'
+        } else if self.is_paired() {
+            'p'
+        } else {
+            'c'
+        }
+    }
+
+    /** Returns the suit index (`0..=3`) when the board has strictly 3 cards of one suit. */
+    #[inline(always)]
+    pub(crate) fn three_flush_suit(self) -> Option<usize> {
+        if !self.is_three_fl() || self.is_four_fl() {
+            return None;
+        }
+        (0..4usize).find(|&s| ((self.suit_packed >> (s * 8)) & 0xFF) == 3)
+    }
 }
 
 #[inline(always)]
 pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
     let n = board.len();
     if n == 0 {
-        return FastBoardSummary {
-            board_len: 0,
-            is_four_fl: false,
-            is_four_st: false,
-            is_three_fl: false,
-            is_three_in_four: false,
-            is_dangerous: false,
-            is_paired: false,
-            max_rank: 0,
-            min_rank: 0,
-        };
+        return FastBoardSummary::EMPTY;
     }
 
     let mut m1 = 0u16;
@@ -103,27 +228,50 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
 
     let is_paired = m2 != 0;
     let is_three_fl = n >= 3 && ((suit_packed + 0x0505_0505) & 0x0808_0808) != 0;
+    let is_two_tone = !is_three_fl && ((suit_packed + 0x0606_0606) & 0x0808_0808) != 0;
     let is_four_fl = n >= 4 && ((suit_packed + 0x0404_0404) & 0x0808_0808) != 0;
     let span_flags = BOARD_SPAN_LUT[m1 as usize];
+    let is_connected = (span_flags & FLAG_CONNECTED) != 0;
     let is_four_st = n >= 4 && (span_flags & FLAG_FOUR_STRAIGHT) != 0;
     let is_three_in_four = n >= 3 && (span_flags & FLAG_THREE_IN_FOUR) != 0;
     let is_dangerous = n >= 3
         && (is_three_fl
             || (span_flags & FLAG_FOUR_STRAIGHT) != 0
             || (n >= 4 && is_paired && (span_flags & FLAG_THREE_IN_FOUR) != 0));
-    let max_rank = (15 - m1.leading_zeros()) as usize;
-    let min_rank = m1.trailing_zeros() as usize;
+    let mut flags = u16::from(span_flags >> 4) << 8;
+    if is_two_tone {
+        flags |= SUMMARY_TWO_TONE;
+    }
+    if is_connected {
+        flags |= SUMMARY_CONNECTED;
+    }
+    if is_four_fl {
+        flags |= SUMMARY_FOUR_FL;
+    }
+    if is_four_st {
+        flags |= SUMMARY_FOUR_ST;
+    }
+    if is_three_fl {
+        flags |= SUMMARY_THREE_FL;
+    }
+    if is_three_in_four {
+        flags |= SUMMARY_THREE_IN_FOUR;
+    }
+    if is_dangerous {
+        flags |= SUMMARY_DANGEROUS;
+    }
+    if is_paired {
+        flags |= SUMMARY_PAIRED;
+    }
 
     FastBoardSummary {
-        board_len: n,
-        is_four_fl,
-        is_four_st,
-        is_three_fl,
-        is_three_in_four,
-        is_dangerous,
-        is_paired,
-        max_rank,
-        min_rank,
+        suit_packed,
+        rank_mask: m1,
+        flags,
+        board_len: n as u8,
+        max_rank: (15 - m1.leading_zeros()) as u8,
+        min_rank: m1.trailing_zeros() as u8,
+        _pad: 0,
     }
 }
 
@@ -189,36 +337,14 @@ pub fn board_texture_code(board: &[Card]) -> &'static str {
  * 'm' = monotone (3+ same suit), 'p' = paired, 'w' = wet (two-tone & connected), 'd' = dry. */
 #[inline(always)]
 pub fn compact_board_texture_char(board: &[Card]) -> char {
-    if board.is_empty() {
-        return 'd';
-    }
-    let tex = detect_board_texture(board);
-    if tex.flush_texture == BoardFlushTexture::Monotone {
-        'm'
-    } else if tex.is_paired {
-        'p'
-    } else if tex.flush_texture == BoardFlushTexture::TwoTone && tex.is_connected {
-        'w'
-    } else {
-        'd'
-    }
+    compute_board_summary(board).compact_flop_texture_char()
 }
 
 /** Compact 3-state turn board texture char for turn blueprint infoset keys (`T:`):
  * `'x'` = 3-flush, 4-flush, or 4-straight danger; `'p'` = paired; `'c'` = clean. */
 #[inline(always)]
 pub fn compact_turn_texture_char(board: &[Card]) -> char {
-    if board.len() < 4 {
-        return 'c';
-    }
-    let summary = compute_board_summary(board);
-    if summary.is_three_fl || summary.is_four_fl || summary.is_four_st {
-        'x'
-    } else if summary.is_paired {
-        'p'
-    } else {
-        'c'
-    }
+    compute_board_summary(board).compact_turn_texture_char()
 }
 
 /** Detects if community cards form a 3-flush or 4-flush board (3+ cards of the same suit). */
@@ -268,5 +394,5 @@ pub fn is_dangerous_board(board: &[Card]) -> bool {
     if board.len() < 3 {
         return false;
     }
-    compute_board_summary(board).is_dangerous
+    compute_board_summary(board).is_dangerous()
 }

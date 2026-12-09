@@ -4,8 +4,8 @@ use super::context::GuardContext;
 use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{
     action_idx, apply_overbet_allin_cap, apply_river_bluff_cap, first_action_idx, force_action,
-    shift_action_to, shift_where_to, shift_where_to_check_floor, split_mass_with_small_raise,
-    zero_and_sum,
+    shift_action_to, shift_where_to, shift_where_to_check_floor, split_mass_between,
+    split_mass_with_small_raise, zero_and_sum,
 };
 use super::shared_postflop::{
     apply_shared_turn_draw_odds_fold, apply_shared_turn_river_free_pot_control,
@@ -313,16 +313,26 @@ impl OpponentTracker {
                 || ctx.is_three_flush)
             && self.is_guard_enabled(GuardId::PostPairedFlushStraightCap)
         {
-            if shift_where_to_check_floor(
-                probs,
-                ctx.legal_actions,
-                |a| {
-                    a == ALL_IN
-                        || (a == RAISE_HALF_POT && (ctx.to_call > 0 || ctx.is_three_flush))
-                        || (a >= RAISE_MIN && ctx.to_call >= ctx.bb * 3)
-                },
-                ctx.tuning.river_dangerous_check_floor,
-            ) {
+            let changed = if ctx.to_call == 0 {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a == ALL_IN || (a == RAISE_HALF_POT && ctx.is_three_flush),
+                    &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                )
+            } else {
+                shift_where_to_check_floor(
+                    probs,
+                    ctx.legal_actions,
+                    |a| {
+                        a == ALL_IN
+                            || a == RAISE_HALF_POT
+                            || (a >= RAISE_MIN && ctx.to_call >= ctx.bb * 3)
+                    },
+                    ctx.tuning.river_dangerous_check_floor,
+                )
+            };
+            if changed {
                 reasons.insert(GuardId::PostPairedFlushStraightCap);
             }
         } else if ctx.is_dominated_river_straight
@@ -363,18 +373,18 @@ impl OpponentTracker {
                 || (!allow_free_station_value && ctx.is_three_flush && ctx.is_paired_board))
             && self.is_guard_enabled(GuardId::PostPairedFlushStraightCap)
         {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-                a == RAISE_HALF_POT || a == ALL_IN || (a >= RAISE_MIN && ctx.to_call > 0)
-            });
-            if shifted > 0.0 {
+            let changed = if ctx.to_call == 0 {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                )
+            } else {
+                shift_where_to(probs, ctx.legal_actions, |a| a >= RAISE_MIN, &[CALL_CHECK])
+            };
+            if changed {
                 reasons.insert(GuardId::PostPairedFlushStraightCap);
-                if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                    probs[c_i] += if ctx.is_four_flush_board && ctx.to_call > 0 {
-                        shifted
-                    } else {
-                        shifted * 0.70
-                    };
-                }
             }
         }
     }
@@ -415,29 +425,36 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-            a == RAISE_HALF_POT || a == ALL_IN || (a >= RAISE_MIN && ctx.to_call > 0)
-        });
-        let mut changed = shifted > 0.0;
-        if ctx.to_call == 0 && !ctx.is_three_flush && !ctx.is_four_flush_board {
-            if let Some(r_t) = action_idx(ctx.legal_actions, RAISE_THIRD_POT) {
-                let new_r = (probs[r_t] + shifted * 0.65).max(0.55);
-                if new_r > probs[r_t] {
-                    changed = true;
+        if ctx.to_call == 0 {
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
+                a == RAISE_HALF_POT || a == ALL_IN
+            });
+            if !ctx.is_four_flush_board {
+                if shifted > 0.0 {
+                    split_mass_between(
+                        probs,
+                        ctx.legal_actions,
+                        shifted,
+                        RAISE_THIRD_POT,
+                        CALL_CHECK,
+                        0.70,
+                    );
+                    reasons.insert(GuardId::PostPairedFlushStraightCap);
                 }
-                probs[r_t] = new_r;
+            } else {
+                let mut changed = shifted > 0.0;
+                if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
+                    let new_c = (probs[c_i] + shifted).max(0.65);
+                    if new_c > probs[c_i] {
+                        changed = true;
+                    }
+                    probs[c_i] = new_c;
+                }
+                if changed {
+                    reasons.insert(GuardId::PostPairedFlushStraightCap);
+                }
             }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                probs[c_i] += shifted * 0.35;
-            }
-        } else if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-            let new_c = (probs[c_i] + shifted).max(0.65);
-            if new_c > probs[c_i] {
-                changed = true;
-            }
-            probs[c_i] = new_c;
-        }
-        if changed {
+        } else if shift_where_to(probs, ctx.legal_actions, |a| a >= RAISE_MIN, &[CALL_CHECK]) {
             reasons.insert(GuardId::PostPairedFlushStraightCap);
         }
     }
@@ -469,14 +486,32 @@ impl OpponentTracker {
             && ctx.to_call == 0
             && !allow_free_station_value
             && ctx.post_bucket.as_u8() <= PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX
-            && shift_where_to_check_floor(
-                probs,
-                ctx.legal_actions,
-                |a| a == RAISE_HALF_POT || a == ALL_IN,
-                ctx.tuning.river_dangerous_check_floor,
-            )
         {
-            reasons.insert(GuardId::PostRiverOverbetCap);
+            let changed = if ctx.bucket >= BUCKET_TWO_PAIR_MIN && !ctx.is_four_board_danger {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                )
+            } else if ctx.is_three_flush || ctx.is_four_board_danger {
+                shift_where_to_check_floor(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    ctx.tuning.river_dangerous_check_floor,
+                )
+            } else {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    &[RAISE_THIRD_POT, CALL_CHECK],
+                )
+            };
+            if changed {
+                reasons.insert(GuardId::PostRiverOverbetCap);
+            }
         }
     }
 

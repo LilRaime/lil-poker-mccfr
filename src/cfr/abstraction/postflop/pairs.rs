@@ -5,7 +5,7 @@ use crate::game::{
 };
 
 use super::super::draws::{DrawInfo, detect_draws_detailed};
-use super::super::texture::{FastBoardSummary, compute_board_summary};
+use super::super::texture::FastBoardSummary;
 use super::high_card::bucket_high_card_or_draw;
 use super::{bucket_board_kicker, other_hole_rank};
 
@@ -22,11 +22,11 @@ impl PairBoardFlags {
     #[inline(always)]
     fn from_summary(s: FastBoardSummary) -> Self {
         Self {
-            board_len: s.board_len,
-            is_four_fl: s.is_four_fl,
-            is_four_st: s.is_four_st,
-            is_three_fl: s.is_three_fl,
-            is_vulnerable: s.is_three_fl || s.is_dangerous || s.is_paired,
+            board_len: s.board_len_usize(),
+            is_four_fl: s.is_four_fl(),
+            is_four_st: s.is_four_st(),
+            is_three_fl: s.is_three_fl(),
+            is_vulnerable: s.is_three_fl() || s.is_dangerous() || s.is_paired(),
         }
     }
 
@@ -47,6 +47,7 @@ pub(super) fn bucket_two_pair_or_paired_board(
     score: u64,
     hole: [Card; NUM_HOLE_CARDS],
     board: &[Card],
+    summary: FastBoardSummary,
 ) -> usize {
     let top_pair = score_primary_rank(score) as usize;
     let bottom_pair = ((score >> 8) & 0xF) as usize;
@@ -58,9 +59,17 @@ pub(super) fn bucket_two_pair_or_paired_board(
     if !hit_top && !hit_bottom {
         bucket_board_two_pair(hole, board, top_pair, bottom_pair)
     } else if !is_pocket_pair && hit_top && hit_bottom {
-        bucket_genuine_two_pair(hole, board, top_pair)
+        bucket_genuine_two_pair(hole, board, top_pair, summary)
     } else {
-        bucket_paired_board_one_pair(hole, board, top_pair, bottom_pair, is_pocket_pair, hit_top)
+        bucket_paired_board_one_pair(
+            hole,
+            board,
+            top_pair,
+            bottom_pair,
+            is_pocket_pair,
+            hit_top,
+            summary,
+        )
     }
 }
 
@@ -85,16 +94,20 @@ fn bucket_board_two_pair(
     bucket_board_kicker(hole, Some(max_unpaired_board))
 }
 
-fn bucket_genuine_two_pair(hole: [Card; NUM_HOLE_CARDS], board: &[Card], top_pair: usize) -> usize {
+fn bucket_genuine_two_pair(
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    top_pair: usize,
+    summary: FastBoardSummary,
+) -> usize {
     let draws = detect_draws_detailed(&hole, board);
     let overcards_count = board
         .iter()
         .filter(|c| (c.rank as usize) > top_pair)
         .count();
-    let summary = compute_board_summary(board);
-    let is_four_fl = summary.is_four_fl;
-    let is_four_st = summary.is_four_st;
-    let is_vulnerable = summary.is_three_fl || summary.is_dangerous;
+    let is_four_fl = summary.is_four_fl();
+    let is_four_st = summary.is_four_st();
+    let is_vulnerable = summary.is_three_fl() || summary.is_dangerous();
 
     if board.len() < 5 && draws.is_flush_draw {
         64 /* Genuine Two Pair + Flush Redraw */
@@ -149,11 +162,11 @@ fn bucket_paired_board_one_pair(
     bottom_pair: usize,
     is_pocket_pair: bool,
     hit_top: bool,
+    summary: FastBoardSummary,
 ) -> usize {
     let draws = detect_draws_detailed(&hole, board);
-    let summary = compute_board_summary(board);
     let flags = PairBoardFlags::from_summary(summary);
-    let max_board_rank = summary.max_rank;
+    let max_board_rank = summary.max_rank_usize();
     let (my_pair_rank, kicker) =
         resolve_paired_board_rank_and_kicker(hole, top_pair, bottom_pair, is_pocket_pair, hit_top);
 
@@ -247,7 +260,12 @@ fn bucket_paired_lower_pair(
     }
 }
 
-pub(super) fn bucket_one_pair(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> usize {
+pub(super) fn bucket_one_pair(
+    score: u64,
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    summary: FastBoardSummary,
+) -> usize {
     let pair_rank = score_primary_rank(score) as usize;
     let is_pocket_pair = hole[0].rank == hole[1].rank;
     let hole_hit_pair =
@@ -258,9 +276,8 @@ pub(super) fn bucket_one_pair(score: u64, hole: [Card; NUM_HOLE_CARDS], board: &
         return bucket_board_pair_high_card(hole, board, draws);
     }
 
-    let summary = compute_board_summary(board);
-    let max_board_rank = summary.max_rank;
-    let min_board_rank = summary.min_rank;
+    let max_board_rank = summary.max_rank_usize();
+    let min_board_rank = summary.min_rank_usize();
     let flags = PairBoardFlags::from_summary(summary);
 
     if is_pocket_pair && pair_rank > max_board_rank {

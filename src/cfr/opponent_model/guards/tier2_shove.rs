@@ -115,7 +115,8 @@ impl OpponentTracker {
         let should_rescue = if ctx.to_call >= ctx.bb * 40 {
             ctx.bucket <= 1
                 || (ctx.profile.is_extreme_shove_bot && pf_tier <= 3)
-                || (ctx.profile.is_known_maniac && pf_tier <= 2)
+                || (ctx.profile.is_known_maniac
+                    && (pf_tier <= 2 || (ctx.active_opponents == 1 && pf_tier <= 3)))
         } else {
             (pf_tier <= 1
                 || within_nash_rescue
@@ -152,7 +153,11 @@ impl OpponentTracker {
             if ctx.profile.is_extreme_shove_bot {
                 !extreme_shove_callable
             } else if ctx.profile.is_known_maniac {
-                pf_tier > 2
+                if ctx.active_opponents == 1 {
+                    pf_tier > 3
+                } else {
+                    pf_tier > 2
+                }
             } else if ctx.active_opponents >= 2 {
                 ctx.bucket > 1
             } else {
@@ -162,14 +167,20 @@ impl OpponentTracker {
             if ctx.profile.is_extreme_shove_bot {
                 !extreme_shove_callable
             } else if ctx.profile.is_known_maniac {
-                pf_tier > 2
+                if ctx.active_opponents == 1 {
+                    pf_tier > 3
+                } else {
+                    pf_tier > 2
+                }
             } else if ctx.active_opponents == 1 {
                 pf_tier > 1 && ctx.bucket != 3 && ctx.bucket != 14
             } else {
                 pf_tier > 1
             }
         } else if ctx.to_call >= ctx.bb * 12 {
-            if ctx.profile.is_extreme_shove_bot && extreme_shove_callable {
+            if (ctx.profile.is_extreme_shove_bot && extreme_shove_callable)
+                || (ctx.profile.is_known_maniac && ctx.active_opponents == 1 && pf_tier <= 3)
+            {
                 false
             } else {
                 ctx.to_call > max_call_bb * ctx.bb
@@ -206,14 +217,16 @@ impl OpponentTracker {
                 BUCKET_TOP_PAIR_MIN
             }
         } else if ctx.hole.is_some() && ctx.board.is_some() {
-            if ctx.is_dry_short_spr_river_bet {
-                PostflopBucket::CLEAN_MID_PAIR_MIN as usize
-            } else if !ctx.is_paired_board
+            let is_clean_moderate_river = !ctx.is_paired_board
                 && !ctx.is_three_flush
                 && !ctx.is_four_board_danger
                 && !ctx.is_dangerous_board
-                && ctx.to_call < ctx.bb * 25
+                && ctx.to_call < ctx.bb * 25;
+            if ctx.is_dry_short_spr_river_bet
+                || (is_clean_moderate_river && ctx.raw_fold_prob < 0.45)
             {
+                PostflopBucket::CLEAN_MID_PAIR_MIN as usize
+            } else if is_clean_moderate_river {
                 BUCKET_TOP_PAIR_MIN
             } else {
                 PostflopBucket::DRY_WEAK_TOP_PAIR as usize
@@ -293,12 +306,26 @@ impl OpponentTracker {
                 && !ctx.is_allin_call
                 && ctx.pot_odds <= 0.36
                 && (ctx.my_chips == 0 || ctx.to_call * 2 < ctx.my_chips);
-            (ctx.is_three_flush && ctx.bucket <= BUCKET_OVERPAIR_MIN)
+            let clean_turn_mid_continue = ctx.round == ROUND_TURN
+                && !ctx.is_paired_board
+                && !ctx.is_three_flush
+                && !ctx.is_four_board_danger
+                && !ctx.is_allin_call
+                && ctx.to_call < ctx.bb * 20
+                && ctx.pot_odds <= 0.36
+                && (ctx.my_chips == 0 || ctx.to_call * 2 < ctx.my_chips)
+                && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
+                && ctx.raw_fold_prob < 0.45;
+            (ctx.is_three_flush
+                && (ctx.bucket < BUCKET_TOP_PAIR_MIN
+                    || (ctx.bucket <= BUCKET_OVERPAIR_MIN
+                        && (ctx.is_allin_call || ctx.to_call >= ctx.bb * 18))))
                 || (ctx.round == ROUND_TURN
                     && ctx.is_paired_board
                     && !exempt_paired_turn_tp
                     && pb.as_u8() < PostflopBucket::HIGH_VULNERABLE_OVERPAIR)
-                || (ctx.bucket < BUCKET_TOP_PAIR_MIN
+                || (!clean_turn_mid_continue
+                    && ctx.bucket < BUCKET_TOP_PAIR_MIN
                     && !(ctx.round == ROUND_TURN && pb.has_pair_redraw() && ctx.pot_odds < 0.44))
                 || (ctx.round == ROUND_TURN
                     && pb.in_range(

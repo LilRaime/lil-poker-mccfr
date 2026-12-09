@@ -444,6 +444,12 @@ fn test_subgame_root_convergence_diagnostics() {
     let p_blk = blocker_spot.solve(&river_solver, &b_hist, None);
     let p_noblk = non_blocker_spot.solve(&river_solver, &b_hist, None);
     assert_valid_probs(&p_blk, 1e-6, "River flush blocker");
+    let blk_report = blocker_spot.eval_convergence(&river_solver, &b_hist, None);
+    assert!(
+        blk_report.root_regret_bb < 0.5,
+        "River blocker spot root regret must be < 0.5 BB, got {:.3}",
+        blk_report.root_regret_bb
+    );
     let l1_blk = l1_distance(&p_blk, &p_noblk);
     assert!(
         l1_blk > 1e-4,

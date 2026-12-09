@@ -1,11 +1,10 @@
 use super::{
-    LEGAL_FULL, LEGAL_OPEN, make_aggro_maniac, make_calling_station, make_passive_station,
+    LEGAL_FULL, LEGAL_OPEN, Spot, board, make_aggro_maniac, make_calling_station,
+    make_passive_station,
 };
 use lil_poker_mccfr::{
-    cfr::{ExploitRequest, OpponentTracker, PolicyRequest},
-    game::holdem::{
-        ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
-    },
+    cfr::{ExploitRequest, OpponentTracker},
+    game::holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -212,30 +211,17 @@ fn test_passive_station_value_extraction_boost() {
     let mut rng = rand::rngs::SmallRng::seed_from_u64(777);
     /* SubgameSolver / blueprint passive vector where CALL_CHECK is 90% and RAISE_HALF_POT is 0% */
     let passive_solver_probs = [0.0, 0.90, 0.05, 0.05, 0.0, 0.0];
-    let safe_board = [
-        Card::new(Rank::Ace, Suit::Clubs),
-        Card::new(Rank::Nine, Suit::Diamonds),
-        Card::new(Rank::Four, Suit::Hearts),
-        Card::new(Rank::Jack, Suit::Spades),
-        Card::new(Rank::Two, Suit::Clubs),
-    ];
+    let safe_board = board("Ac 9d 4h Js 2c");
 
     /* 1. Turn (round 3) & River (round 4) with Top Pair Good Kicker (bucket 47) or Overpair (bucket 55):
      * Must override passive SubgameSolver checking and fire RAISE_HALF_POT / RAISE_THIRD_POT! */
     for &round in &[2u8, 3, 4] {
         for &bucket in &[47usize, 55, 62, 70] {
-            let act = tracker.select_action(
-                &PolicyRequest {
-                    raw_probs: &passive_solver_probs,
-                    legal_actions: &LEGAL_OPEN,
-                    bucket,
-                    round,
-                    pot: 1200,
-                    board: Some(&safe_board[..(round as usize + 1)]),
-                    ..Default::default()
-                },
-                &mut rng,
-            );
+            let act = Spot::bucket_only(round, bucket)
+                .pot(0, 1200)
+                .with_board(&safe_board[..(round as usize + 1)])
+                .once(&tracker, &passive_solver_probs, &LEGAL_OPEN, &mut rng)
+                .0;
             assert!(
                 act == RAISE_HALF_POT || act == RAISE_THIRD_POT || (bucket >= 65 && act == ALL_IN),
                 "Against passive check/call station on round {round} with bucket {bucket}, bot must value-bet large instead of checking, got {act}"
@@ -245,17 +231,10 @@ fn test_passive_station_value_extraction_boost() {
 
     /* 2. Preflop (round 1) with strong Tier 1-2 hand (bucket 5) against passive station:
      * Must size up to RAISE_HALF_POT instead of limping or min-raising */
-    let pf_act = tracker.select_action(
-        &PolicyRequest {
-            raw_probs: &passive_solver_probs,
-            legal_actions: &LEGAL_OPEN,
-            bucket: 5,
-            round: 1,
-            pot: 300,
-            ..Default::default()
-        },
-        &mut rng,
-    );
+    let pf_act = Spot::bucket_only(1, 5)
+        .pot(0, 300)
+        .once(&tracker, &passive_solver_probs, &LEGAL_OPEN, &mut rng)
+        .0;
     assert_eq!(
         pf_act, RAISE_HALF_POT,
         "Against passive station preflop with Tier 1-3 hand, bot must size up to RAISE_HALF_POT"
@@ -305,43 +284,25 @@ fn test_additive_street_overfolder_stab_and_bb_limp_iso() {
         overfolder.end_hand();
     }
     let passive_raw = [0.0, 0.92, 0.08, 0.0, 0.0, 0.0];
-    let safe_board = [
-        Card::new(Rank::Ten, Suit::Spades),
-        Card::new(Rank::Four, Suit::Hearts),
-        Card::new(Rank::Two, Suit::Diamonds),
-        Card::new(Rank::Seven, Suit::Clubs),
-        Card::new(Rank::Nine, Suit::Spades),
-    ];
+    let safe_board = board("Ts 4h 2d 7c 9s");
+    let turn_spot = Spot::bucket_only(3, 4)
+        .pot(0, 1200)
+        .with_board(&safe_board[..4]);
+    let river_spot = Spot::bucket_only(4, 4)
+        .pot(0, 1400)
+        .with_board(&safe_board[..5]);
     let mut turn_stabs = 0usize;
     let mut river_stabs = 0usize;
     for _ in 0..60 {
-        let act_t = overfolder.select_action(
-            &PolicyRequest {
-                raw_probs: &passive_raw,
-                legal_actions: &LEGAL_OPEN,
-                bucket: 4,
-                round: 3,
-                pot: 1200,
-                board: Some(&safe_board[..4]),
-                ..Default::default()
-            },
-            &mut rng,
-        );
+        let act_t = turn_spot
+            .once(&overfolder, &passive_raw, &LEGAL_OPEN, &mut rng)
+            .0;
         if act_t == RAISE_MIN || act_t == RAISE_THIRD_POT {
             turn_stabs += 1;
         }
-        let act_r = overfolder.select_action(
-            &PolicyRequest {
-                raw_probs: &passive_raw,
-                legal_actions: &LEGAL_OPEN,
-                bucket: 4,
-                round: 4,
-                pot: 1400,
-                board: Some(&safe_board[..5]),
-                ..Default::default()
-            },
-            &mut rng,
-        );
+        let act_r = river_spot
+            .once(&overfolder, &passive_raw, &LEGAL_OPEN, &mut rng)
+            .0;
         if act_r == RAISE_MIN || act_r == RAISE_THIRD_POT {
             river_stabs += 1;
         }
@@ -364,19 +325,12 @@ fn test_additive_street_overfolder_stab_and_bb_limp_iso() {
         limper.end_hand();
     }
     let limp_check_prior = [0.0, 0.90, 0.08, 0.02, 0.0, 0.0];
+    let iso_spot = Spot::bucket_only(1, 24).pot(0, 200);
     let mut iso_raises = 0usize;
     for _ in 0..60 {
-        let act = limper.select_action(
-            &PolicyRequest {
-                raw_probs: &limp_check_prior,
-                legal_actions: &LEGAL_OPEN,
-                bucket: 24,
-                round: 1,
-                pot: 200,
-                ..Default::default()
-            },
-            &mut rng,
-        );
+        let act = iso_spot
+            .once(&limper, &limp_check_prior, &LEGAL_OPEN, &mut rng)
+            .0;
         if act == RAISE_MIN || act == RAISE_THIRD_POT {
             iso_raises += 1;
         }

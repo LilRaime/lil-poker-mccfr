@@ -7,8 +7,8 @@ use lil_poker_mccfr::{
     game::{
         config::HOLDEM_NUM_ACTIONS,
         holdem::{
-            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank,
-            RoundHistory, Suit, TexasHoldemGame,
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
+            TexasHoldemGame,
         },
     },
     sim::{OpponentArchetype, SimHandConfig, simulate_holdem_hand},
@@ -415,21 +415,9 @@ fn test_showdown_thin_value_pair_not_counted_as_bluff_and_street_profile() {
     /* Offline simulator populates detailed showdown bet-sizing counters */
     let mut sim_tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(2026);
-    let hero = [
-        Card::new(Rank::Two, Suit::Spades),
-        Card::new(Rank::Two, Suit::Hearts),
-    ];
-    let opp = [
-        Card::new(Rank::Six, Suit::Clubs),
-        Card::new(Rank::Four, Suit::Diamonds),
-    ];
-    let runout = [
-        Card::new(Rank::Two, Suit::Clubs),
-        Card::new(Rank::Two, Suit::Diamonds),
-        Card::new(Rank::Seven, Suit::Spades),
-        Card::new(Rank::Nine, Suit::Hearts),
-        Card::new(Rank::Jack, Suit::Spades),
-    ];
+    let hero = hole("2s 2h");
+    let opp = hole("6c 4d");
+    let runout = board("2c 2d 7s 9h Js");
     let mut river_base = TexasHoldemGame::new_dealt(hero, opp, &runout);
     for _ in 0..6 {
         river_base = river_base.apply_action(CALL_CHECK);

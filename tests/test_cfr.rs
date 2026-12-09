@@ -553,3 +553,72 @@ fn test_flat_table_concurrent_overflow_stability() {
         saved_cnt
     );
 }
+
+#[test]
+fn test_strat_interval_subsampling_and_hot_batch_convergence() {
+    let clamped_low =
+        HoldemMCCFRSolver::with_options(true, true, true, 1024, 16).with_strat_interval(0);
+    assert_eq!(clamped_low.strat_interval, 1);
+
+    let clamped_high =
+        HoldemMCCFRSolver::with_options(true, true, true, 1024, 16).with_strat_interval(200);
+    assert_eq!(clamped_high.strat_interval, 64);
+
+    /* Multiplicative mix must avoid modulo resonance with 4-tier extended (% 20) & multi-stack (% 4) */
+    let mut tier_hits = [0usize; 4];
+    for idx in 0..20_000u64 {
+        if HoldemMCCFRSolver::should_accumulate_strategy(idx, 8) {
+            let bucket = match idx % 20 {
+                0..=2 => 0,
+                3..=6 => 1,
+                7..=11 => 2,
+                _ => 3,
+            };
+            tier_hits[bucket] += 1;
+        }
+    }
+    let expected_shares = [0.15, 0.20, 0.25, 0.40];
+    let total_hits: usize = tier_hits.iter().sum();
+    assert!(
+        (2_200..=2_800).contains(&total_hits),
+        "1/8 subsampling over 20k pairs expected ~2500 hits, got {total_hits}"
+    );
+    for (i, &hits) in tier_hits.iter().enumerate() {
+        let share = hits as f64 / total_hits as f64;
+        assert!(
+            (share - expected_shares[i]).abs() < 0.03,
+            "Stack tier {i} share {share:.3} drifted from unbiased {:.3}",
+            expected_shares[i]
+        );
+    }
+
+    let solver = HoldemMCCFRSolver::with_options(true, true, true, 131_072, 64)
+        .with_extended_abstraction(true)
+        .with_strat_interval(8);
+    assert_eq!(solver.strat_interval, 8);
+    solver.train(12_000, 4, 0);
+    assert!(solver.num_infosets() > 500);
+
+    let exported = solver.export_strategy();
+    for (k, probs) in &exported {
+        let sum: f64 = probs.iter().sum();
+        assert!(
+            (sum - 1.0).abs() < 1e-6,
+            "Strategy {k} must stay normalized with strat_interval=8, got {sum}"
+        );
+    }
+
+    let cbin_tmp = TempFile::new("hot_batch_k8", "cbin");
+    let saved = solver
+        .save_compact_strategy_to_file(cbin_tmp.path_str(), false, 0)
+        .expect("save .cbin without key rehash");
+    assert_eq!(saved, exported.len());
+    let (compact, _) =
+        CompactStrategy::load_cbin_mmap_with_index(cbin_tmp.path_str()).expect("load .cbin");
+    for k in exported.keys().take(64) {
+        assert!(
+            compact.get_by_hash(hash_from_infoset_key_str(k)).is_some(),
+            "Zero-rehash compact save must match hash_from_infoset_key_str for {k}"
+        );
+    }
+}

@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
+use rayon::prelude::*;
+
 use super::super::compact::CompactStrategy;
 use super::HoldemBenchmarkResult;
 use super::hu::{HoldemBenchmarkConfig, run_holdem_benchmark_preloaded};
 use super::telemetry::print_guard_telemetry;
 use crate::{
     cfr::{GuardId, GuardSet, GuardTuning, StrategyLookupIndex, StrategySource},
-    game::config::{BIG_BLIND, DEFAULT_SUBGAME_ITERATIONS, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT},
+    game::config::{
+        BIG_BLIND, BIG_BLIND_F64, DEFAULT_SUBGAME_ITERATIONS, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT,
+    },
     sim::OpponentArchetype,
 };
 
@@ -61,7 +65,6 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
 ) -> Vec<(OpponentArchetype, HoldemBenchmarkResult)> {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
     let archetypes = OpponentArchetype::GAUNTLET_ROSTER;
-    let mut results = Vec::with_capacity(archetypes.len());
     let mut combined_telemetry: HashMap<GuardId, (u64, f64)> = HashMap::new();
 
     if !cfg.quiet {
@@ -86,32 +89,40 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
         );
     }
 
+    let results: Vec<(OpponentArchetype, HoldemBenchmarkResult)> = archetypes
+        .par_iter()
+        .enumerate()
+        .map(|(idx, &arch)| {
+            let arch_seed = cfg
+                .base_seed
+                .map(|s| s.wrapping_add((idx as u64 + 1) * 10_007));
+            let opp_strategy = arch.is_self_play().then_some(strategy).flatten();
+            let res = run_holdem_benchmark_preloaded(
+                &HoldemBenchmarkConfig {
+                    strategy_path: cfg.strategy_path,
+                    total_episodes: cfg.deals_per_archetype,
+                    enable_subgame_search: cfg.enable_subgame_search,
+                    opp_archetype: arch,
+                    exploit_factor: cfg.exploit_factor,
+                    quiet: true,
+                    seed: arch_seed,
+                    disabled_guards: cfg.disabled_guards,
+                    guard_tuning: cfg.guard_tuning,
+                    stack_size,
+                    subgame_iterations: cfg.subgame_iterations,
+                    subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
+                    ..Default::default()
+                },
+                strategy,
+                strategy_index,
+                opp_strategy,
+            );
+            (arch, res)
+        })
+        .collect();
+
     let mut total_bb100_sum = 0.0;
-    for (idx, &arch) in archetypes.iter().enumerate() {
-        let arch_seed = cfg
-            .base_seed
-            .map(|s| s.wrapping_add((idx as u64 + 1) * 10_007));
-        let opp_strategy = arch.is_self_play().then_some(strategy).flatten();
-        let res = run_holdem_benchmark_preloaded(
-            &HoldemBenchmarkConfig {
-                strategy_path: cfg.strategy_path,
-                total_episodes: cfg.deals_per_archetype,
-                enable_subgame_search: cfg.enable_subgame_search,
-                opp_archetype: arch,
-                exploit_factor: cfg.exploit_factor,
-                quiet: true,
-                seed: arch_seed,
-                disabled_guards: cfg.disabled_guards,
-                guard_tuning: cfg.guard_tuning,
-                stack_size,
-                subgame_iterations: cfg.subgame_iterations,
-                subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
-                ..Default::default()
-            },
-            strategy,
-            strategy_index,
-            opp_strategy,
-        );
+    for (arch, res) in &results {
         total_bb100_sum += res.win_rate_bb100;
         for (&k, &(cnt, net)) in &res.guard_telemetry {
             let entry = combined_telemetry.entry(k).or_insert((0, 0.0));
@@ -129,7 +140,6 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
                 res.bb_win_rate_bb100
             );
         }
-        results.push((arch, res));
     }
 
     let avg_bb100 = total_bb100_sum / archetypes.len() as f64;
@@ -152,6 +162,39 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
     }
 
     results
+}
+
+fn paired_gauntlet_delta_se(
+    baseline: &[(OpponentArchetype, HoldemBenchmarkResult)],
+    ablated: &[(OpponentArchetype, HoldemBenchmarkResult)],
+) -> (f64, f64) {
+    let k = baseline.len().max(1) as f64;
+    let scale = 100.0 / (2.0 * BIG_BLIND_F64);
+    let mut sum_mean = 0.0f64;
+    let mut sum_var_of_mean = 0.0f64;
+    for ((_, b), (_, a)) in baseline.iter().zip(ablated.iter()) {
+        let n = b.deal_net_chips.len().min(a.deal_net_chips.len());
+        if n == 0 {
+            continue;
+        }
+        let n_f = n as f64;
+        let mut sum_d = 0.0f64;
+        for i in 0..n {
+            sum_d += (b.deal_net_chips[i] - a.deal_net_chips[i]) * scale;
+        }
+        let mean_k = sum_d / n_f;
+        sum_mean += mean_k;
+        if n > 1 {
+            let mut sum_sq = 0.0f64;
+            for i in 0..n {
+                let diff = (b.deal_net_chips[i] - a.deal_net_chips[i]) * scale - mean_k;
+                sum_sq += diff * diff;
+            }
+            let var_k = sum_sq / (n - 1) as f64;
+            sum_var_of_mean += var_k / n_f;
+        }
+    }
+    (sum_mean / k, sum_var_of_mean.sqrt() / k)
 }
 
 /** Automated Guard Ablation Study across the Gauntlet Suite */
@@ -187,7 +230,7 @@ pub fn run_holdem_ablation_benchmark(
     let base_self = extract_arch_bb(&baseline, OpponentArchetype::SelfPlay);
     let base_ob = extract_arch_bb(&baseline, OpponentArchetype::OverbetAggro);
 
-    let guard_candidates = [
+    let mut guard_candidates = vec![
         GuardId::PassiveStationBoost,
         GuardId::PfButtonSteal,
         GuardId::PfSbAggressorTrap,
@@ -195,12 +238,31 @@ pub fn run_holdem_ablation_benchmark(
         GuardId::ShoveDefenseFold,
         GuardId::RangeEquityShoveFold,
         GuardId::PostPotControlCap,
-        GuardId::PostPairedFlushStraightCap,
+        GuardId::PostAirGutshotGuard,
         GuardId::PostBarrelFold,
         GuardId::PostRiverBluffCap,
         GuardId::OverbetBluffCatch,
         GuardId::PostOverbetAllinCap,
+        GuardId::PostAllinBluffCap,
+        GuardId::PostNutValueFloor,
+        GuardId::PostPolarizedValueSizing,
+        GuardId::RiverThinValueBet,
+        GuardId::FlopValueCheckRaise,
+        GuardId::TurnDrawOddsFold,
+        GuardId::FlopDrawOddsFold,
+        GuardId::ThreeFlushNoRaise,
+        GuardId::FlopOopMicroDonkSuppress,
     ];
+    if enable_subgame_search {
+        guard_candidates.push(GuardId::PostSubgameReraiseCap);
+    } else {
+        guard_candidates.extend_from_slice(&[
+            GuardId::PostPairedFlushStraightCap,
+            GuardId::PostRiverOverbetCap,
+            GuardId::RiverCheckToTurnAggressor,
+            GuardId::LowSprBluffSuppress,
+        ]);
+    }
 
     println!("============================================================");
     println!("     Guard Ablation Study (Identical Seed={seed:?})      ");
@@ -209,14 +271,14 @@ pub fn run_holdem_ablation_benchmark(
         "Baseline Gauntlet Avg: {base_avg:+.2} bb/100 | SELF: {base_self:+.2} | OVERBET_AGGRO: {base_ob:+.2}"
     );
     println!(
-        "{:<32} | {:>11} | {:>11} | {:>11} | {:>11}",
-        "Disabled Guard Family", "Ablated Avg", "Avg Δ bb", "SELF Δ bb", "OB_AGGRO Δ"
+        "{:<30} | {:>11} | {:>19} | {:>4} | {:>11} | {:>11}",
+        "Disabled Guard Family", "Ablated Avg", "Avg Δ bb (±SE)", "Sig", "SELF Δ bb", "OB_AGGRO Δ"
     );
     println!(
-        "----------------------------------------------------------------------------------------"
+        "----------------------------------------------------------------------------------------------------"
     );
 
-    for &g in &guard_candidates {
+    for g in guard_candidates {
         let ablated = run_holdem_gauntlet_benchmark_preloaded(
             &GauntletConfig {
                 disabled_guards: GuardSet::from_id(g),
@@ -228,11 +290,18 @@ pub fn run_holdem_ablation_benchmark(
         );
         let ablated_avg: f64 = ablated.iter().map(|(_, r)| r.win_rate_bb100).sum::<f64>()
             / ablated.len().max(1) as f64;
-        let guard_value = base_avg - ablated_avg;
+        let (guard_value, paired_se) = paired_gauntlet_delta_se(&baseline, &ablated);
+        let sig = if paired_se > 0.0 && guard_value > 1.96 * paired_se {
+            "+EV*"
+        } else if paired_se > 0.0 && guard_value < -1.96 * paired_se {
+            "-EV*"
+        } else {
+            "ns"
+        };
         let self_delta = base_self - extract_arch_bb(&ablated, OpponentArchetype::SelfPlay);
         let ob_delta = base_ob - extract_arch_bb(&ablated, OpponentArchetype::OverbetAggro);
         println!(
-            "{:<32} | {ablated_avg:>+8.2} bb | {guard_value:>+8.2} bb | {self_delta:>+8.2} bb | {ob_delta:>+8.2} bb",
+            "{:<30} | {ablated_avg:>+8.2} bb | {guard_value:>+8.2} (±{paired_se:>5.2}) bb | {sig:<4} | {self_delta:>+8.2} bb | {ob_delta:>+8.2} bb",
             g.as_str()
         );
     }

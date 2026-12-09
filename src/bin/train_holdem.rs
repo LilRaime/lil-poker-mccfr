@@ -91,6 +91,14 @@ struct Args {
     /** Initial fraction (`0.0..=0.5`) of iterations to skip strategy-sum accumulation (default: `0.0`) */
     #[arg(long, default_value_t = 0.0)]
     strategy_delay_frac: f64,
+
+    /** Accumulate `strategy_sum` once every K deal-pairs (`0` = auto: `16` for >=100M iters, `8` for >=10M iters, else `1`; `1..=64` explicit) */
+    #[arg(long, default_value_t = 0)]
+    strat_interval: u64,
+
+    /** Flat table slot capacity override (`0` = auto: 8M for extended/100M+, else 2M) */
+    #[arg(long, default_value_t = 0)]
+    capacity: usize,
 }
 
 fn get_checkpoint_path(save_path: &str, done: u64) -> String {
@@ -172,18 +180,34 @@ fn main() {
         println!("Checkpoint every: disabled");
     }
 
-    let capacity = if args.extended || args.iterations >= 100_000_000 {
+    let default_capacity = if args.extended || args.iterations >= 100_000_000 {
         8_388_608
     } else {
         2_097_152
+    };
+    let capacity = if args.capacity > 0 {
+        args.capacity.clamp(65_536, 16_777_216).next_power_of_two()
+    } else {
+        default_capacity
+    };
+    let effective_strat_interval = if args.strat_interval > 0 {
+        args.strat_interval.clamp(1, 64)
+    } else if args.iterations >= 100_000_000 {
+        16
+    } else if args.iterations >= 10_000_000 {
+        8
+    } else {
+        1
     };
     let shards = if args.threads >= 8 { 16384 } else { 2048 };
     let stack_chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
     let effective_multi_stack = args.multi_stack || args.extended;
     let effective_board_texture = args.board_texture || args.extended;
+    println!("Table capacity:   {capacity} slots");
+    println!("Strategy cadence: every {effective_strat_interval} deal-pair(s)");
     if args.extended {
         println!(
-            "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, 8M slots]"
+            "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, {capacity} slots]"
         );
     } else if args.short_stacks_only {
         println!(
@@ -213,7 +237,8 @@ fn main() {
     .with_board_texture(effective_board_texture)
     .with_extended_abstraction(args.extended)
     .with_dcfr_neg_floor(args.dcfr_neg_floor)
-    .with_strategy_delay_frac(args.strategy_delay_frac);
+    .with_strategy_delay_frac(args.strategy_delay_frac)
+    .with_strat_interval(effective_strat_interval);
     if let Some(ref resume_path) = args.resume {
         match solver.warm_start_from_file(resume_path) {
             Ok(loaded) => println!("Warm-started solver from {resume_path} ({loaded} infosets)."),

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
-use rand::SeedableRng;
 use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng};
 
 use super::super::compact::CompactStrategy;
 use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
@@ -116,7 +116,7 @@ pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
     let deals_per_match = deals_per_level * num_levels as u64;
     let total_deals = cfg.total_deals.max(deals_per_match);
 
-    let mut rng = match cfg.seed {
+    let mut deal_rng = match cfg.seed {
         Some(s) => SmallRng::seed_from_u64(s),
         None => rand::make_rng(),
     };
@@ -163,15 +163,17 @@ pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
             last_lvl_idx = Some(lvl_idx);
         }
 
-        let deck = deal_cards_prefix(&mut rng, CARDS_PER_DEAL);
+        let deck = deal_cards_prefix(&mut deal_rng, CARDS_PER_DEAL);
         let hole_a = [deck[0], deck[1]];
         let hole_b = [deck[2], deck[3]];
         let runout = &deck[4..CARDS_PER_DEAL];
         let stack_chips = (level.stack_bb as i32) * BIG_BLIND;
+        let mut hand_rng1 = SmallRng::seed_from_u64(deal_rng.random());
+        let mut hand_rng2 = SmallRng::seed_from_u64(deal_rng.random());
 
         let game1 = TexasHoldemGame::new_dealt_with_stack(hole_a, hole_b, runout, stack_chips);
         let (ret1, _) =
-            simulate_holdem_hand_traced(game1, &base_hand_cfg, &mut opp_tracker, &mut rng);
+            simulate_holdem_hand_traced(game1, &base_hand_cfg, &mut opp_tracker, &mut hand_rng1);
         let game2 = TexasHoldemGame::new_dealt_with_stack(hole_a, hole_b, runout, stack_chips);
         let (ret2, _) = simulate_holdem_hand_traced(
             game2,
@@ -180,7 +182,7 @@ pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
                 ..base_hand_cfg
             },
             &mut opp_tracker,
-            &mut rng,
+            &mut hand_rng2,
         );
 
         /* Record returns scaled relative to current blind level BB while weighting duplicate edge */
@@ -298,5 +300,6 @@ fn summarize_blind_schedule_result(
         sb_win_rate_bb100: sb_bb100,
         bb_win_rate_bb100: bb_bb100,
         guard_telemetry: HashMap::new(),
+        ..Default::default()
     }
 }

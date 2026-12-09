@@ -11,9 +11,10 @@ use lil_poker_mccfr::{
     },
     live::{
         ActionTranslationBlend, LiveDecisionRequest, decide_action, decide_action_traced,
-        derive_legal_actions, parse_live_state,
+        decide_action_traced_with_rng, derive_legal_actions, parse_live_state,
     },
 };
+use rand::{SeedableRng, rngs::SmallRng};
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -118,8 +119,10 @@ fn test_bot_value_bets_straight_in_live_game() {
     req.solver = Some(&solver);
 
     let (mut raise_count, num_trials) = (0usize, 60usize);
+    let mut rng = SmallRng::seed_from_u64(42);
     for _ in 0..num_trials {
-        let (action, amount) = decide_action(&req, &empty_map, &tracker, Some(&mut ctx));
+        let (action, amount, _) =
+            decide_action_traced_with_rng(&req, &empty_map, &tracker, Some(&mut ctx), &mut rng);
         if action == "raise" {
             raise_count += 1;
             assert!(amount >= 100, "Raise amount must be at least min_raise");

@@ -728,6 +728,7 @@ fn test_guard_tuner_smoke_and_bounds() {
     assert!(res.baseline_bb100.is_finite());
     assert!(res.best_bb100.is_finite());
     assert!(res.best_bb100 >= res.baseline_bb100);
+    assert!((15..=50).contains(&res.best_tuning.shove_allin_bb_mult));
 
     let tmp = TempFile::new("guard_tuner_best", "json");
     res.best_tuning

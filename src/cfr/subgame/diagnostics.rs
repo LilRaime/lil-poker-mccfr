@@ -3,9 +3,10 @@
  */
 
 use super::root::finalize_root_strategy;
+use super::sampled::{build_iteration_state, compute_root_hash, compute_subgame_seed};
 use super::solver::{
-    SubgameContext, SubgameRequest, SubgameSolver, build_iteration_state, cache_reach_ranges,
-    compute_root_hash, compute_subgame_seed, is_exact_street_eligible, try_solve_exact,
+    SubgameContext, SubgameRequest, SubgameSolver, cache_reach_ranges, is_exact_street_eligible,
+    try_solve_exact,
 };
 use super::traversal::{ReadOnlySubgameStore, TraversalCtx, filter_subgame_legal_actions_buf};
 use crate::{

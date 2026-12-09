@@ -126,11 +126,11 @@ impl<'a> GuardContext<'a> {
         let (is_paired_board, is_four_flush, is_four_straight, is_dangerous, is_three_straight) =
             board_summary.map_or((false, false, false, false, false), |s| {
                 (
-                    s.is_paired,
-                    s.is_four_fl,
-                    s.is_four_st,
-                    s.is_dangerous,
-                    s.is_three_in_four,
+                    s.is_paired(),
+                    s.is_four_fl(),
+                    s.is_four_st(),
+                    s.is_dangerous(),
+                    s.is_three_in_four(),
                 )
             });
         let is_four_board_danger = is_four_straight || is_four_flush;

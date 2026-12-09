@@ -1,3 +1,7 @@
+#[path = "common/cards.rs"]
+mod cards_helper;
+
+use cards_helper::{board, hole};
 use lil_poker_mccfr::{
     cfr::{StrategyLookupIndex, abstraction::preflop_bucket},
     game::{
@@ -7,8 +11,8 @@ use lil_poker_mccfr::{
             ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, Card, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
-            TexasHoldemGame, compute_action_contribution,
+            ALL_IN, CALL_CHECK, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, TexasHoldemGame,
+            compute_action_contribution,
         },
         leduc::LeducGame,
     },
@@ -94,19 +98,9 @@ fn test_holdem_raise_third_pot_and_all_in() {
 
 #[test]
 fn test_holdem_new_dealt_duplicate() {
-    let card = |rank, suit| Card { rank, suit };
-    let hole0 = [card(Rank::Ace, Suit::Spades), card(Rank::Ace, Suit::Hearts)];
-    let hole1 = [
-        card(Rank::King, Suit::Spades),
-        card(Rank::King, Suit::Hearts),
-    ];
-    let runout = [
-        card(Rank::Queen, Suit::Diamonds),
-        card(Rank::Jack, Suit::Clubs),
-        card(Rank::Ten, Suit::Hearts),
-        card(Rank::Two, Suit::Spades),
-        card(Rank::Three, Suit::Diamonds),
-    ];
+    let hole0 = hole("As Ah");
+    let hole1 = hole("Ks Kh");
+    let runout = board("Qd Jc Th 2s 3d");
 
     let g1 = TexasHoldemGame::new_dealt(hole0, hole1, &runout);
     let g2 = TexasHoldemGame::new_dealt(hole1, hole0, &runout);
@@ -282,21 +276,9 @@ fn test_preflop_2_25bb_open_raise() {
 #[test]
 fn test_holdem_game_short_stack_parameterization() {
     /* 15 BB short-stack match: each player starts with 1500 chips */
-    let h0 = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::Ace, Suit::Hearts),
-    ];
-    let h1 = [
-        Card::new(Rank::King, Suit::Clubs),
-        Card::new(Rank::King, Suit::Diamonds),
-    ];
-    let runout = [
-        Card::new(Rank::Two, Suit::Clubs),
-        Card::new(Rank::Five, Suit::Diamonds),
-        Card::new(Rank::Nine, Suit::Spades),
-        Card::new(Rank::Jack, Suit::Hearts),
-        Card::new(Rank::Three, Suit::Hearts),
-    ];
+    let h0 = hole("As Ah");
+    let h1 = hole("Kc Kd");
+    let runout = board("2c 5d 9s Jh 3h");
 
     let game = TexasHoldemGame::new_dealt_with_stack(h0, h1, &runout, 1500);
     assert_eq!(game.stack_size, 1500);
@@ -339,21 +321,9 @@ fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
     );
 
     /* Stack-aware `self` lookup at 15 BB must read `S15|P:...` keys instead of 100 BB keys */
-    let h0 = [
-        Card::new(Rank::Ace, Suit::Spades),
-        Card::new(Rank::King, Suit::Spades),
-    ];
-    let h1 = [
-        Card::new(Rank::Queen, Suit::Hearts),
-        Card::new(Rank::Jack, Suit::Hearts),
-    ];
-    let runout = [
-        Card::new(Rank::Two, Suit::Clubs),
-        Card::new(Rank::Five, Suit::Diamonds),
-        Card::new(Rank::Nine, Suit::Clubs),
-        Card::new(Rank::Three, Suit::Spades),
-        Card::new(Rank::Four, Suit::Hearts),
-    ];
+    let h0 = hole("As Ks");
+    let h1 = hole("Qh Jh");
+    let runout = board("2c 5d 9c 3s 4h");
     let short_game = TexasHoldemGame::new_dealt_with_stack(h0, h1, &runout, 1500);
     let (_, pf_name) = preflop_bucket(h0[0], h0[1]);
     let mut strat: HoldemStrategy = HashMap::new();
@@ -451,5 +421,22 @@ fn test_leduc_showdown_returns_and_sim_stats_metrics_and_preloaded_benchmark() {
     );
     assert_eq!(res.total_deals, 4);
     assert_eq!(res.total_hands, 8);
+    assert_eq!(res.deal_net_chips.len(), 4);
     assert!(res.win_rate_bb100.is_finite() && res.se_bb100.is_finite());
+
+    let res2 = run_holdem_benchmark_preloaded(
+        &HoldemBenchmarkConfig {
+            total_episodes: 4,
+            duplicate_mode: true,
+            opp_archetype: OpponentArchetype::Tag,
+            quiet: true,
+            seed: Some(42),
+            ..Default::default()
+        },
+        Some(&empty_strat),
+        Some(&idx),
+        None,
+    );
+    assert_eq!(res2.deal_net_chips, res.deal_net_chips);
+    assert!((res2.win_rate_bb100 - res.win_rate_bb100).abs() < 1e-12);
 }

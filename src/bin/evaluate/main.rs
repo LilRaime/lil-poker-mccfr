@@ -244,6 +244,7 @@ fn run_holdem_evaluation(args: Args) {
             rounds: args.tune_rounds.max(1),
             seed: args.seed.unwrap_or(2026),
             stack_size: chips,
+            enable_subgame_search: args.subgame,
             exploit_factor: args.exploit_factor,
             initial_tuning: guard_tuning,
             min_gain_bb100: 0.05,

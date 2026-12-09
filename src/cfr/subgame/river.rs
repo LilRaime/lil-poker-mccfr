@@ -7,26 +7,26 @@
  */
 
 use super::exact_cfr::{
-    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
     SolverWorkspace, eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg,
     fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveResult, ScoredCardCombo, build_exact_root_game, card_id,
-    filter_exact_tree_actions_buf, init_decision_node_tables, pairwise_sorted_win_lose_compat,
-    same_hole_cards,
+    DecisionNodeInitCfg, ExactSolveResult, OppComboTotals, ScoredCardCombo, build_exact_root_game,
+    card_id, filter_exact_tree_actions_buf, pairwise_sorted_win_lose_compat_with_totals,
+    push_decision_node_tables, same_hole_cards,
 };
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
     cfr::abstraction::postflop_equity_bucket_with_score,
     game::{
-        config::{FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, ROUND_RIVER},
+        config::{FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, NUM_SUITS, ROUND_RIVER},
         holdem::{Card, TexasHoldemGame, evaluate_7cards},
     },
 };
 
-const MAX_RIVER_BUCKETS: usize = 16;
+const MAX_RIVER_BUCKETS: usize = 20;
 
 struct RiverBucket {
     base_bucket: u8,
@@ -61,27 +61,107 @@ impl ExactDecisionNode for RiverNode {
             _ => None,
         }
     }
+}
+
+struct RiverBlockerMask {
+    flush_suit: Option<usize>,
+    nut_rank: u8,
+    second_nut_rank: u8,
+    straight_missing_mask: u16,
+}
+
+impl RiverBlockerMask {
+    fn from_board(board_5: &[Card; NUM_COMMUNITY_CARDS]) -> Self {
+        let mut suit_counts = [0u8; NUM_SUITS];
+        let mut suit_masks = [0u16; NUM_SUITS];
+        let mut board_mask = 0u16;
+        for &c in board_5 {
+            let s = c.suit as usize;
+            let bit = 1u16 << (c.rank as usize);
+            suit_counts[s] += 1;
+            suit_masks[s] |= bit;
+            board_mask |= bit;
+        }
+        let max_suit_cnt = suit_counts.iter().copied().max().unwrap_or(0);
+        if max_suit_cnt == 3
+            && let Some((fs, _)) = suit_counts.iter().enumerate().find(|&(_, &cnt)| cnt == 3)
+        {
+            let unseen = 0x1FFFu16 & !suit_masks[fs];
+            let nut_rank = (15 - unseen.leading_zeros()) as u8;
+            let unseen_no_nut = unseen & !(1u16 << nut_rank);
+            let second_nut_rank = if unseen_no_nut != 0 {
+                (15 - unseen_no_nut.leading_zeros()) as u8
+            } else {
+                nut_rank
+            };
+            return Self {
+                flush_suit: Some(fs),
+                nut_rank,
+                second_nut_rank,
+                straight_missing_mask: 0,
+            };
+        }
+        let mut straight_missing_mask = 0u16;
+        if max_suit_cnt < 3 {
+            for start in (0..=8usize).rev() {
+                let win_mask = 0x1Fu16 << start;
+                if (board_mask & win_mask).count_ones() >= 3 {
+                    straight_missing_mask = win_mask & !board_mask;
+                    break;
+                }
+            }
+            if straight_missing_mask == 0 && (board_mask & 0x100Fu16).count_ones() >= 3 {
+                straight_missing_mask = 0x100Fu16 & !board_mask;
+            }
+        }
+        Self {
+            flush_suit: None,
+            nut_rank: 0,
+            second_nut_rank: 0,
+            straight_missing_mask,
+        }
+    }
 
     #[inline]
-    fn decision_mut(&mut self) -> Option<&mut ExactDecisionData> {
-        match self {
-            RiverNode::Decision(data) => Some(data),
-            _ => None,
+    fn blocker_tag(&self, combo: [Card; 2], category: u64) -> u8 {
+        if let Some(fs) = self.flush_suit
+            && category < 5
+        {
+            let mut tag = 0u8;
+            for c in combo {
+                if c.suit as usize == fs {
+                    let r = c.rank as u8;
+                    if r == self.nut_rank {
+                        return 2;
+                    }
+                    if r == self.second_nut_rank {
+                        tag = 1;
+                    }
+                }
+            }
+            return tag;
         }
+        if self.straight_missing_mask != 0 && category < 4 {
+            let hole_mask = (1u16 << (combo[0].rank as usize)) | (1u16 << (combo[1].rank as usize));
+            if (hole_mask & self.straight_missing_mask) != 0 {
+                return 1;
+            }
+        }
+        0
     }
 }
 
 fn finalize_quantile_bucket(
-    group: &[(u64, [Card; 2], f64)],
+    group: &[(u8, u8, u64, [Card; 2], f64)],
     board_5: &[Card; NUM_COMMUNITY_CARDS],
 ) -> (RiverBucket, f64) {
     let mut combos: Vec<ScoredCardCombo> = Vec::with_capacity(group.len());
-    let mut best_score = group[0].0;
-    let mut best_combo = group[0].1;
+    let mut best_score = group[0].2;
+    let mut best_combo = group[0].3;
     let mut best_w = -1.0f64;
     let mut total_w = 0.0f64;
 
-    for &(score, combo, w) in group {
+    for &(_, _, score, combo, w) in group {
         combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
         total_w += w;
         if w > best_w {
@@ -91,6 +171,7 @@ fn finalize_quantile_bucket(
         }
     }
 
+    combos.sort_unstable_by_key(|&(score, _, _, _)| score);
     let base_bucket = postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8;
     let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
     for c in &mut combos {
@@ -106,16 +187,37 @@ fn finalize_quantile_bucket(
     )
 }
 
+fn push_river_entry(
+    entries: &mut Vec<(u8, u8, u64, [Card; 2], f64)>,
+    score: u64,
+    combo: [Card; 2],
+    w: f64,
+    blocker_mask: &RiverBlockerMask,
+) {
+    let category = score >> 32;
+    let band = match category {
+        0 => 0,
+        1 => 1,
+        _ => 2,
+    };
+    let blocker = if band < 2 {
+        blocker_mask.blocker_tag(combo, category)
+    } else {
+        0
+    };
+    entries.push((band, blocker, score, combo, w));
+}
+
 fn cluster_by_score_quantiles(
-    mut entries: Vec<(u64, [Card; 2], f64)>,
+    mut entries: Vec<(u8, u8, u64, [Card; 2], f64)>,
     board_5: &[Card; NUM_COMMUNITY_CARDS],
 ) -> (Vec<RiverBucket>, Vec<f64>) {
     if entries.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    entries.sort_unstable_by_key(|&(score, _, _)| score);
+    entries.sort_unstable_by_key(|&(band, blocker, score, _, _)| (band, blocker, score));
 
-    let total_w: f64 = entries.iter().map(|e| e.2).sum();
+    let total_w: f64 = entries.iter().map(|e| e.4).sum();
     let target_w = (total_w / MAX_RIVER_BUCKETS as f64).max(1e-15);
     let mut buckets = Vec::with_capacity(MAX_RIVER_BUCKETS);
     let mut bucket_weights = Vec::with_capacity(MAX_RIVER_BUCKETS);
@@ -123,11 +225,21 @@ fn cluster_by_score_quantiles(
     let mut start = 0usize;
     let mut cur_w = 0.0f64;
     for idx in 0..entries.len() {
-        cur_w += entries[idx].2;
+        cur_w += entries[idx].4;
         let is_last = idx + 1 == entries.len();
-        let next_same_score = !is_last && entries[idx + 1].0 == entries[idx].0;
+        let next_same_key = !is_last
+            && (entries[idx + 1].0, entries[idx + 1].1, entries[idx + 1].2)
+                == (entries[idx].0, entries[idx].1, entries[idx].2);
+        let blocker_boundary =
+            !is_last && entries[idx].0 == 0 && entries[idx + 1].1 != entries[idx].1;
+        let band_boundary = !is_last && entries[idx + 1].0 != entries[idx].0;
         let can_split = buckets.len() + 1 < MAX_RIVER_BUCKETS;
-        if is_last || (!next_same_score && cur_w >= target_w && can_split) {
+        if is_last
+            || (!next_same_key
+                && can_split
+                && (cur_w >= target_w
+                    || ((blocker_boundary || band_boundary) && cur_w >= target_w * 0.20)))
+        {
             let (b, bw) = finalize_quantile_bucket(&entries[start..=idx], board_5);
             buckets.push(b);
             bucket_weights.push(bw);
@@ -149,6 +261,7 @@ fn build_river_ranges(
         return None;
     }
     let board_5: [Card; NUM_COMMUNITY_CARDS] = [board[0], board[1], board[2], board[3], board[4]];
+    let blocker_mask = RiverBlockerMask::from_board(&board_5);
 
     let mut opp_entries = Vec::with_capacity(opp_dist.combos.len());
     for (&combo, &w) in opp_dist.combos.iter().zip(opp_dist.weights.iter()) {
@@ -156,7 +269,7 @@ fn build_river_ranges(
             continue;
         }
         let score = evaluate_7cards(&combo, &board_5);
-        opp_entries.push((score, combo, w));
+        push_river_entry(&mut opp_entries, score, combo, w, &blocker_mask);
     }
     let (opp_buckets, mut opp_reach_init) = cluster_by_score_quantiles(opp_entries, &board_5);
     let opp_total: f64 = opp_reach_init.iter().sum();
@@ -182,7 +295,7 @@ fn build_river_ranges(
             continue;
         }
         let score = evaluate_7cards(&combo, &board_5);
-        hero_entries.push((score, combo, w));
+        push_river_entry(&mut hero_entries, score, combo, w, &blocker_mask);
     }
 
     let (mut other_hero_buckets, other_hero_weights) =
@@ -207,6 +320,10 @@ fn build_river_ranges(
 
     let hero_bases: Vec<u8> = hero_buckets.iter().map(|b| b.base_bucket).collect();
     let opp_bases: Vec<u8> = opp_buckets.iter().map(|b| b.base_bucket).collect();
+    let opp_totals: Vec<OppComboTotals> = opp_buckets
+        .iter()
+        .map(|ob| OppComboTotals::from_combos(&ob.combos))
+        .collect();
     let h_len = hero_buckets.len();
     let o_len = opp_buckets.len();
     let mat_len = h_len * o_len;
@@ -215,8 +332,9 @@ fn build_river_ranges(
     let mut compat_mat = vec![1.0f64; mat_len];
 
     for (h, hb) in hero_buckets.iter().enumerate() {
-        for (o, ob) in opp_buckets.iter().enumerate() {
-            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat(&hb.combos, &ob.combos);
+        for (o, (ob, ot)) in opp_buckets.iter().zip(opp_totals.iter()).enumerate() {
+            let (win_c, lose_c, compat_c) =
+                pairwise_sorted_win_lose_compat_with_totals(&hb.combos, &ob.combos, ot);
             let cell = h * o_len + o;
             win_mat[cell] = win_c;
             lose_mat[cell] = lose_c;
@@ -247,6 +365,7 @@ struct TreeBuildCfg<'a> {
 
 fn build_river_node(
     nodes: &mut Vec<RiverNode>,
+    arena: &mut ExactTreeArena,
     game: &TexasHoldemGame,
     last_action: Option<u8>,
     cfg: &TreeBuildCfg<'_>,
@@ -279,7 +398,8 @@ fn build_river_node(
     }
 
     let legal = &legal_buf[..legal_len];
-    let tables = init_decision_node_tables(
+    let tables = push_decision_node_tables(
+        arena,
         game,
         &DecisionNodeInitCfg {
             cur_p,
@@ -300,12 +420,12 @@ fn build_river_node(
     let mut children = [0usize; HOLDEM_NUM_ACTIONS];
     for &a in legal {
         let next_game = game.apply_action(a);
-        children[a as usize] = build_river_node(nodes, &next_game, Some(a), cfg);
+        children[a as usize] = build_river_node(nodes, arena, &next_game, Some(a), cfg);
     }
 
     let opp = 1 - cur_p;
     let facing_bet = game.contributions[opp] > game.contributions[cur_p];
-    nodes[idx] = RiverNode::Decision(ExactDecisionData::from_tables(
+    nodes[idx] = RiverNode::Decision(ExactDecisionData::new(
         cur_p, facing_bet, legal_buf, legal_len, children, tables,
     ));
     idx
@@ -313,6 +433,7 @@ fn build_river_node(
 
 fn traverse_river_cfr(
     nodes: &mut [RiverNode],
+    arena: &mut ExactTreeArena,
     ranges: &RiverRanges,
     ws: &mut SolverWorkspace,
     depth: usize,
@@ -354,6 +475,7 @@ fn traverse_river_cfr(
 
     traverse_exact_decision(
         nodes,
+        arena,
         ws,
         ExactStep {
             depth,
@@ -363,12 +485,13 @@ fn traverse_river_cfr(
             cfg,
         },
         &ranges.opp_bases,
-        |n, w, d, c| traverse_river_cfr(n, ranges, w, d, c, cfg),
+        |n, ar, w, d, c| traverse_river_cfr(n, ar, ranges, w, d, c, cfg),
     );
 }
 
 fn eval_hero_exact_avg(
     nodes: &[RiverNode],
+    arena: &ExactTreeArena,
     ranges: &RiverRanges,
     node_idx: usize,
     opp_reach: &[f64],
@@ -391,12 +514,21 @@ fn eval_hero_exact_avg(
         ),
         RiverNode::Decision(data) => eval_exact_decision_avg(
             data,
+            arena,
             &ranges.opp_bases,
             opp_reach,
             my_player,
             has_opp_lock,
             |child_idx, next_opp| {
-                eval_hero_exact_avg(nodes, ranges, child_idx, next_opp, my_player, has_opp_lock)
+                eval_hero_exact_avg(
+                    nodes,
+                    arena,
+                    ranges,
+                    child_idx,
+                    next_opp,
+                    my_player,
+                    has_opp_lock,
+                )
             },
         ),
     }
@@ -436,7 +568,8 @@ pub(super) fn solve_exact_river(
         blueprint_root_opt,
     };
     let mut nodes = Vec::with_capacity(128);
-    build_river_node(&mut nodes, &root_game, None, &cfg);
+    let mut arena = ExactTreeArena::with_capacity(16_384, 2_048, 0);
+    build_river_node(&mut nodes, &mut arena, &root_game, None, &cfg);
 
     let has_opp_lock = opp_prior_bias.is_some() || opp_profile.is_some();
     let driver_cfg = ExactDriverCfg {
@@ -444,16 +577,18 @@ pub(super) fn solve_exact_river(
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        num_iters: (effective_iterations / 5).clamp(40, 160),
+        num_iters: (effective_iterations / 4).clamp(64, 200),
         compute_root_evs,
     };
     run_exact_cfr_driver(
         &mut nodes,
+        &mut arena,
         &driver_cfg,
-        |n, ws, sweep_cfg| traverse_river_cfr(n, &ranges, ws, 0, 0, sweep_cfg),
-        |n, child_idx| {
+        |n, ar, ws, sweep_cfg| traverse_river_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
+        |n, ar, child_idx| {
             eval_hero_exact_avg(
                 n,
+                ar,
                 &ranges,
                 child_idx,
                 &ranges.opp_reach_init,

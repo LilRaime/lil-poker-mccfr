@@ -11,11 +11,10 @@ use std::fmt::Write as FmtWrite;
 use crate::{
     cfr::{
         abstraction::{
-            FNV_OFFSET_BASIS, action_to_char, append_texture_to_key, compact_board_texture_char,
-            compact_turn_texture_char, fnv1a_combine, mix_stack_prefix_hash, mix_texture_hash,
-            postflop_equity_bucket, postflop_equity_bucket_with_score, postflop_extended_bucket,
-            postflop_extended_bucket_with_score, preflop_bucket, stack_depth_prefix,
-            stack_depth_prefix_four_tier,
+            FNV_OFFSET_BASIS, FastBoardSummary, action_to_char, append_texture_to_key,
+            compute_board_summary, fnv1a_combine, mix_stack_prefix_hash, mix_texture_hash,
+            postflop_equity_bucket_with_summary, postflop_extended_bucket_with_summary,
+            preflop_bucket, stack_depth_prefix, stack_depth_prefix_four_tier,
         },
         flat_table::PF_SEQ_CACHE_STRIDE,
         node::SCALE_F64,
@@ -139,8 +138,7 @@ pub(crate) struct EpisodeCtx {
     pub(crate) pf_name: [&'static str; 2],
     postflop: [[Cell<u8>; 2]; 3],
     river_scores: [Cell<u64>; 2],
-    flop_tex: Cell<char>,
-    turn_tex: Cell<char>,
+    board_summaries: [Cell<FastBoardSummary>; 3],
     sd_outcome: Cell<i8>,
     pub(crate) stack_size: i32,
     pub(crate) stack_floor_scaled: i64,
@@ -180,8 +178,11 @@ impl EpisodeCtx {
                 [Cell::new(u8::MAX), Cell::new(u8::MAX)],
             ],
             river_scores: [Cell::new(u64::MAX), Cell::new(u64::MAX)],
-            flop_tex: Cell::new('\0'),
-            turn_tex: Cell::new('\0'),
+            board_summaries: [
+                Cell::new(FastBoardSummary::EMPTY),
+                Cell::new(FastBoardSummary::EMPTY),
+                Cell::new(FastBoardSummary::EMPTY),
+            ],
             sd_outcome: Cell::new(i8::MIN),
             stack_size: eff_stack,
             stack_floor_scaled: (stack_floor * SCALE_F64) as i64,
@@ -189,6 +190,19 @@ impl EpisodeCtx {
             is_wet_flop,
             extended_buckets: extended_abstraction,
         }
+    }
+
+    #[inline(always)]
+    fn get_board_summary(&self, round: u8) -> FastBoardSummary {
+        let s_idx = (round - 2) as usize;
+        let cached = self.board_summaries[s_idx].get();
+        if cached.board_len != 0 {
+            return cached;
+        }
+        let board_len = (round as usize) + 1;
+        let summary = compute_board_summary(&self.runout[..board_len]);
+        self.board_summaries[s_idx].set(summary);
+        summary
     }
 
     #[inline(always)]
@@ -212,19 +226,33 @@ impl EpisodeCtx {
         if cached != u8::MAX {
             return cached;
         }
+        let summary = self.get_board_summary(round);
         let b = if round == ROUND_RIVER {
             let r_score = self.get_river_score(player);
             if self.extended_buckets {
-                postflop_extended_bucket_with_score(&self.hole[player], &self.runout, r_score) as u8
+                postflop_extended_bucket_with_summary(
+                    self.hole[player],
+                    &self.runout,
+                    r_score,
+                    summary,
+                ) as u8
             } else {
-                postflop_equity_bucket_with_score(&self.hole[player], &self.runout, r_score) as u8
+                postflop_equity_bucket_with_summary(
+                    self.hole[player],
+                    &self.runout,
+                    r_score,
+                    summary,
+                ) as u8
             }
         } else {
             let board_len = (round as usize) + 1;
+            let board = &self.runout[..board_len];
+            let score = evaluate_7cards(&self.hole[player], board);
             if self.extended_buckets {
-                postflop_extended_bucket(&self.hole[player], &self.runout[..board_len]) as u8
+                postflop_extended_bucket_with_summary(self.hole[player], board, score, summary)
+                    as u8
             } else {
-                postflop_equity_bucket(&self.hole[player], &self.runout[..board_len]) as u8
+                postflop_equity_bucket_with_summary(self.hole[player], board, score, summary) as u8
             }
         };
         self.postflop[s_idx][player].set(b);
@@ -233,24 +261,14 @@ impl EpisodeCtx {
 
     #[inline(always)]
     pub(crate) fn get_flop_texture(&self) -> char {
-        let c = self.flop_tex.get();
-        if c != '\0' {
-            return c;
-        }
-        let tc = compact_board_texture_char(&self.runout[..3]);
-        self.flop_tex.set(tc);
-        tc
+        self.get_board_summary(ROUND_FLOP)
+            .compact_flop_texture_char()
     }
 
     #[inline(always)]
     pub(crate) fn get_turn_texture(&self) -> char {
-        let c = self.turn_tex.get();
-        if c != '\0' {
-            return c;
-        }
-        let tc = compact_turn_texture_char(&self.runout[..4]);
-        self.turn_tex.set(tc);
-        tc
+        self.get_board_summary(ROUND_TURN)
+            .compact_turn_texture_char()
     }
 
     #[inline(always)]

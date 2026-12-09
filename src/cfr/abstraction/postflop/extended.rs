@@ -5,14 +5,14 @@
  */
 
 use crate::game::{
-    config::{NUM_HOLE_CARDS, NUM_SUITS},
+    config::NUM_HOLE_CARDS,
     holdem::{Card, evaluate_7cards},
 };
 
 use super::super::draws::{detect_draws_detailed, is_double_gutshot};
 use super::super::texture::{FastBoardSummary, compute_board_summary};
 use super::high_card::detect_flop_backdoors;
-use super::{find_unseen_flush_rank, postflop_equity_bucket_with_score};
+use super::{find_unseen_flush_rank, postflop_equity_bucket_with_summary};
 
 pub const BUCKET_EXTENDED_MIN: usize = 88;
 pub const BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR: usize = 88;
@@ -44,12 +44,12 @@ pub const BUCKET_EXTENDED_MAX: usize = 111;
 /** Returns `2` if holding the 1st-nut flush card on a 3-flush river,
  * `1` if holding the 2nd-nut flush card, or `0` otherwise. */
 #[inline]
-fn river_flush_blocker_level(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> u8 {
-    let mut suit_counts = [0u8; NUM_SUITS];
-    for c in board {
-        suit_counts[c.suit as usize] += 1;
-    }
-    let Some((flush_suit, _)) = suit_counts.iter().enumerate().find(|&(_, &cnt)| cnt == 3) else {
+fn river_flush_blocker_level(
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    summary: FastBoardSummary,
+) -> u8 {
+    let Some(flush_suit) = summary.three_flush_suit() else {
         return 0;
     };
     let nut_rank = find_unseen_flush_rank(board, flush_suit, 12);
@@ -71,45 +71,30 @@ fn river_flush_blocker_level(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> u8
 }
 
 /** Checks if `hole` blocks the highest 3+ card straight window on a river board. */
-#[inline]
-fn river_nut_straight_blocker(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> bool {
-    let mut board_mask = 0u16;
-    for c in board {
-        board_mask |= 1u16 << (c.rank as usize);
-    }
+#[inline(always)]
+fn river_nut_straight_blocker(hole: [Card; NUM_HOLE_CARDS], summary: FastBoardSummary) -> bool {
+    let win_mask = match summary.top_3in5_win_code() {
+        0 => return false,
+        c @ 1..=9 => 0x1Fu16 << (c - 1),
+        _ => 0x100Fu16,
+    };
     let hole_mask = (1u16 << (hole[0].rank as usize)) | (1u16 << (hole[1].rank as usize));
-
-    for start in (0..=8usize).rev() {
-        let win_mask = 0x1Fu16 << start;
-        if (board_mask & win_mask).count_ones() >= 3 {
-            let missing = win_mask & !board_mask;
-            return (hole_mask & missing) != 0;
-        }
-    }
-    if (board_mask & 0x100Fu16).count_ones() >= 3 {
-        let missing = 0x100Fu16 & !board_mask;
-        return (hole_mask & missing) != 0;
-    }
-    false
+    let missing = win_mask & !summary.rank_mask;
+    (hole_mask & missing) != 0
 }
 
-#[inline]
-fn is_strict_top_two_pair(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> bool {
-    let mut r_top = None;
-    let mut r_second = None;
-    for r in (0..13usize).rev() {
-        if board.iter().any(|c| c.rank as usize == r) {
-            if r_top.is_none() {
-                r_top = Some(r);
-            } else if r_second.is_none() {
-                r_second = Some(r);
-                break;
-            }
-        }
-    }
-    let (Some(top), Some(sec)) = (r_top, r_second) else {
+#[inline(always)]
+fn is_strict_top_two_pair(hole: [Card; NUM_HOLE_CARDS], summary: FastBoardSummary) -> bool {
+    let mask = summary.rank_mask;
+    if mask == 0 {
         return false;
-    };
+    }
+    let top = (15 - mask.leading_zeros()) as usize;
+    let rest = mask & !(1u16 << top);
+    if rest == 0 {
+        return false;
+    }
+    let sec = (15 - rest.leading_zeros()) as usize;
     let h0 = hole[0].rank as usize;
     let h1 = hole[1].rank as usize;
     (h0 == top && h1 == sec) || (h0 == sec && h1 == top)
@@ -124,7 +109,7 @@ fn bucket_extended_river(
     summary: FastBoardSummary,
 ) -> usize {
     let fl_blocker = if category < 5 {
-        river_flush_blocker_level(hole, board)
+        river_flush_blocker_level(hole, board, summary)
     } else {
         0
     };
@@ -148,7 +133,7 @@ fn bucket_extended_river(
     if fl_blocker == 1 && b0 <= 10 {
         return BUCKET_RIVER_SECOND_NUT_FLUSH_BLOCKER_AIR;
     }
-    if category < 4 && !summary.is_three_fl && river_nut_straight_blocker(hole, board) {
+    if category < 4 && !summary.is_three_fl() && river_nut_straight_blocker(hole, summary) {
         if (40..=56).contains(&b0) {
             return BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_TOP_PAIR;
         }
@@ -168,48 +153,66 @@ fn bucket_extended_flop_turn(
     board: &[Card],
     summary: FastBoardSummary,
 ) -> usize {
-    let draws = detect_draws_detailed(&hole, board);
-    if b0 == 49 && draws.is_nut_flush_draw {
-        return BUCKET_TOP_PAIR_NUT_FD;
+    if b0 == 49 {
+        return if detect_draws_detailed(&hole, board).is_nut_flush_draw {
+            BUCKET_TOP_PAIR_NUT_FD
+        } else {
+            b0
+        };
     }
-    if (11..=14).contains(&b0) && is_double_gutshot(&hole, board) {
-        return BUCKET_DOUBLE_GUTSHOT;
+    if (11..=14).contains(&b0) {
+        return if is_double_gutshot(&hole, board) {
+            BUCKET_DOUBLE_GUTSHOT
+        } else {
+            b0
+        };
     }
 
     let h0 = hole[0].rank as usize;
     let h1 = hole[1].rank as usize;
-    let two_overcards = h0 > summary.max_rank && h1 > summary.max_rank;
+    let max_rank = summary.max_rank_usize();
+    let two_overcards = h0 > max_rank && h1 > max_rank;
 
-    if (22..=23).contains(&b0) && two_overcards {
-        return BUCKET_NFD_TWO_OVERCARDS;
+    if (22..=23).contains(&b0) {
+        return if two_overcards {
+            BUCKET_NFD_TWO_OVERCARDS
+        } else {
+            b0
+        };
     }
-    if (19..=21).contains(&b0) && two_overcards {
-        return BUCKET_FD_TWO_OVERCARDS;
+    if (19..=21).contains(&b0) {
+        return if two_overcards {
+            BUCKET_FD_TWO_OVERCARDS
+        } else {
+            b0
+        };
     }
-    if (28..=39).contains(&b0)
-        && draws.is_gutshot
-        && !draws.is_flush_draw
-        && !summary.is_four_fl
-        && !summary.is_four_st
-    {
-        return BUCKET_PAIR_GUTSHOT;
+    if (28..=39).contains(&b0) {
+        if !summary.is_four_fl() && !summary.is_four_st() {
+            let draws = detect_draws_detailed(&hole, board);
+            if draws.is_gutshot && !draws.is_flush_draw {
+                return BUCKET_PAIR_GUTSHOT;
+            }
+        }
+        if board.len() == 3 && detect_flop_backdoors(hole, board).1 {
+            return BUCKET_FLOP_WEAK_PAIR_BDFD;
+        }
+        return b0;
     }
 
     if board.len() == 3 {
-        let (_, nut_bdfd, _) = detect_flop_backdoors(hole, board);
-        if nut_bdfd {
-            if (51..=55).contains(&b0) {
-                return BUCKET_FLOP_OVERPAIR_BDFD;
-            }
-            if (41..=47).contains(&b0) {
-                return BUCKET_FLOP_TOP_PAIR_BDFD;
-            }
-            if (28..=39).contains(&b0) {
-                return BUCKET_FLOP_WEAK_PAIR_BDFD;
-            }
+        if b0 <= 10 {
+            return if two_overcards {
+                BUCKET_FLOP_TWO_OVERCARDS_AIR
+            } else {
+                b0
+            };
         }
-        if b0 <= 10 && two_overcards {
-            return BUCKET_FLOP_TWO_OVERCARDS_AIR;
+        if (51..=55).contains(&b0) && detect_flop_backdoors(hole, board).1 {
+            return BUCKET_FLOP_OVERPAIR_BDFD;
+        }
+        if (41..=47).contains(&b0) && detect_flop_backdoors(hole, board).1 {
+            return BUCKET_FLOP_TOP_PAIR_BDFD;
         }
     }
 
@@ -236,8 +239,20 @@ pub fn postflop_extended_bucket_with_score(
     board: &[Card],
     score: u64,
 ) -> usize {
-    let b0 = postflop_equity_bucket_with_score(hole, board, score);
-    postflop_extended_bucket_from_base(b0, hole, board, score)
+    let summary = compute_board_summary(board);
+    postflop_extended_bucket_with_summary(*hole, board, score, summary)
+}
+
+/** Computes extended postflop bucket (`0..=111`) reusing a precomputed hand score and board summary. */
+#[inline]
+pub(crate) fn postflop_extended_bucket_with_summary(
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    score: u64,
+    summary: FastBoardSummary,
+) -> usize {
+    let b0 = postflop_equity_bucket_with_summary(hole, board, score, summary);
+    postflop_extended_bucket_from_base_with_summary(b0, hole, board, score, summary)
 }
 
 /** Computes extended postflop bucket (`0..=111`) reusing an already-computed base bucket `b0`. */
@@ -248,17 +263,34 @@ pub fn postflop_extended_bucket_from_base(
     board: &[Card],
     score: u64,
 ) -> usize {
+    postflop_extended_bucket_from_base_with_summary(
+        b0,
+        *hole,
+        board,
+        score,
+        compute_board_summary(board),
+    )
+}
+
+#[inline]
+fn postflop_extended_bucket_from_base_with_summary(
+    b0: usize,
+    hole: [Card; NUM_HOLE_CARDS],
+    board: &[Card],
+    score: u64,
+    summary: FastBoardSummary,
+) -> usize {
     let category = score >> 32;
-    let summary = compute_board_summary(board);
 
     if category == 6 && b0 == 85 {
         let trips_rank = ((score >> 16) & 0xF) as usize;
         let pair_rank = (score & 0xF) as usize;
-        if trips_rank >= summary.max_rank || pair_rank > summary.max_rank {
+        let max_rank = summary.max_rank_usize();
+        if trips_rank >= max_rank || pair_rank > max_rank {
             return BUCKET_TOP_FULL_HOUSE;
         }
     }
-    if category == 5 && summary.is_paired {
+    if category == 5 && summary.is_paired() {
         if (82..=83).contains(&b0) {
             return BUCKET_PAIRED_BOARD_NUT_FLUSH;
         }
@@ -268,16 +300,16 @@ pub fn postflop_extended_bucket_from_base(
     }
     if category == 3 && (69..=71).contains(&b0) && hole[0].rank == hole[1].rank {
         let trips_rank = ((score >> 16) & 0xF) as usize;
-        if trips_rank >= summary.max_rank {
+        if trips_rank >= summary.max_rank_usize() {
             return BUCKET_TRUE_TOP_SET;
         }
     }
-    if category == 2 && (61..=63).contains(&b0) && is_strict_top_two_pair(*hole, board) {
+    if category == 2 && (61..=63).contains(&b0) && is_strict_top_two_pair(hole, summary) {
         return BUCKET_STRICT_TOP_TWO_PAIR;
     }
-    let is_three_fl_straight = category == 4 && summary.is_three_fl && (75..=78).contains(&b0);
+    let is_three_fl_straight = category == 4 && summary.is_three_fl() && (75..=78).contains(&b0);
     if board.len() >= 5 {
-        let ext = bucket_extended_river(category, b0, *hole, board, summary);
+        let ext = bucket_extended_river(category, b0, hole, board, summary);
         if ext != b0 {
             return ext;
         }
@@ -290,5 +322,5 @@ pub fn postflop_extended_bucket_from_base(
     if is_three_fl_straight {
         return BUCKET_THREE_FLUSH_STRAIGHT;
     }
-    bucket_extended_flop_turn(category, score, b0, *hole, board, summary)
+    bucket_extended_flop_turn(category, score, b0, hole, board, summary)
 }

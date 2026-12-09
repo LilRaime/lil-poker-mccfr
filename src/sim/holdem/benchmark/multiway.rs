@@ -20,7 +20,7 @@ use crate::{
             RoundHistory, evaluate_7cards,
         },
     },
-    live::{LiveDecisionRequest, decide_action_traced},
+    live::{LiveDecisionRequest, decide_action_traced_with_rng},
     sim::{CompactStrategy, OpponentArchetype, SimStats},
 };
 
@@ -97,7 +97,7 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     let (strategy, strategy_index) =
         CompactStrategy::load_any_if_exists(cfg.strategy_path).unwrap_or_default();
     let subgame_solver = SubgameSolver::default();
-    let mut rng = SmallRng::seed_from_u64(cfg.seed.unwrap_or(2026));
+    let mut deal_rng = SmallRng::seed_from_u64(cfg.seed.unwrap_or(2026));
 
     let opp_roster = [
         OpponentArchetype::Tag,
@@ -142,7 +142,7 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     );
 
     for _deal in 1..=cfg.total_deals {
-        let deck = deal_cards_prefix(&mut rng, CARDS_PER_MULTIWAY_DEAL);
+        let deck = deal_cards_prefix(&mut deal_rng, CARDS_PER_MULTIWAY_DEAL);
         let holes: [[Card; 2]; NUM_SEATS] = [
             [deck[0], deck[1]],
             [deck[2], deck[3]],
@@ -155,13 +155,14 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
 
         let mut deal_net = 0.0f64;
         for bot_seat in 0..NUM_SEATS {
+            let mut hand_rng = SmallRng::seed_from_u64(deal_rng.random());
             let ret = simulate_multiway_6max_hand(
                 bot_seat,
                 &holes,
                 &board,
                 &res,
                 &mut trackers,
-                &mut rng,
+                &mut hand_rng,
             );
             total_stats.record(ret);
             deal_net += ret;
@@ -286,6 +287,7 @@ fn apply_bot_seat_action(
     state: &mut MultiwayTableState,
     ctx: &mut SubgameContext,
     trackers: &[OpponentTracker],
+    rng: &mut SmallRng,
 ) {
     let mut legal_strs = vec!["fold".to_string(), "call".to_string()];
     if turn.to_call == 0 {
@@ -311,7 +313,7 @@ fn apply_bot_seat_action(
         [opp_contrib, state.contribs[turn.bot_seat]]
     };
     let street_current_bet = (state.current_bet - turn.street_start_bet).max(0);
-    let (act_str, amt, _) = decide_action_traced(
+    let (act_str, amt, _) = decide_action_traced_with_rng(
         &LiveDecisionRequest {
             hole: turn.holes[turn.bot_seat],
             board: turn.board_slice,
@@ -335,6 +337,7 @@ fn apply_bot_seat_action(
         res.strategy,
         &trackers[primary_opp_idx],
         Some(ctx),
+        rng,
     );
 
     let r_idx = (turn.round - 1) as usize;
@@ -507,7 +510,7 @@ fn run_multiway_round(
                 active_now,
                 street_start_bet,
             };
-            apply_bot_seat_action(res, &turn, state, ctx, trackers);
+            apply_bot_seat_action(res, &turn, state, ctx, trackers, rng);
         } else {
             let spot = ArchetypeSpot {
                 hole: &rctx.holes[seat],

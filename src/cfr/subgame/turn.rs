@@ -7,16 +7,16 @@
  */
 
 use super::exact_cfr::{
-    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
     SolverWorkspace, eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg,
     fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_chance_branches,
     traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveResult, RangeBucket, ScoredCardCombo,
+    DecisionNodeInitCfg, ExactSolveResult, OppComboTotals, RangeBucket, ScoredCardCombo,
     build_clustered_street_ranges, build_exact_root_game, card_id, filter_street_tree_actions_buf,
-    init_decision_node_tables, normalize_weighted_equity_mats, pairwise_sorted_win_lose_compat,
-    select_stratified_cards,
+    normalize_weighted_equity_mats, pairwise_sorted_win_lose_compat_with_totals,
+    push_decision_node_tables, select_stratified_cards,
 };
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
@@ -29,7 +29,7 @@ use crate::{
 };
 
 const MAX_TURN_BUCKETS: usize = 12;
-const MAX_STRATIFIED_RIVERS: usize = 8;
+const MAX_STRATIFIED_RIVERS: usize = 6;
 const TURN_BOARD_CARDS: usize = 4;
 
 struct RiverMatrix {
@@ -70,7 +70,8 @@ enum TurnNode {
         p1_contrib: f64,
     },
     ChanceRiver {
-        branches: Vec<(usize, f64)>,
+        branch_offset: usize,
+        branch_len: usize,
     },
     Decision {
         river_idx: Option<usize>,
@@ -81,14 +82,6 @@ enum TurnNode {
 impl ExactDecisionNode for TurnNode {
     #[inline]
     fn decision(&self) -> Option<&ExactDecisionData> {
-        match self {
-            TurnNode::Decision { data, .. } => Some(data),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    fn decision_mut(&mut self) -> Option<&mut ExactDecisionData> {
         match self {
             TurnNode::Decision { data, .. } => Some(data),
             _ => None,
@@ -169,6 +162,7 @@ fn build_turn_ranges(
     let mut rivers = Vec::with_capacity(selected.len());
     let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
     let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
+    let mut opp_totals: Vec<OppComboTotals> = Vec::with_capacity(o_len);
     let mut opp_valid = vec![false; o_len];
     let mut hero_valid = vec![false; h_len];
 
@@ -177,6 +171,7 @@ fn build_turn_ranges(
 
         let mut r_hero_base = vec![0u8; h_len];
         let mut r_opp_base = vec![0u8; o_len];
+        opp_totals.clear();
         for (h, hb) in clustered.hero_buckets.iter().enumerate() {
             if let Some(b) = eval_bucket_for_river(hb, &board_5, river_card, &mut hero_eval[h]) {
                 hero_valid[h] = true;
@@ -189,8 +184,10 @@ fn build_turn_ranges(
             if let Some(b) = eval_bucket_for_river(ob, &board_5, river_card, &mut opp_eval[o]) {
                 opp_valid[o] = true;
                 r_opp_base[o] = b;
+                opp_totals.push(OppComboTotals::from_combos(&opp_eval[o]));
             } else {
                 opp_valid[o] = false;
+                opp_totals.push(OppComboTotals::from_combos(&[]));
             }
         }
 
@@ -206,8 +203,11 @@ fn build_turn_ranges(
                 if !opp_valid[o] {
                     continue;
                 }
-                let (win_c, lose_c, compat_c) =
-                    pairwise_sorted_win_lose_compat(&hero_eval[h], &opp_eval[o]);
+                let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
+                    &hero_eval[h],
+                    &opp_eval[o],
+                    &opp_totals[o],
+                );
                 let cell = h * o_len + o;
                 s_win[cell] = win_c;
                 s_lose[cell] = lose_c;
@@ -262,6 +262,7 @@ struct TurnTreeCfg<'a> {
 
 fn build_turn_node(
     nodes: &mut Vec<TurnNode>,
+    arena: &mut ExactTreeArena,
     game: &TexasHoldemGame,
     last_action: Option<u8>,
     river_idx: Option<usize>,
@@ -302,19 +303,25 @@ fn build_turn_node(
             return idx;
         }
         nodes.push(TurnNode::ChanceRiver {
-            branches: Vec::new(),
+            branch_offset: 0,
+            branch_len: 0,
         });
-        let mut branches = Vec::with_capacity(cfg.ranges.rivers.len());
+        let mut branches = [(0usize, 0.0f64); MAX_STRATIFIED_RIVERS];
+        let n_rivers = cfg.ranges.rivers.len().min(MAX_STRATIFIED_RIVERS);
         let prefix = [game.board[0], game.board[1], game.board[2], game.board[3]];
-        for (r_idx, sr) in cfg.ranges.rivers.iter().enumerate() {
+        for (r_idx, sr) in cfg.ranges.rivers.iter().take(n_rivers).enumerate() {
             let mut river_game = *game;
             river_game.board =
                 Board::from_slice(&[prefix[0], prefix[1], prefix[2], prefix[3], sr.card]);
             river_game.deck_remaining = DeckRemaining::from_slice(&[]);
-            let child = build_turn_node(nodes, &river_game, None, Some(r_idx), cfg);
-            branches.push((child, sr.prob));
+            let child = build_turn_node(nodes, arena, &river_game, None, Some(r_idx), cfg);
+            branches[r_idx] = (child, sr.prob);
         }
-        nodes[idx] = TurnNode::ChanceRiver { branches };
+        let (branch_offset, branch_len) = arena.push_chance_branches(&branches[..n_rivers]);
+        nodes[idx] = TurnNode::ChanceRiver {
+            branch_offset,
+            branch_len,
+        };
         return idx;
     }
 
@@ -350,7 +357,8 @@ fn build_turn_node(
             cfg.ranges.opp_bases.as_slice(),
         ),
     };
-    let tables = init_decision_node_tables(
+    let tables = push_decision_node_tables(
+        arena,
         game,
         &DecisionNodeInitCfg {
             cur_p,
@@ -372,22 +380,21 @@ fn build_turn_node(
     let mut children = [0usize; HOLDEM_NUM_ACTIONS];
     for &a in legal {
         let next_game = game.apply_action(a);
-        children[a as usize] = build_turn_node(nodes, &next_game, Some(a), river_idx, cfg);
+        children[a as usize] = build_turn_node(nodes, arena, &next_game, Some(a), river_idx, cfg);
     }
 
     let opp = 1 - cur_p;
     let facing_bet = game.contributions[opp] > game.contributions[cur_p];
     nodes[idx] = TurnNode::Decision {
         river_idx,
-        data: ExactDecisionData::from_tables(
-            cur_p, facing_bet, legal_buf, legal_len, children, tables,
-        ),
+        data: ExactDecisionData::new(cur_p, facing_bet, legal_buf, legal_len, children, tables),
     };
     idx
 }
 
 fn traverse_turn_cfr(
     nodes: &mut [TurnNode],
+    arena: &mut ExactTreeArena,
     ranges: &TurnRanges,
     ws: &mut SolverWorkspace,
     depth: usize,
@@ -397,7 +404,6 @@ fn traverse_turn_cfr(
     ws.ensure_depth(depth + 1);
     let h_len = ranges.hero_buckets.len();
     let o_len = ranges.opp_buckets.len();
-    let active_len = if cfg.is_hero_sweep { h_len } else { o_len };
 
     let r_idx_opt = match &nodes[node_idx] {
         TurnNode::Fold { river_idx, payoffs } => {
@@ -445,17 +451,22 @@ fn traverse_turn_cfr(
             );
             return;
         }
-        TurnNode::ChanceRiver { branches } => {
+        TurnNode::ChanceRiver {
+            branch_offset,
+            branch_len,
+        } => {
             let mut branches_buf = [(0usize, 0.0f64); MAX_STRATIFIED_RIVERS];
-            let n_br = branches.len().min(MAX_STRATIFIED_RIVERS);
-            branches_buf[..n_br].copy_from_slice(&branches[..n_br]);
+            let n_br = (*branch_len).min(MAX_STRATIFIED_RIVERS);
+            branches_buf[..n_br]
+                .copy_from_slice(&arena.chance_branches[*branch_offset..*branch_offset + n_br]);
             traverse_chance_branches(
                 nodes,
+                arena,
                 ws,
                 depth,
-                active_len,
+                (h_len, o_len),
                 &branches_buf[..n_br],
-                |n, w, d, c| traverse_turn_cfr(n, ranges, w, d, c, cfg),
+                |n, ar, w, d, c| traverse_turn_cfr(n, ar, ranges, w, d, c, cfg),
             );
             return;
         }
@@ -468,6 +479,7 @@ fn traverse_turn_cfr(
     };
     traverse_exact_decision(
         nodes,
+        arena,
         ws,
         ExactStep {
             depth,
@@ -477,12 +489,13 @@ fn traverse_turn_cfr(
             cfg,
         },
         opp_bases,
-        |n, w, d, c| traverse_turn_cfr(n, ranges, w, d, c, cfg),
+        |n, ar, w, d, c| traverse_turn_cfr(n, ar, ranges, w, d, c, cfg),
     );
 }
 
 fn eval_turn_exact_avg(
     nodes: &[TurnNode],
+    arena: &ExactTreeArena,
     ranges: &TurnRanges,
     node_idx: usize,
     opp_reach: &[f64],
@@ -521,12 +534,18 @@ fn eval_turn_exact_avg(
                 my_player,
             )
         }
-        TurnNode::ChanceRiver { branches } => {
+        TurnNode::ChanceRiver {
+            branch_offset,
+            branch_len,
+        } => {
             let mut ev = 0.0f64;
-            for &(child_idx, prob) in branches {
+            for &(child_idx, prob) in
+                &arena.chance_branches[*branch_offset..*branch_offset + *branch_len]
+            {
                 ev += prob
                     * eval_turn_exact_avg(
                         nodes,
+                        arena,
                         ranges,
                         child_idx,
                         opp_reach,
@@ -543,12 +562,21 @@ fn eval_turn_exact_avg(
             };
             eval_exact_decision_avg(
                 data,
+                arena,
                 opp_bases,
                 opp_reach,
                 my_player,
                 has_opp_lock,
                 |child_idx, next_opp| {
-                    eval_turn_exact_avg(nodes, ranges, child_idx, next_opp, my_player, has_opp_lock)
+                    eval_turn_exact_avg(
+                        nodes,
+                        arena,
+                        ranges,
+                        child_idx,
+                        next_opp,
+                        my_player,
+                        has_opp_lock,
+                    )
                 },
             )
         }
@@ -591,7 +619,8 @@ pub(super) fn solve_exact_turn(
         max_depth_streets,
     };
     let mut nodes = Vec::with_capacity(512);
-    build_turn_node(&mut nodes, &root_game, None, None, &cfg);
+    let mut arena = ExactTreeArena::with_capacity(200_000, 16_384, 512);
+    build_turn_node(&mut nodes, &mut arena, &root_game, None, None, &cfg);
 
     let has_opp_lock = opp_prior_bias.is_some() || opp_profile.is_some();
     let driver_cfg = ExactDriverCfg {
@@ -599,16 +628,18 @@ pub(super) fn solve_exact_turn(
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        num_iters: (effective_iterations / 16).clamp(32, 96),
+        num_iters: (effective_iterations / 16).clamp(48, 96),
         compute_root_evs,
     };
     run_exact_cfr_driver(
         &mut nodes,
+        &mut arena,
         &driver_cfg,
-        |n, ws, sweep_cfg| traverse_turn_cfr(n, &ranges, ws, 0, 0, sweep_cfg),
-        |n, child_idx| {
+        |n, ar, ws, sweep_cfg| traverse_turn_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
+        |n, ar, child_idx| {
             eval_turn_exact_avg(
                 n,
+                ar,
                 &ranges,
                 child_idx,
                 &ranges.opp_reach_init,

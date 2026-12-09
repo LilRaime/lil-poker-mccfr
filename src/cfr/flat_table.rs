@@ -11,7 +11,6 @@
 use dashmap::DashMap;
 use rayon::prelude::*;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::{
@@ -61,7 +60,7 @@ pub struct InfosetEntry {
 
 /** Maximum linear-probe distance in the flat open-addressing table before spilling to overflow. */
 pub const MAX_PROBE: usize = 64;
-const NUM_OCCUPIED_SHARDS: usize = 64;
+const DISCOUNT_CHUNK: usize = 4096;
 /** Sum of geometric preflop action lengths up to depth 4 (`1 + 5 + 5^2 + 5^3 + 5^4 = 781`). */
 pub(crate) const PF_SEQ_CACHE_STRIDE: usize = 1 + 5 + 25 + 125 + 625;
 const PF_SLOT_CACHE_LEN: usize = StackTag::COUNT * NUM_PREFLOP_BUCKETS * PF_SEQ_CACHE_STRIDE;
@@ -104,6 +103,31 @@ pub fn slot_index_mix(hash: u64) -> usize {
     (x ^ (x >> 31)) as usize
 }
 
+#[cfg(target_os = "linux")]
+fn hint_hugepage_region(raw: *mut u8, size: usize) {
+    if size < 64 * 1024 * 1024 {
+        return;
+    }
+    /* SAFETY: POSIX `sysconf(_SC_PAGESIZE)` is a read-only process configuration query. */
+    let raw_ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = if raw_ps > 0 { raw_ps as usize } else { 4096 };
+    let start = raw as usize;
+    let end = start.saturating_add(size);
+    let aligned_start = start.next_multiple_of(page_size);
+    let aligned_end = end - (end % page_size);
+    if aligned_end > aligned_start {
+        /* SAFETY: `[aligned_start, aligned_end)` lies strictly inside the allocated
+         * `[start, end)` region and is page-aligned for `MADV_HUGEPAGE`. */
+        unsafe {
+            let _ = libc::madvise(
+                aligned_start as *mut libc::c_void,
+                aligned_end - aligned_start,
+                libc::MADV_HUGEPAGE,
+            );
+        }
+    }
+}
+
 fn alloc_zeroed_slice<T: Zeroable>(len: usize) -> Box<[T]> {
     assert!(
         len > 0 && std::mem::size_of::<T>() > 0 && std::mem::align_of::<T>() == 64,
@@ -118,6 +142,8 @@ fn alloc_zeroed_slice<T: Zeroable>(len: usize) -> Box<[T]> {
         if raw.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
+        #[cfg(target_os = "linux")]
+        hint_hugepage_region(raw, layout.size());
         let slice_ptr = std::ptr::slice_from_raw_parts_mut(raw.cast::<T>(), len);
         Box::from_raw(slice_ptr)
     }
@@ -136,7 +162,6 @@ pub struct FlatInfosetTable {
     pf_slot_cache: Box<[AtomicU32]>,
     mask: usize,
     keys: DashMap<usize, (u64, String), FastU64BuildHasher>,
-    occupied_shards: Box<[Mutex<Vec<u32>>]>,
     overflow: DashMap<u64, InfosetEntry, FastU64BuildHasher>,
 }
 
@@ -145,9 +170,6 @@ impl FlatInfosetTable {
     pub fn new(capacity: usize, shard_amount: usize) -> Self {
         let cap = capacity.clamp(65_536, 16_777_216).next_power_of_two();
         let map_shards = shard_amount.clamp(64, 4096).next_power_of_two();
-        let shards_vec: Vec<Mutex<Vec<u32>>> = (0..NUM_OCCUPIED_SHARDS)
-            .map(|_| Mutex::new(Vec::with_capacity(cap / (NUM_OCCUPIED_SHARDS * 2))))
-            .collect();
         let pf_cache: Vec<AtomicU32> = (0..PF_SLOT_CACHE_LEN)
             .map(|_| AtomicU32::new(u32::MAX))
             .collect();
@@ -162,7 +184,6 @@ impl FlatInfosetTable {
                 FastU64BuildHasher::default(),
                 map_shards,
             ),
-            occupied_shards: shards_vec.into_boxed_slice(),
             overflow: DashMap::with_capacity_and_hasher_and_shard_amount(
                 1024,
                 FastU64BuildHasher::default(),
@@ -240,10 +261,6 @@ impl FlatInfosetTable {
                     Ok(_) => {
                         let key = make_key();
                         self.keys.insert(idx, (hash, key));
-                        let mut shard = self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)]
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        shard.push(idx as u32);
                         return NodeRef::Flat(idx);
                     }
                     Err(actual) if actual == tag => {
@@ -319,6 +336,51 @@ impl FlatInfosetTable {
                 }
             }
         }
+    }
+
+    /** Zero-division integer regret-matching opponent action sampler (56-bit fixed-point precision). */
+    #[inline]
+    pub(crate) fn sample_legal_action_fast(
+        &self,
+        node: &NodeRef<'_>,
+        legal_actions: &[u8],
+        rand_u64: u64,
+    ) -> usize {
+        let n = legal_actions.len();
+        let mut pos = [0u64; HOLDEM_NUM_ACTIONS];
+        let mut total = 0u128;
+        match *node {
+            NodeRef::Flat(idx) => {
+                let slot = &self.regret_slots[idx];
+                for i in 0..n {
+                    let r = slot.regret_sum[legal_actions[i] as usize]
+                        .load(Ordering::Relaxed)
+                        .max(0) as u64;
+                    pos[i] = r;
+                    total += u128::from(r);
+                }
+            }
+            NodeRef::Overflow(n_ref) => {
+                for i in 0..n {
+                    let r = n_ref.get_raw_regret(legal_actions[i] as usize).max(0) as u64;
+                    pos[i] = r;
+                    total += u128::from(r);
+                }
+            }
+        }
+        let r56 = u128::from(rand_u64 >> 8);
+        if total == 0 {
+            return ((r56 * (n as u128)) >> 56) as usize;
+        }
+        let target = (r56 * total) >> 56;
+        let mut acc = 0u128;
+        for (i, &r) in pos.iter().enumerate().take(n) {
+            acc += u128::from(r);
+            if target < acc {
+                return i;
+            }
+        }
+        n.saturating_sub(1)
     }
 
     /** Applies regret updates for all explored legal actions in `node`. */
@@ -412,22 +474,58 @@ impl FlatInfosetTable {
     }
 
     #[inline]
-    pub(crate) fn add_batched_deltas(
+    pub(crate) fn add_regret_deltas(
         &self,
         slot_idx: usize,
         regret_delta: &[i64; HOLDEM_NUM_ACTIONS],
-        strat_delta: &[i64; HOLDEM_NUM_ACTIONS],
     ) {
         let r_slot = &self.regret_slots[slot_idx];
-        let s_slot = &self.strat_slots[slot_idx];
-        for a in 0..HOLDEM_NUM_ACTIONS {
-            let rd = regret_delta[a];
+        for (a, &rd) in regret_delta.iter().enumerate() {
             if rd != 0 {
                 r_slot.regret_sum[a].fetch_add(rd, Ordering::Relaxed);
             }
-            let sd = strat_delta[a];
+        }
+    }
+
+    #[inline]
+    pub(crate) fn add_strat_deltas(
+        &self,
+        slot_idx: usize,
+        strat_delta: &[i64; HOLDEM_NUM_ACTIONS],
+    ) {
+        let s_slot = &self.strat_slots[slot_idx];
+        for (a, &sd) in strat_delta.iter().enumerate() {
             if sd != 0 {
                 s_slot.strategy_sum[a].fetch_add(sd, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn discount_slot_pair(
+        r_slot: &RegretSlot,
+        s_slot: &StratSlot,
+        pos_disc: f64,
+        neg_disc: f64,
+        strat_disc: f64,
+        do_strat: bool,
+    ) {
+        for a in 0..HOLDEM_NUM_ACTIONS {
+            let r = r_slot.regret_sum[a].load(Ordering::Relaxed);
+            if r != 0 {
+                let disc = if r > 0 {
+                    (r as f64 * pos_disc) as i64
+                } else {
+                    (r as f64 * neg_disc) as i64
+                };
+                r_slot.regret_sum[a].store(disc.max(REGRET_FLOOR_I64), Ordering::Relaxed);
+            }
+            if do_strat {
+                let s = s_slot.strategy_sum[a].load(Ordering::Relaxed);
+                if s != 0 {
+                    let s_d = (s as f64 * strat_disc) as i64;
+                    s_slot.strategy_sum[a].store(s_d.max(0), Ordering::Relaxed);
+                }
             }
         }
     }
@@ -440,43 +538,48 @@ impl FlatInfosetTable {
         short_stacks_only: bool,
     ) {
         let do_strat = (strat_disc - 1.0).abs() > 1e-9;
-        self.occupied_shards.par_iter().for_each(|shard_mutex| {
-            let indices = shard_mutex
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for &raw_idx in indices.iter() {
-                let idx = raw_idx as usize;
-                if short_stacks_only {
-                    let is_short = self
-                        .keys
-                        .get(&idx)
-                        .is_some_and(|e| !strip_stack_prefix(&e.value().1).0.is_empty());
-                    if !is_short {
-                        continue;
-                    }
-                }
-                let r_slot = &self.regret_slots[idx];
-                let s_slot = &self.strat_slots[idx];
-                for a in 0..HOLDEM_NUM_ACTIONS {
-                    let r = r_slot.regret_sum[a].load(Ordering::Relaxed);
-                    if r != 0 {
-                        let disc = if r > 0 {
-                            (r as f64 * pos_disc) as i64
-                        } else {
-                            (r as f64 * neg_disc) as i64
-                        };
-                        r_slot.regret_sum[a].store(disc.max(REGRET_FLOOR_I64), Ordering::Relaxed);
-                    }
-                    if do_strat {
-                        let s = s_slot.strategy_sum[a].load(Ordering::Relaxed);
-                        if s != 0 {
-                            let s_d = (s as f64 * strat_disc) as i64;
-                            s_slot.strategy_sum[a].store(s_d.max(0), Ordering::Relaxed);
+        if short_stacks_only {
+            self.regret_slots
+                .par_chunks(DISCOUNT_CHUNK)
+                .enumerate()
+                .for_each(|(chunk_idx, r_chunk)| {
+                    let base = chunk_idx * DISCOUNT_CHUNK;
+                    for (offset, r_slot) in r_chunk.iter().enumerate() {
+                        if r_slot.hash.load(Ordering::Relaxed) == 0 {
+                            continue;
+                        }
+                        let idx = base + offset;
+                        let is_short = self
+                            .keys
+                            .get(&idx)
+                            .is_some_and(|e| !strip_stack_prefix(&e.value().1).0.is_empty());
+                        if is_short {
+                            Self::discount_slot_pair(
+                                r_slot,
+                                &self.strat_slots[idx],
+                                pos_disc,
+                                neg_disc,
+                                strat_disc,
+                                do_strat,
+                            );
                         }
                     }
-                }
-            }
-        });
+                });
+        } else {
+            self.regret_slots
+                .par_chunks(DISCOUNT_CHUNK)
+                .zip(self.strat_slots.par_chunks(DISCOUNT_CHUNK))
+                .for_each(|(r_chunk, s_chunk)| {
+                    for (r_slot, s_slot) in r_chunk.iter().zip(s_chunk.iter()) {
+                        if r_slot.hash.load(Ordering::Relaxed) == 0 {
+                            continue;
+                        }
+                        Self::discount_slot_pair(
+                            r_slot, s_slot, pos_disc, neg_disc, strat_disc, do_strat,
+                        );
+                    }
+                });
+        }
 
         if !self.overflow.is_empty() {
             self.overflow.iter().par_bridge().for_each(|entry| {
@@ -516,10 +619,6 @@ impl FlatInfosetTable {
                 }
                 slot.hash.store(tag, Ordering::Release);
                 self.keys.insert(idx, (hash, key));
-                let mut shard = self.occupied_shards[idx & (NUM_OCCUPIED_SHARDS - 1)]
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                shard.push(idx as u32);
                 return;
             }
             idx = (idx + 1) & self.mask;
@@ -547,9 +646,16 @@ impl FlatInfosetTable {
     where
         F: FnMut(&str, [f64; HOLDEM_NUM_ACTIONS]),
     {
+        self.for_each_average_with_hash(|_, key, avg| visit(key, avg));
+    }
+
+    pub(crate) fn for_each_average_with_hash<F>(&self, mut visit: F)
+    where
+        F: FnMut(u64, &str, [f64; HOLDEM_NUM_ACTIONS]),
+    {
         for entry in &self.keys {
             let idx = *entry.key();
-            let key_str = &entry.value().1;
+            let (orig_hash, ref key_str) = *entry.value();
             let strat_slot = &self.strat_slots[idx];
             let mut sums = [0.0f64; HOLDEM_NUM_ACTIONS];
             let mut total = 0.0f64;
@@ -583,7 +689,7 @@ impl FlatInfosetTable {
                     sums = [u; HOLDEM_NUM_ACTIONS];
                 }
             }
-            visit(key_str, sums);
+            visit(orig_hash, key_str, sums);
         }
 
         for entry in &self.overflow {
@@ -592,7 +698,7 @@ impl FlatInfosetTable {
             for (a, &v) in avg_vec.iter().take(HOLDEM_NUM_ACTIONS).enumerate() {
                 arr[a] = v;
             }
-            visit(&entry.value().key, arr);
+            visit(*entry.key(), &entry.value().key, arr);
         }
     }
 

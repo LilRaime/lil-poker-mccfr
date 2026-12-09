@@ -296,6 +296,42 @@ fn test_river_set_overbet_cap_on_dangerous_board() {
         counts[CALL_CHECK as usize], 100,
         "Set facing a 6 BB river bet on dangerous 3-straight board must flat-call (reasons: {reasons:?})"
     );
+
+    /* Checked to on dangerous 3-straight river with Two Pair (<= RIVER_DANGEROUS_OVERBET_CAP_MAX):
+     * cap overbets into compact value bets without forcing a 60% check-back floor */
+    let open_overbet_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.05, 0.20, 0.40, 0.30];
+    let two_pair_open = Spot::post("Jh Ts", "Jc Td 9s 4h 2s")
+        .pot(0, 1500)
+        .stacks(200, 10000);
+    let (open_counts, open_reasons) =
+        two_pair_open.sample(&tracker, &open_overbet_heavy, &LEGAL_OPEN, 100, &mut rng);
+    let compact_bets = open_counts[RAISE_MIN as usize] + open_counts[RAISE_THIRD_POT as usize];
+    assert!(
+        open_counts[RAISE_HALF_POT as usize] == 0
+            && open_counts[ALL_IN as usize] == 0
+            && compact_bets >= 70,
+        "Checked-to Two Pair on dangerous 3-straight river must keep compact value bets (counts: {open_counts:?}, reasons: {open_reasons:?})"
+    );
+    let mut only_overbet_cap = OpponentTracker::new();
+    only_overbet_cap.set_disabled_guards([
+        GuardId::PostRiverBluffCap.as_str(),
+        GuardId::PostOverbetAllinCap.as_str(),
+    ]);
+    let (cap_counts, cap_reasons) = two_pair_open.sample(
+        &only_overbet_cap,
+        &open_overbet_heavy,
+        &LEGAL_OPEN,
+        100,
+        &mut rng,
+    );
+    let cap_compact_bets = cap_counts[RAISE_MIN as usize] + cap_counts[RAISE_THIRD_POT as usize];
+    assert!(
+        cap_reasons.contains(GuardId::PostRiverOverbetCap)
+            && cap_counts[RAISE_HALF_POT as usize] == 0
+            && cap_counts[ALL_IN as usize] == 0
+            && cap_compact_bets >= 70,
+        "PostRiverOverbetCap directly on Two Pair must shift overbets to compact bets without 60% check floor (counts: {cap_counts:?}, reasons: {cap_reasons:?})"
+    );
 }
 
 #[test]

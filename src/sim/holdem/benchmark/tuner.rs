@@ -15,6 +15,7 @@ pub struct GuardTunerConfig<'a> {
     pub rounds: usize,
     pub seed: u64,
     pub stack_size: i32,
+    pub enable_subgame_search: bool,
     pub exploit_factor: f64,
     pub initial_tuning: GuardTuning,
     pub min_gain_bb100: f64,
@@ -29,6 +30,7 @@ impl Default for GuardTunerConfig<'_> {
             rounds: 2,
             seed: 2026,
             stack_size: STACK_SIZE,
+            enable_subgame_search: false,
             exploit_factor: 0.70,
             initial_tuning: GuardTuning::default(),
             min_gain_bb100: 0.05,
@@ -91,8 +93,8 @@ const TUNABLE_PARAMS: [TunableParam; 10] = [
         kind: ParamKind::Int {
             get: |t| t.shove_allin_bb_mult,
             set: |t, v| t.shove_allin_bb_mult = v,
-            min: 6,
-            max: 20,
+            min: 15,
+            max: 50,
         },
     },
     TunableParam {
@@ -170,7 +172,7 @@ fn eval_tuning(
         &GauntletConfig {
             strategy_path: cfg.strategy_path,
             deals_per_archetype: cfg.deals_per_archetype.max(1),
-            enable_subgame_search: false,
+            enable_subgame_search: cfg.enable_subgame_search,
             exploit_factor: cfg.exploit_factor,
             base_seed: Some(cfg.seed),
             guard_tuning: tuning,

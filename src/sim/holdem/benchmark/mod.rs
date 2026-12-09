@@ -53,6 +53,7 @@ pub struct HoldemBenchmarkResult {
     pub sb_win_rate_bb100: f64,
     pub bb_win_rate_bb100: f64,
     pub guard_telemetry: HashMap<GuardId, (u64, f64)>,
+    pub deal_net_chips: Vec<f64>,
 }
 
 pub(super) fn deal_cards_prefix(rng: &mut SmallRng, cards_needed: usize) -> [Card; NUM_CARDS_DECK] {

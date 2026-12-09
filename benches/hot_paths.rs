@@ -6,7 +6,9 @@
  * 2. Postflop board texture & abstraction bucketing throughput.
  * 3. `InfosetNode` regret matching & CFR+ updates.
  * 4. `CompactStrategy::get_by_hash` vs `HashMap<String, [f32; 6]>::get` runtime lookups.
- * 5. `SubgameSolver::solve_arr` depth-limited river CFR+ subgame resolution.
+ * 5. `FlatInfosetTable` warm-hit lookup, regret matching & DCFR regret update.
+ * 6. `OpponentReachDistribution::build` Bayesian 3-street range posterior construction.
+ * 7. `SubgameSolver::solve_arr` depth-limited River, Flop SRP & Turn 2-Street CFR+ solvers.
  */
 
 use std::collections::HashMap;
@@ -19,14 +21,18 @@ use rand::seq::SliceRandom;
 
 use lil_poker_mccfr::{
     cfr::{
-        InfosetNode, SubgameContext, SubgameRequest, SubgameSolver,
+        FlatInfosetTable, InfosetNode, OpponentReachDistribution, ReachRequest, SubgameContext,
+        SubgameRequest, SubgameSolver,
         abstraction::{
             detect_board_texture, hash_from_infoset_key_str, postflop_equity_bucket,
             postflop_extended_bucket,
         },
     },
     game::{
-        config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, ROUND_RIVER},
+        config::{
+            BIG_BLIND, CALL_CHECK, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+            ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
+        },
         holdem::{ALL_52_CARDS, Card, Rank, RoundHistory, Suit, evaluate_7cards},
     },
     sim::CompactStrategy,
@@ -136,9 +142,38 @@ fn main() {
         black_box(strat_map.get(black_box(k.as_str())));
     });
 
-    /* 5. Depth-limited SubgameSolver river solve_arr */
-    let solver = SubgameSolver::new(200).with_adaptive(false).with_threads(1);
-    let mut ctx = SubgameContext::new();
+    /* 5. FlatInfosetTable warm-hit lookup + regret matching + DCFR update */
+    let flat_table = FlatInfosetTable::new(65_536, 64);
+    for (h, k) in hashes.iter().zip(keys.iter()) {
+        black_box(flat_table.get_or_insert(*h, || k.clone()));
+    }
+    let explored = [true, true, true, false, true, false];
+    let action_utils = [0.0f64, 14.5, 9.2, 0.0, 18.0, 0.0];
+    let mut flat_probs = [0.0f64; HOLDEM_NUM_ACTIONS];
+    let mut raw_regrets = [0i64; HOLDEM_NUM_ACTIONS];
+    let mut f_idx = 0usize;
+    bench_case("flat_table_dcfr_hit_update", 30, 50_000, || {
+        let h = hashes[f_idx & 8191];
+        f_idx = f_idx.wrapping_add(1);
+        let node_ref = flat_table.get_or_insert(black_box(h), String::new);
+        flat_table.legal_strategy_and_regrets_buf(
+            &node_ref,
+            black_box(&legal),
+            &mut flat_probs,
+            &mut raw_regrets,
+        );
+        flat_table.update_regrets_explored(
+            &node_ref,
+            black_box(&legal),
+            explored,
+            black_box(&action_utils),
+            12.0,
+            true,
+        );
+        black_box((flat_probs, raw_regrets));
+    });
+
+    /* 6. OpponentReachDistribution::build 3-street Bayesian posterior */
     let river_board = [
         Card::new(Rank::Ace, Suit::Hearts),
         Card::new(Rank::King, Suit::Clubs),
@@ -146,12 +181,56 @@ fn main() {
         Card::new(Rank::Four, Suit::Spades),
         Card::new(Rank::Two, Suit::Hearts),
     ];
+    let river_hole = [
+        Card::new(Rank::Ace, Suit::Spades),
+        Card::new(Rank::Queen, Suit::Spades),
+    ];
+    let remaining_deck: Vec<Card> = ALL_52_CARDS
+        .iter()
+        .copied()
+        .filter(|c| !river_hole.contains(c) && !river_board.contains(c))
+        .collect();
+    let reach_history = [
+        RoundHistory::from_slice(&[RAISE_MIN, CALL_CHECK]),
+        RoundHistory::from_slice(&[CALL_CHECK, RAISE_THIRD_POT, CALL_CHECK]),
+        RoundHistory::from_slice(&[CALL_CHECK, RAISE_HALF_POT, CALL_CHECK]),
+        RoundHistory::from_slice(&[RAISE_HALF_POT]),
+    ];
+    let reach_req = ReachRequest {
+        remaining_deck: &remaining_deck,
+        board: &river_board,
+        round: ROUND_RIVER,
+        target_player: Some(1),
+        active_player: Some(0),
+        opp_vpip: Some(0.32),
+        opp_pfr: Some(0.24),
+        opp_aggression: Some(1.4),
+        opp_overbet_value_rate: None,
+        opp_small_bet_bluff_rate: None,
+    };
+    let (reach_samples, reach_iters) = if cfg!(debug_assertions) {
+        (4, 10)
+    } else {
+        (20, 200)
+    };
+    bench_case(
+        "opponent_reach_build_river",
+        reach_samples,
+        reach_iters,
+        || {
+            black_box(OpponentReachDistribution::build(
+                black_box(&reach_req),
+                black_box(&reach_history),
+            ));
+        },
+    );
+
+    /* 7. Depth-limited SubgameSolver River, Flop SRP & Turn 2-Street solve_arr */
+    let solver = SubgameSolver::new(200).with_adaptive(false).with_threads(1);
+    let mut ctx = SubgameContext::new();
     let history = [RoundHistory::new(); 4];
     let req = SubgameRequest {
-        hole: [
-            Card::new(Rank::Ace, Suit::Spades),
-            Card::new(Rank::Queen, Suit::Spades),
-        ],
+        hole: river_hole,
         board: &river_board,
         round: ROUND_RIVER,
         my_player: 0,
@@ -165,4 +244,94 @@ fn main() {
     bench_case("subgame_solver_river_200_iters", 10, 5, || {
         black_box(solver.solve_arr(black_box(&req), black_box(&history), Some(&mut ctx)));
     });
+
+    let exact_solver = SubgameSolver::new(2500)
+        .with_adaptive(false)
+        .with_threads(1);
+    let (exact_samples, exact_iters) = if cfg!(debug_assertions) {
+        (2, 1)
+    } else {
+        (8, 2)
+    };
+
+    let flop_board = [
+        Card::new(Rank::Ace, Suit::Hearts),
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Clubs),
+    ];
+    let flop_history = [
+        RoundHistory::from_slice(&[RAISE_MIN, CALL_CHECK]),
+        RoundHistory::new(),
+        RoundHistory::new(),
+        RoundHistory::new(),
+    ];
+    let flop_req = SubgameRequest {
+        hole: [
+            Card::new(Rank::Ace, Suit::Clubs),
+            Card::new(Rank::King, Suit::Spades),
+        ],
+        board: &flop_board,
+        round: ROUND_FLOP,
+        my_player: 0,
+        contributions: [BIG_BLIND * 2, BIG_BLIND * 2],
+        raises_this_round: 0,
+        opp_vpip: None,
+        opp_pfr: None,
+        opp_aggression: None,
+        opp_profile: None,
+    };
+    bench_case(
+        "subgame_solver_flop_srp",
+        exact_samples,
+        exact_iters,
+        || {
+            ctx.reset_hand();
+            black_box(exact_solver.solve_arr(
+                black_box(&flop_req),
+                black_box(&flop_history),
+                Some(&mut ctx),
+            ));
+        },
+    );
+
+    let turn_board = [
+        Card::new(Rank::Ace, Suit::Hearts),
+        Card::new(Rank::Ten, Suit::Spades),
+        Card::new(Rank::Four, Suit::Clubs),
+        Card::new(Rank::Two, Suit::Spades),
+    ];
+    let turn_history = [
+        RoundHistory::from_slice(&[RAISE_MIN, CALL_CHECK]),
+        RoundHistory::from_slice(&[CALL_CHECK, RAISE_THIRD_POT, CALL_CHECK]),
+        RoundHistory::new(),
+        RoundHistory::new(),
+    ];
+    let turn_req = SubgameRequest {
+        hole: [
+            Card::new(Rank::Ace, Suit::Clubs),
+            Card::new(Rank::King, Suit::Spades),
+        ],
+        board: &turn_board,
+        round: ROUND_TURN,
+        my_player: 0,
+        contributions: [BIG_BLIND * 6, BIG_BLIND * 6],
+        raises_this_round: 0,
+        opp_vpip: None,
+        opp_pfr: None,
+        opp_aggression: None,
+        opp_profile: None,
+    };
+    bench_case(
+        "subgame_solver_turn_2street",
+        exact_samples,
+        exact_iters,
+        || {
+            ctx.reset_hand();
+            black_box(exact_solver.solve_arr(
+                black_box(&turn_req),
+                black_box(&turn_history),
+                Some(&mut ctx),
+            ));
+        },
+    );
 }

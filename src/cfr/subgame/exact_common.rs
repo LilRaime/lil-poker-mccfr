@@ -3,6 +3,7 @@
  * for Exact River, Turn, and Flop Solvers.
  */
 
+use super::exact_cfr::ExactTreeArena;
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use super::traversal::{compute_opponent_node_lock_multipliers, filter_subgame_legal_actions_buf};
@@ -238,25 +239,46 @@ pub(super) fn build_exact_root_game(
     }
 }
 
+/** Precomputed opponent bucket total weight and 52-card blocker histogram. */
+#[derive(Clone, Copy)]
+pub(super) struct OppComboTotals {
+    pub all_total: f64,
+    pub all_card: [f64; NUM_CARDS_DECK],
+}
+
+impl OppComboTotals {
+    #[inline]
+    pub(super) fn from_combos(o_combos: &[ScoredCardCombo]) -> Self {
+        let mut all_total = 0.0f64;
+        let mut all_card = [0.0f64; NUM_CARDS_DECK];
+        for &(_, c0, c1, wo) in o_combos {
+            all_total += wo;
+            all_card[c0 as usize] += wo;
+            all_card[c1 as usize] += wo;
+        }
+        Self {
+            all_total,
+            all_card,
+        }
+    }
+}
+
 /**
  * Exact $O(|H| + |O|)$ blocker-aware pairwise win/lose/compatibility expectations
- * between two sorted `ScoredCardCombo` slices via 52-card inclusion-exclusion.
+ * between two sorted `ScoredCardCombo` slices via 52-card inclusion-exclusion,
+ * reusing precomputed `OppComboTotals`.
  */
 #[inline]
-pub(super) fn pairwise_sorted_win_lose_compat(
+pub(super) fn pairwise_sorted_win_lose_compat_with_totals(
     h_combos: &[ScoredCardCombo],
     o_combos: &[ScoredCardCombo],
+    o_totals: &OppComboTotals,
 ) -> (f64, f64, f64) {
     if h_combos.is_empty() || o_combos.is_empty() {
         return (0.0, 0.0, 0.0);
     }
-    let mut all_total = 0.0f64;
-    let mut all_card = [0.0f64; NUM_CARDS_DECK];
-    for &(_, c0, c1, wo) in o_combos {
-        all_total += wo;
-        all_card[c0 as usize] += wo;
-        all_card[c1 as usize] += wo;
-    }
+    let all_total = o_totals.all_total;
+    let all_card = &o_totals.all_card;
 
     let mut less = 0usize;
     let mut le = 0usize;
@@ -409,42 +431,41 @@ pub(super) fn select_stratified_cards(
         .collect()
 }
 
-#[inline]
-pub(super) fn regret_match_legal(
-    regrets: &[f64; HOLDEM_NUM_ACTIONS],
-    legal: &[u8],
-) -> [f64; HOLDEM_NUM_ACTIONS] {
-    let mut strat = [0.0f64; HOLDEM_NUM_ACTIONS];
+/** Writes dense regret-matched action probabilities into `out[..regrets.len()]`. */
+#[inline(always)]
+pub(super) fn regret_match_dense(regrets: &[f64], out: &mut [f64; HOLDEM_NUM_ACTIONS]) {
+    let n = regrets.len();
     let mut sum = 0.0f64;
-    for &a in legal {
-        let pos = regrets[a as usize].max(0.0);
-        strat[a as usize] = pos;
+    for k in 0..n {
+        let pos = regrets[k].max(0.0);
+        out[k] = pos;
         sum += pos;
     }
     if sum > 1e-12 {
         let inv = 1.0 / sum;
-        for &a in legal {
-            strat[a as usize] *= inv;
+        for item in out.iter_mut().take(n) {
+            *item *= inv;
         }
-    } else if !legal.is_empty() {
-        let u = 1.0 / legal.len() as f64;
-        for &a in legal {
-            strat[a as usize] = u;
+    } else if n > 0 {
+        let u = 1.0 / n as f64;
+        for item in out.iter_mut().take(n) {
+            *item = u;
         }
     }
-    strat
 }
 
+/** Normalizes dense `strat_sum[..legal.len()]` into a sparse `[f64; HOLDEM_NUM_ACTIONS]` array,
+ * falling back to positive regret-matching on `regrets` when `strat_sum` is zero. */
 #[inline]
-pub(super) fn normalize_avg_legal(
-    strat_sum: &[f64; HOLDEM_NUM_ACTIONS],
-    regrets: &[f64; HOLDEM_NUM_ACTIONS],
+pub(super) fn normalize_avg_dense(
+    strat_sum: &[f64],
+    regrets: &[f64],
     legal: &[u8],
 ) -> [f64; HOLDEM_NUM_ACTIONS] {
     let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
     let mut sum = 0.0f64;
-    for &a in legal {
-        let v = strat_sum[a as usize].max(0.0);
+    for (k, &a) in legal.iter().enumerate() {
+        let v = strat_sum[k].max(0.0);
         out[a as usize] = v;
         sum += v;
     }
@@ -453,10 +474,14 @@ pub(super) fn normalize_avg_legal(
         for &a in legal {
             out[a as usize] *= inv;
         }
-        out
     } else {
-        regret_match_legal(regrets, legal)
+        let mut dense = [0.0f64; HOLDEM_NUM_ACTIONS];
+        regret_match_dense(regrets, &mut dense);
+        for (k, &a) in legal.iter().enumerate() {
+            out[a as usize] = dense[k];
+        }
     }
+    out
 }
 
 #[inline]
@@ -544,23 +569,19 @@ pub(super) fn filter_street_tree_actions_buf(
         {
             push_unique_action(buf, &mut out_len, mx);
         }
-    } else if game.raises_this_round <= 1 {
+    } else if game.raises_this_round == 0 {
         if let Some(m) = mid_raise {
             push_unique_action(buf, &mut out_len, m);
         }
         if let Some(mx) = max_raise {
             push_unique_action(buf, &mut out_len, mx);
         }
-    } else if let Some(mx) = max_raise {
-        push_unique_action(buf, &mut out_len, mx);
+    } else if game.raises_this_round == 1
+        && let Some(h) = half_or_max
+    {
+        push_unique_action(buf, &mut out_len, h);
     }
     out_len
-}
-
-pub(super) struct DecisionTables {
-    pub regrets: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
-    pub strat_sums: Vec<[f64; HOLDEM_NUM_ACTIONS]>,
-    pub opp_locks: Vec<(f64, f64)>,
 }
 
 pub(super) struct DecisionNodeInitCfg<'a> {
@@ -575,20 +596,27 @@ pub(super) struct DecisionNodeInitCfg<'a> {
     pub opp_profile: Option<OppStreetProfile>,
 }
 
-pub(super) fn init_decision_node_tables(
+/** Appends dense per-bucket decision priors, strategy sums, and optional opponent locks
+ * into `arena`, returning `(data_offset, lock_offset)`. */
+pub(super) fn push_decision_node_tables(
+    arena: &mut ExactTreeArena,
     game: &TexasHoldemGame,
     cfg: &DecisionNodeInitCfg<'_>,
-) -> DecisionTables {
+) -> (usize, usize) {
     let cur_p = cfg.cur_p;
     let legal = cfg.legal;
+    let legal_len = legal.len();
     let opp = 1 - cur_p;
     let to_call = (game.contributions[opp] - game.contributions[cur_p]).max(0);
     let pot = game.contributions[0] + game.contributions[1];
     let facing_bet = to_call > 0;
 
+    let data_offset = arena.regrets.len();
     if cur_p == cfg.my_player {
         let h_len = cfg.hero_bases.len();
-        let mut regs = Vec::with_capacity(h_len);
+        let total = h_len * legal_len;
+        arena.regrets.reserve(total);
+        arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
         for (h, &b) in cfg.hero_bases.iter().enumerate() {
             let base_b = b as usize;
             let prior = if cfg.is_root
@@ -613,41 +641,40 @@ pub(super) fn init_decision_node_tables(
             } else {
                 get_postflop_fallback_by_bucket(base_b, game.round, to_call, pot, legal)
             };
-            let mut r = [0.0f64; HOLDEM_NUM_ACTIONS];
             for &a in legal {
-                r[a as usize] = prior[a as usize] * PRIOR_REGRET_WEIGHT;
+                arena.regrets.push(prior[a as usize] * PRIOR_REGRET_WEIGHT);
             }
-            regs.push(r);
         }
-        DecisionTables {
-            regrets: regs,
-            strat_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; h_len],
-            opp_locks: Vec::new(),
-        }
+        (data_offset, usize::MAX)
     } else {
         let o_len = cfg.opp_bases.len();
-        let mut regs = Vec::with_capacity(o_len);
-        let mut locks = Vec::with_capacity(o_len);
+        let total = o_len * legal_len;
+        arena.regrets.reserve(total);
+        arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
+        let has_lock = cfg.opp_prior_bias.is_some() || cfg.opp_profile.is_some();
+        let lock_offset = if has_lock {
+            let off = arena.opp_locks.len();
+            arena.opp_locks.reserve(o_len);
+            off
+        } else {
+            usize::MAX
+        };
         for &b in cfg.opp_bases {
             let base_b = b as usize;
             let prior = get_postflop_fallback_by_bucket(base_b, game.round, to_call, pot, legal);
-            let mut r = [0.0f64; HOLDEM_NUM_ACTIONS];
             for &a in legal {
-                r[a as usize] = prior[a as usize] * PRIOR_REGRET_WEIGHT;
+                arena.regrets.push(prior[a as usize] * PRIOR_REGRET_WEIGHT);
             }
-            regs.push(r);
-            locks.push(compute_opponent_node_lock_multipliers(
-                game,
-                facing_bet,
-                Some(base_b),
-                cfg.opp_prior_bias,
-                cfg.opp_profile,
-            ));
+            if has_lock {
+                arena.opp_locks.push(compute_opponent_node_lock_multipliers(
+                    game,
+                    facing_bet,
+                    Some(base_b),
+                    cfg.opp_prior_bias,
+                    cfg.opp_profile,
+                ));
+            }
         }
-        DecisionTables {
-            regrets: regs,
-            strat_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; o_len],
-            opp_locks: locks,
-        }
+        (data_offset, lock_offset)
     }
 }

@@ -315,6 +315,31 @@ fn test_subgame_turn_caps_and_pot_control() {
             && draw_reasons.contains(GuardId::PostPotControlCap),
         "Turn weak straight draw vs maniac must strip 1.35x pot overbet-donk into check (counts: {draw_counts:?}, reasons: {draw_reasons:?})"
     );
+
+    /* Clean unpaired dry Turn Overpair vs small bet must unlock raises without PostSubgameReraiseCap */
+    let clean_op_raise: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.20, 0.25, 0.35, 0.20, 0.0];
+    let (op_counts, op_reasons) = Spot::post("As Ah", "Kd 8c 3s 2h")
+        .pot(400, 1200)
+        .stacks(100, 8500)
+        .subgame()
+        .sample(&neutral, &clean_op_raise, &LEGAL_FULL, 40, &mut rng);
+    let op_raises: usize = op_counts[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        !op_reasons.contains(GuardId::PostSubgameReraiseCap) && op_raises >= 25,
+        "Clean Turn overpair facing small bet must unlock raises without PostSubgameReraiseCap (counts: {op_counts:?}, reasons: {op_reasons:?})"
+    );
+
+    /* Subgame Turn Set with compact/passive policy must not force PostPolarizedValueSizing */
+    let compact_set: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.45, 0.35, 0.15, 0.05, 0.0];
+    let (_, set_reasons) = Spot::post("8h 8c", "Ad 8s 3c 4h")
+        .pot(0, 1000)
+        .stacks(100, 8000)
+        .subgame()
+        .sample(&neutral, &compact_set, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        !set_reasons.contains(GuardId::PostPolarizedValueSizing),
+        "Subgame Turn Set must preserve exact solver sizing without PostPolarizedValueSizing (reasons: {set_reasons:?})"
+    );
 }
 
 #[test]

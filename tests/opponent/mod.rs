@@ -148,6 +148,11 @@ impl Spot {
         self
     }
 
+    pub(crate) fn with_board(mut self, cards: &[Card]) -> Self {
+        self.board_cards = cards.to_vec();
+        self
+    }
+
     pub(crate) fn subgame(mut self) -> Self {
         self.from_subgame = true;
         self

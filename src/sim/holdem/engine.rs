@@ -148,6 +148,7 @@ struct SimBotTurn<'a> {
     to_call: i32,
     pot: i32,
     cur_my_chips: i32,
+    cur_opp_chips: i32,
     used_subgame: bool,
 }
 
@@ -210,6 +211,7 @@ fn step_bot_turn(
         to_call,
         pot,
         cur_my_chips: (state.initial_chips - game.contributions[cfg.my_player]).max(0),
+        cur_opp_chips: (state.initial_chips - game.contributions[opp]).max(0),
         used_subgame,
     };
 
@@ -374,6 +376,7 @@ fn select_bot_sim_action(
             to_call: turn.to_call,
             pot: turn.pot,
             my_chips: turn.cur_my_chips,
+            opp_chips: Some(turn.cur_opp_chips),
             legal_actions: turn.legal,
             ..Default::default()
         })
@@ -409,6 +412,7 @@ fn select_bot_sim_action(
                 hole: Some(&game.hole[my_player]),
                 board: Some(&game.board),
                 my_chips: turn.cur_my_chips,
+                opp_chips: Some(turn.cur_opp_chips),
                 from_subgame: turn.used_subgame,
                 my_player: Some(my_player),
                 history: Some(&game.history),

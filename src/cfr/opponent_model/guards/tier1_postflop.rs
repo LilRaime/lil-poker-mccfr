@@ -247,7 +247,8 @@ impl OpponentTracker {
             }
             return;
         }
-        let turn_river_eligible = ctx.round >= ROUND_TURN
+        let turn_river_eligible = !ctx.from_subgame
+            && ctx.round >= ROUND_TURN
             && !pb.is_board_chop_or_idiot_straight()
             && (ctx.bucket >= BUCKET_TRIPS_MIN
                 || (!ctx.is_paired_board

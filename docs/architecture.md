@@ -21,7 +21,7 @@ flowchart LR
     Subgame --> OppModel["cfr/opponent_model (Tracker, Archetypes, Guards, GuardTuning)"]
     Fallback --> OppModel
     OppModel --> Live["live (SessionController, WS/REST Client, Commit & Fallback Safety)"]
-    OppModel --> Sim["sim (compact.rs .cbin mmap, Replay, Duplicate, Elo, Gauntlet, GuardTuner, Leduc)"]
+    OppModel --> Sim["sim (compact/ .cbin mmap, Replay, Duplicate, Elo, Gauntlet, GuardTuner, Leduc)"]
     Live --> Bin["bin (play_live, train_holdem, evaluate, distill, analyze) & benches"]
     Sim --> Bin
     CFR --> Bin
@@ -33,9 +33,9 @@ flowchart LR
 | **Game Engine & Domain Types** | `src/game/` | Leduc & 52-card Texas Hold'em state machines, typed domain newtypes (`domain.rs`: `BigBlinds`, `Chips`, `HoldemAction`, `Street`, `LeducRound`), 1-based (`ROUND_*`) street constants, geometric bet sizing, and $O(1)$ bitwise 7-card evaluator (`evaluate_7cards`). |
 | **MCCFR Solver & Storage** | `src/cfr/` | Parallel DCFR/RBP Hold'em trainer (`holdem_mccfr.rs`) with thread-local `PreflopBatchBuffer`, lock-free 5-bank SoA `FlatInfosetTable`, compact `TrainState`, binary strategy/checkpoint I/O (`checkpoint.rs`), Leduc MCCFR, and exact Vanilla CFR+. |
 | **Card Abstraction** | `src/cfr/abstraction/` | 169 canonical preflop buckets, 88 base / 112 extended postflop buckets (`0..=111`), 4-state flop & 3-state turn textures, single-pass board/draw LUTs, and zero-alloc FNV-1a infoset key hashing. |
-| **Online Subgame & Fallbacks** | `src/cfr/subgame/`, `src/cfr/fallback/` | Exact deterministic vectorized Flop (`flop.rs`), Turn (`turn.rs`), and River (`river.rs`) CFR+ solvers built on shared `exact_cfr.rs` & `exact_common.rs`, sampled depth-limited fallback (`solver.rs`, `traversal.rs`), root convergence diagnostics (`diagnostics.rs`), Pluribus-style `4×4` continuation leaves (`leaf.rs`), safe resolving & root priors (`root.rs`), cross-street `CachedStreetReach` carryover, `OppStreetProfile` node locking, `StrategyLookupIndex` (`index.rs`), GTO heuristics (`heuristic.rs`), and stack-interpolated fallback lookup (`lookup.rs`). |
+| **Online Subgame & Fallbacks** | `src/cfr/subgame/`, `src/cfr/fallback/` | Exact deterministic vectorized Flop (`flop.rs`), Turn (`turn.rs`), and River (`river.rs`) CFR+ solvers built on shared `exact_cfr.rs` & `exact_common.rs`, sampled depth-limited fallback (`solver.rs`, `sampled.rs`, `traversal.rs`), root convergence diagnostics (`diagnostics.rs`), Pluribus-style `4×4` & Turn-leaf continuation evaluators (`leaf.rs`), safe resolving & root priors (`root.rs`), cross-street `CachedStreetReach` carryover, `OppStreetProfile` node locking, `StrategyLookupIndex` (`index.rs`), GTO heuristics (`heuristic.rs`), and stack-interpolated fallback lookup (`lookup.rs`). |
 | **Opponent Modeling, Guards & Tuning** | `src/cfr/opponent_model/` | Persistent JSON profiles, VPIP/PFR/3-bet/c-bet/barrel stats, Wilson confidence bounds, showdown tells, style classification, short-stack Nash push/fold, priority tactical guards, and JSON-configurable `GuardTuning` (`guards/tuning.rs`). |
-| **Live Client, Sim & Binaries** | `src/live/`, `src/sim/`, `src/bin/`, `benches/` | Optional `live-client` Cargo feature gating Tokio WebSocket/REST runtime (`play_live`, async `LiveBotSession` in `session.rs`), pure sync `SessionController` (`controller.rs`), HU/6-max table state tracking, execution commit & non-escalating fallback guards, `.cbin` zero-copy `mmap` reader/writer (`compact.rs`), offline live-match `.log` replay (`replay.rs`), Duplicate/Elo/8-archetype Gauntlet/sweep benchmarks, automated `GuardTuner` (`tuner.rs`), modular CLI tools (`src/bin/evaluate/{main,modes,diagnostics}.rs`, etc.), and `hot_paths` microbenchmarks. |
+| **Live Client, Sim & Binaries** | `src/live/`, `src/sim/`, `src/bin/`, `benches/` | Optional `live-client` Cargo feature gating Tokio WebSocket/REST runtime (`play_live`, async `LiveBotSession` in `session.rs`), pure sync `SessionController` (`controller.rs`), HU/6-max table state tracking, execution commit & non-escalating fallback guards, `.cbin` zero-copy `mmap` reader/writer (`compact/{mod,codec,mmap}.rs`), offline live-match `.log` replay (`replay.rs`), Duplicate/Elo/8-archetype Gauntlet/sweep benchmarks, automated `GuardTuner` (`tuner.rs`), modular CLI tools (`src/bin/evaluate/{main,modes,diagnostics}.rs`, etc.), and `hot_paths` microbenchmarks. |
 
 ---
 
@@ -56,7 +56,7 @@ flowchart TD
 
     subgraph Guards["Priority Guard Pipeline (guards/mod.rs + GuardTuning)"]
         G1["1. Tier 1 Soft Boosts (tier1_preflop, tier1_postflop: value, steals, nut blockers)"] --> G2{"from_subgame && round >= Turn?"}
-        G2 -- Yes --> GS["Subgame Safety Invariants (subgame.rs) & Return"]
+        G2 -- Yes --> GS["Subgame Safety Invariants (guards/subgame/) & Return"]
         G2 -- No --> G3["2A. Preflop Discipline & Shove Defense (tier2_preflop, tier2_shove)"]
         G3 --> G4["2B. Postflop Raise Caps, Draw Odds & Pot Control (tier2_caps)"]
         G4 --> G5["Multi-Way Adaptation (multiway.rs if active_opponents >= 2)"]
@@ -80,7 +80,7 @@ flowchart TD
 
 All binary formats use native little-endian serialization (zero `bincode` dependency):
 
-* **Compact Quantized Runtime Strategy (`.cbin`, `LPCM0002` / `LPCM0001` via `src/sim/holdem/compact.rs`)**: Stores sorted Structure-of-Arrays `(u64 FNV-1a infoset hash, [u16; 6] quantized probabilities)` (~`20` bytes per infoset, zero heap `String`s) plus embedded `StrategyLookupIndex` tables (~`11 KB`). `LPCM0002` adds 8-byte-aligned payload sections for zero-copy read-only `libc::mmap` loading on Unix, and `DEFAULT_HOLDEM_STRATEGY_CANDIDATES` prioritizes `.cbin` files first at runtime.
+* **Compact Quantized Runtime Strategy (`.cbin`, `LPCM0002` / `LPCM0001` via `src/sim/holdem/compact/`)**: Stores sorted Structure-of-Arrays `(u64 FNV-1a infoset hash, [u16; 6] quantized probabilities)` (~`20` bytes per infoset, zero heap `String`s) plus embedded `StrategyLookupIndex` tables (~`11 KB`). `LPCM0002` adds 8-byte-aligned payload sections for zero-copy read-only `libc::mmap` loading on Unix (`compact/mmap.rs`), and `DEFAULT_HOLDEM_STRATEGY_CANDIDATES` prioritizes `.cbin` files first at runtime.
 * **Native Streaming Blueprint (`.bin`, `LPST0001` / `.json`)**: Streaming `f32` or JSON action probability maps indexed by string infoset key (`src/sim/holdem/strategy.rs`). Compatible directly with `play_live`, `play`, `evaluate`, `distill_model`, and `analyze_model`.
 * **Lossless Solver State (`.ckpt`, `LPCK0001` via `src/cfr/checkpoint.rs`)**: Stores `(global_iterations, Vec<(hash, key, regret_sum, strategy_sum)>)` via `--save-raw-ckpt` so DCFR epochs and exact integer-scaled regret sums resume without reset drift.
 * **Blueprint Compatibility**: Changing `src/cfr/abstraction/keys.rs`, preflop/postflop bucket numbering, or core sizing rules (`src/game/holdem/actions.rs`, `state.rs`) invalidates pre-trained blueprint models. Changes inside `subgame/`, `opponent_model/`, `fallback/`, or `live/` apply at decision time with **no retraining required**.

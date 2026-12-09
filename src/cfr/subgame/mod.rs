@@ -11,6 +11,7 @@ mod leaf;
 pub mod reach;
 mod river;
 mod root;
+mod sampled;
 pub mod solver;
 mod traversal;
 mod turn;

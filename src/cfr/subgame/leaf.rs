@@ -3,6 +3,8 @@
 use rand::RngExt;
 use rand::rngs::SmallRng;
 
+use super::exact_cfr::{DepthFrame, ExactSweepCfg};
+use super::flop::TurnBranchMatrix;
 use super::traversal::{
     CHILD_PRIOR_REGRET_WEIGHT, TraversalCtx, compute_opponent_node_lock_multipliers,
     compute_subgame_key_hash,
@@ -288,4 +290,148 @@ fn evaluate_leaf_rollout(game: &TexasHoldemGame, updating_player: usize) -> f64 
         0.0
     };
     if updating_player == 0 { ret0 } else { -ret0 }
+}
+
+#[inline]
+fn turn_leaf_cell_payoff_p0(
+    tm: &TurnBranchMatrix,
+    cell_ho: (usize, usize),
+    my_player: usize,
+    contribs: (f64, f64),
+    eff_rem: f64,
+    is_river_leaf: bool,
+) -> f64 {
+    let (h, o) = cell_ho;
+    let o_len = tm.opp_base.len();
+    let (p0_c, p1_c) = contribs;
+    let cell = h * o_len + o;
+    let (win_eff_p0, lose_eff_p0) = if my_player == 0 {
+        (tm.win_mat[cell], tm.lose_mat[cell])
+    } else {
+        (tm.lose_mat[cell], tm.win_mat[cell])
+    };
+    let compat = tm.compat_mat[cell];
+    let ret0 = win_eff_p0 * p1_c - lose_eff_p0 * p0_c;
+    if eff_rem <= 1.0 || compat <= 1e-12 {
+        return ret0;
+    }
+
+    let (b0_base, b1_base) = if my_player == 0 {
+        (tm.hero_base[h] as usize, tm.opp_base[o] as usize)
+    } else {
+        (tm.opp_base[o] as usize, tm.hero_base[h] as usize)
+    };
+    let (leaf_round, street_mult) = if is_river_leaf {
+        (ROUND_RIVER, 1.0f64)
+    } else {
+        (ROUND_TURN, 1.25f64)
+    };
+    let (bet0, fold0) = leaf_policy_propensities(b0_base, b0_base, leaf_round, 0);
+    let (bet1, fold1) = leaf_policy_propensities(b1_base, b1_base, leaf_round, 0);
+
+    let pot = p0_c + p1_c;
+    let base_bet_size = (pot * 0.55).min(eff_rem * 0.70);
+    let showdown_sign = ((win_eff_p0 - lose_eff_p0) / compat).clamp(-1.0, 1.0);
+
+    let eff_bet0 = bet0 * 1.08 * 0.48 * street_mult;
+    let ip_delta = eff_bet0
+        * (fold1 * (compat * (pot - p0_c) - ret0)
+            + (1.0 - fold1) * showdown_sign * base_bet_size * compat);
+
+    let eff_bet1 = bet1 * (1.0 - 0.5 * bet0) * 0.92 * 0.48 * street_mult;
+    let oop_delta = eff_bet1
+        * (fold0 * (compat * (-p0_c) - ret0)
+            + (1.0 - fold0) * showdown_sign * base_bet_size * compat);
+
+    let impl_scale = (pot * 0.35).min(eff_rem * 0.45);
+    let implied = if (BUCKET_STRONG_DRAW_MIN..BUCKET_WEAK_PAIR_MIN).contains(&b0_base)
+        && b1_base >= BUCKET_WEAK_PAIR_MIN
+        && win_eff_p0 > lose_eff_p0
+    {
+        impl_scale * (1.0 - fold1) * compat
+    } else if (BUCKET_STRONG_DRAW_MIN..BUCKET_WEAK_PAIR_MIN).contains(&b1_base)
+        && b0_base >= BUCKET_WEAK_PAIR_MIN
+        && lose_eff_p0 > win_eff_p0
+    {
+        -(impl_scale * (1.0 - fold0) * compat)
+    } else {
+        0.0
+    };
+
+    ret0 + ip_delta + oop_delta + implied
+}
+
+pub(super) fn build_turn_leaf_payoff_mat(
+    turns: &[TurnBranchMatrix],
+    h_len: usize,
+    o_len: usize,
+    turn_idx: Option<usize>,
+    contribs: (f64, f64),
+    my_player: usize,
+    stack_size: i32,
+) -> Vec<f64> {
+    let mat_len = h_len * o_len;
+    let max_c = contribs.0.max(contribs.1);
+    let eff_rem = (stack_size as f64 - max_c).max(0.0);
+    let is_river_leaf = turn_idx.is_some();
+    let mut payoff_p0_mat = vec![0.0f64; mat_len];
+    let t_range = match turn_idx {
+        Some(ti) => ti..ti + 1,
+        None => 0..turns.len(),
+    };
+    for ti in t_range {
+        let tm = &turns[ti];
+        let w_t = if is_river_leaf { 1.0 } else { tm.prob };
+        for h in 0..h_len {
+            let row = h * o_len;
+            for o in 0..o_len {
+                payoff_p0_mat[row + o] += w_t
+                    * turn_leaf_cell_payoff_p0(
+                        tm,
+                        (h, o),
+                        my_player,
+                        contribs,
+                        eff_rem,
+                        is_river_leaf,
+                    );
+            }
+        }
+    }
+    payoff_p0_mat
+}
+
+#[inline]
+pub(super) fn fill_turn_leaf_ev(
+    frame: &mut DepthFrame,
+    payoff_p0_mat: &[f64],
+    h_len: usize,
+    o_len: usize,
+    cfg: ExactSweepCfg,
+) {
+    let sign = if cfg.player == 0 { 1.0 } else { -1.0 };
+    if cfg.is_hero_sweep {
+        let opp_r = &frame.cur_opp_reach[..o_len];
+        for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
+            let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
+            let mut acc = 0.0f64;
+            for o in 0..o_len {
+                acc += opp_r[o] * row[o];
+            }
+            *slot = sign * acc;
+        }
+    } else {
+        let hero_r = &frame.cur_hero_reach[..h_len];
+        let ret_out = &mut frame.ret_ev[..o_len];
+        ret_out.fill(0.0);
+        for (h, &hw) in hero_r.iter().enumerate() {
+            if hw == 0.0 {
+                continue;
+            }
+            let scale = sign * hw;
+            let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
+            for o in 0..o_len {
+                ret_out[o] += scale * row[o];
+            }
+        }
+    }
 }

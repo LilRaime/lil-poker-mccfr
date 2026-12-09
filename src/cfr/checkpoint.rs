@@ -103,12 +103,12 @@ impl HoldemMCCFRSolver {
     ) -> PokerResult<usize> {
         let mut entries = Vec::with_capacity(self.table.len());
         let mut idx_builder = StrategyIndexBuilder::new();
-        self.table.for_each_average(|key, avg| {
+        self.table.for_each_average_with_hash(|hash, key, avg| {
             if !Self::should_retain_exported_key(key, prune_river, max_turn_actions) {
                 return;
             }
             idx_builder.observe(key, &avg);
-            entries.push((hash_from_infoset_key_str(key), quantize_probs(&avg)));
+            entries.push((hash, quantize_probs(&avg)));
         });
         let (compact, collisions) = CompactStrategy::from_entries_with_collision_count(entries);
         if collisions > 0 {

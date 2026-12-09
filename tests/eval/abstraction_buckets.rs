@@ -10,9 +10,15 @@ use lil_poker_mccfr::cfr::abstraction::{
     BUCKET_RIVER_SECOND_NUT_FLUSH_BLOCKER_AIR, BUCKET_RIVER_STRAIGHT_NUT_FLUSH_BLOCKER,
     BUCKET_STRICT_TOP_TWO_PAIR, BUCKET_THREE_FLUSH_STRAIGHT, BUCKET_TOP_FULL_HOUSE,
     BUCKET_TOP_PAIR_NUT_FD, BUCKET_TRUE_TOP_SET, BoardFlushTexture, calculate_range_equity,
-    detect_board_texture, detect_draws, get_holdem_infoset_key, nash_call_shove_max_bb,
-    nash_open_push_max_bb, postflop_equity_bucket, postflop_extended_bucket, preflop_bucket,
+    compact_board_texture_char, compact_turn_texture_char, detect_board_texture, detect_draws,
+    get_holdem_infoset_key, is_dangerous_board, is_four_flush_board, is_four_straight_board,
+    is_three_flush_board, nash_call_shove_max_bb, nash_open_push_max_bb, postflop_equity_bucket,
+    postflop_extended_bucket, postflop_extended_bucket_from_base, preflop_bucket,
 };
+use lil_poker_mccfr::game::holdem::{ALL_52_CARDS, evaluate_7cards};
+use rand::SeedableRng;
+use rand::rngs::SmallRng;
+use rand::seq::SliceRandom;
 
 #[test]
 fn test_draw_detection_and_equity_buckets() {
@@ -340,5 +346,95 @@ fn test_extended_blocker_and_potential_buckets() {
             expected,
             "{h} on {b}"
         );
+    }
+}
+
+#[test]
+fn test_extended_and_base_buckets_summary_and_texture_parity() {
+    let mut rng = SmallRng::seed_from_u64(0xDEC0_DE57_2026);
+    let mut deck = ALL_52_CARDS;
+
+    assert_eq!(compact_board_texture_char(&[]), 'd');
+    assert_eq!(compact_turn_texture_char(&[]), 'c');
+
+    for _ in 0..5_000 {
+        deck.shuffle(&mut rng);
+        let h = [deck[0], deck[1]];
+        let board5 = [deck[2], deck[3], deck[4], deck[5], deck[6]];
+
+        /* Flop texture char parity vs detect_board_texture */
+        let flop = &board5[..3];
+        let f_tex = detect_board_texture(flop);
+        let expected_flop_char = if f_tex.flush_texture == BoardFlushTexture::Monotone {
+            'm'
+        } else if f_tex.is_paired {
+            'p'
+        } else if f_tex.flush_texture == BoardFlushTexture::TwoTone && f_tex.is_connected {
+            'w'
+        } else {
+            'd'
+        };
+        assert_eq!(compact_board_texture_char(flop), expected_flop_char);
+
+        /* Turn texture char parity vs explicit board flags */
+        let turn = &board5[..4];
+        let t_tex = detect_board_texture(turn);
+        let expected_turn_char = if is_three_flush_board(turn)
+            || is_four_flush_board(turn)
+            || is_four_straight_board(turn)
+        {
+            'x'
+        } else if t_tex.is_paired {
+            'p'
+        } else {
+            'c'
+        };
+        assert_eq!(compact_turn_texture_char(turn), expected_turn_char);
+
+        /* Base vs extended bucket consistency across Flop, Turn, and River */
+        for street_board in [&board5[..3], &board5[..4], &board5[..5]] {
+            let score = evaluate_7cards(&h, street_board);
+            let b0 = postflop_equity_bucket(&h, street_board);
+            let ext = postflop_extended_bucket(&h, street_board);
+            let ext_from_base = postflop_extended_bucket_from_base(b0, &h, street_board, score);
+            assert!(b0 <= 87, "base bucket out of range: {b0}");
+            assert!(ext <= 111, "extended bucket out of range: {ext}");
+            assert_eq!(ext, ext_from_base);
+
+            /* Verify river nut straight blocker window scan against O(1) LUT */
+            if street_board.len() == 5 {
+                let mut b_mask = 0u16;
+                for c in street_board {
+                    b_mask |= 1u16 << (c.rank as usize);
+                }
+                let h_mask = (1u16 << (h[0].rank as usize)) | (1u16 << (h[1].rank as usize));
+                let mut ref_blocker = false;
+                for s in (0..=8usize).rev() {
+                    let w = 0x1Fu16 << s;
+                    if (b_mask & w).count_ones() >= 3 {
+                        ref_blocker = (h_mask & (w & !b_mask)) != 0;
+                        break;
+                    }
+                }
+                if !ref_blocker && (b_mask & 0x100Fu16).count_ones() >= 3 {
+                    let found_higher =
+                        (0..=8usize).any(|s| (b_mask & (0x1Fu16 << s)).count_ones() >= 3);
+                    if !found_higher {
+                        ref_blocker = (h_mask & (0x100Fu16 & !b_mask)) != 0;
+                    }
+                }
+                if (score >> 32) < 4
+                    && !is_three_flush_board(street_board)
+                    && ref_blocker
+                    && b0 <= 10
+                    && ext != BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR
+                    && ext != BUCKET_RIVER_SECOND_NUT_FLUSH_BLOCKER_AIR
+                {
+                    assert_eq!(ext, BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_AIR);
+                }
+            } else {
+                let _ = is_dangerous_board(street_board);
+            }
+        }
     }
 }
