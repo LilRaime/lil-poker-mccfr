@@ -16,8 +16,8 @@ struct Args {
     #[arg(short, long, default_value_t = 16)]
     threads: usize,
 
-    /** Log progress every N iterations */
-    #[arg(short, long, default_value_t = 50_000)]
+    /** Log progress every N iterations (`0` = auto: 5% of `--iterations`, clamped to `50_000..=500_000_000`) */
+    #[arg(short, long, default_value_t = 0)]
     log_every: u64,
 
     /** Output file path for strategy */
@@ -199,12 +199,18 @@ fn main() {
     } else {
         1
     };
+    let effective_log_every = if args.log_every > 0 {
+        args.log_every
+    } else {
+        (args.iterations / 20).clamp(50_000, 500_000_000)
+    };
     let shards = if args.threads >= 8 { 16384 } else { 2048 };
     let stack_chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
     let effective_multi_stack = args.multi_stack || args.extended;
     let effective_board_texture = args.board_texture || args.extended;
     println!("Table capacity:   {capacity} slots");
     println!("Strategy cadence: every {effective_strat_interval} deal-pair(s)");
+    println!("Log every:        {effective_log_every} iters");
     if args.extended {
         println!(
             "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, {capacity} slots]"
@@ -257,7 +263,7 @@ fn main() {
     solver.train_with_checkpoint(
         args.iterations,
         args.threads,
-        args.log_every,
+        effective_log_every,
         args.checkpoint_every,
         |done, s| {
             let ckpt_start = std::time::Instant::now();

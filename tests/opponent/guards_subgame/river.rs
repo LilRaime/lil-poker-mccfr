@@ -201,6 +201,18 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
         assert_eq!(act, CALL_CHECK, "{msg}");
     }
 
+    /* Clean unpaired HU River subgame bluff preserves exact solver betting frequency */
+    let (bluff_counts, bluff_reasons) = Spot::post("7h 6h", "As Jd 4c 2s 8h")
+        .pot(0, 1400)
+        .stacks(100, 8600)
+        .subgame()
+        .sample(&neutral, &MIN_BLUFF_RAW, &LEGAL_OPEN, 80, &mut rng);
+    let bluff_bets: usize = bluff_counts[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        !bluff_reasons.contains(GuardId::PostPotControlCap) && bluff_bets >= 55,
+        "Clean unpaired HU River subgame bluff must preserve solver bets ({bluff_counts:?}, {bluff_reasons:?})"
+    );
+
     let mut check_cap =
         |spot: Spot, legal: &[u8], probs: &[f64], trials: usize, mode: &str, msg: &str| {
             let spot = spot.subgame();

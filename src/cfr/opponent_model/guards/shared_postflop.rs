@@ -181,8 +181,15 @@ fn cap_free_turn_river_air_bluffs(
     ctx: &GuardContext<'_>,
 ) -> bool {
     let pb = ctx.post_bucket;
+    let is_clean_subgame_hu = ctx.from_subgame
+        && ctx.active_opponents == 1
+        && !ctx.is_paired_board
+        && !ctx.is_three_flush
+        && !ctx.is_four_board_danger
+        && !ctx.profile.is_passive_station;
     let mut changed = false;
-    if let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
+    if !is_clean_subgame_hu
+        && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
         && probs[hp_i] > 0.0
     {
         probs[hp_i] = 0.0;
@@ -224,11 +231,12 @@ fn cap_free_turn_river_air_bluffs(
                 && !ctx.is_paired_board
                 && tracker.river_bet_faced >= 4
                 && tracker.smoothed_river_fold_to_bet() >= 0.52));
-    let should_cap_bluff = (ctx.profile.is_passive_station
-        || ctx.profile.is_sticky_caller
-        || ctx.active_opponents >= 2
-        || ctx.pot >= air_pot_cap
-        || (ctx.is_three_flush && pb.is_air_or_weak_draw()))
+    let should_cap_bluff = !is_clean_subgame_hu
+        && (ctx.profile.is_passive_station
+            || ctx.profile.is_sticky_caller
+            || ctx.active_opponents >= 2
+            || ctx.pot >= air_pot_cap
+            || (ctx.is_three_flush && pb.is_air_or_weak_draw()))
         && !confirmed_street_overfolder
         && !ctx.has_river_nut_blocker;
     if should_cap_bluff {

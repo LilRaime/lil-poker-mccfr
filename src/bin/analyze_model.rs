@@ -1,6 +1,6 @@
 /*!
  * Model Analyzer for Texas Hold'em MCCFR Strategy.
- * Analyzes strategy files (.bin, .json), displaying:
+ * Analyzes strategy files (.cbin, .bin, .json), displaying:
  * - Street distribution (Preflop, Flop, Turn, River)
  * - Average action frequencies per street
  * - Pure vs Mixed strategy breakdown
@@ -19,7 +19,7 @@ use lil_poker_mccfr::{
     },
     sim::{
         COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, dequantize_probs,
-        estimate_strategy_ram_mb,
+        estimate_strategy_ram_mb, resolve_holdem_strategy_path,
     },
 };
 use std::collections::HashSet;
@@ -34,9 +34,8 @@ use std::time::Instant;
     about = "Analyze MCCFR Strategy Model: infoset counts per street, action distributions, and stats"
 )]
 struct Args {
-    /** Path to strategy file (.cbin, .bin, or .json) */
-    #[arg(default_value = "models/holdem_abstract_strategy.bin")]
-    strategy: String,
+    /** Path to strategy file (.cbin, .bin, or .json; auto-detects default model if omitted) */
+    strategy: Option<String>,
 
     /** Optional filter/search pattern for infoset keys (e.g. "P:AA", "F:B54") */
     #[arg(short, long)]
@@ -501,10 +500,11 @@ fn analyze_compact_model(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let path = Path::new(&args.strategy);
+    let strategy_path = resolve_holdem_strategy_path(args.strategy.as_deref());
+    let path = Path::new(&strategy_path);
 
     if !path.exists() {
-        eprintln!("Error: Strategy file '{}' not found!", args.strategy);
+        eprintln!("Error: Strategy file '{strategy_path}' not found!");
         std::process::exit(1);
     }
 
@@ -513,15 +513,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("============================================================");
     println!("        LIL-POKER MCCFR MODEL ANALYZER & INSPECTOR          ");
     println!("============================================================");
-    println!("File:         {}", args.strategy);
+    println!("File:         {strategy_path}");
     println!("File Size:    {}", format_bytes(file_size));
 
     if has_cbin_header(path) {
-        return analyze_compact_model(&args.strategy, args.pattern.as_deref(), file_size);
+        return analyze_compact_model(&strategy_path, args.pattern.as_deref(), file_size);
     }
 
     let start = Instant::now();
-    let strategy = HoldemMCCFRSolver::load_strategy_from_file(&args.strategy)?;
+    let strategy = HoldemMCCFRSolver::load_strategy_from_file(&strategy_path)?;
     let load_time = start.elapsed();
     let total_infosets = strategy.len();
 
