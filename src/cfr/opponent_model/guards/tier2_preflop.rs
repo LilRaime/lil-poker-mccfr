@@ -368,11 +368,12 @@ impl OpponentTracker {
                 }
             }
             if shifted > 0.0 {
-                let target = if ctx.pot_odds <= 0.36 && ctx.to_call <= ctx.bb * 5 {
-                    CALL_CHECK
-                } else {
-                    FOLD
-                };
+                let can_call = ctx.pot_odds <= 0.36
+                    && (ctx.to_call <= ctx.bb * 5
+                        || (ctx.bucket == 5
+                            && ctx.active_opponents == 1
+                            && ctx.to_call <= ctx.bb * 15));
+                let target = if can_call { CALL_CHECK } else { FOLD };
                 if let Some(t_i) = action_idx(ctx.legal_actions, target) {
                     probs[t_i] += shifted;
                 }

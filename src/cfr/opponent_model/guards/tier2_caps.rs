@@ -150,13 +150,23 @@ impl OpponentTracker {
             && ctx.to_call == 0
             && self.is_guard_enabled(GuardId::PostPotControlCap)
         {
+            let is_clean_hu_flop_subgame = ctx.from_subgame
+                && ctx.active_opponents == 1
+                && !ctx.is_paired_board
+                && !ctx.is_three_flush
+                && !ctx.is_four_board_danger
+                && !ctx.profile.is_passive_station
+                && !ctx.profile.is_sticky_caller
+                && ctx.pot >= ctx.bb * 8;
             let clean_hu_3bet_cbet = ctx.active_opponents == 1
                 && !ctx.profile.is_sticky_caller
                 && !ctx.profile.is_passive_station
                 && !ctx.is_three_flush
                 && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot);
-            let allow_compact_hu_3bet_cbet =
-                clean_hu_3bet_cbet && ctx.pot >= ctx.bb * 8 && pb.is_air_or_weak_draw();
+            let allow_compact_hu_3bet_cbet = !is_clean_hu_flop_subgame
+                && clean_hu_3bet_cbet
+                && ctx.pot >= ctx.bb * 8
+                && pb.is_air_or_weak_draw();
             let air_cap_blocked = if clean_hu_3bet_cbet {
                 !allow_compact_hu_3bet_cbet && pb.as_u8() < PostflopBucket::STRONG_OVERCARDS_MIN
             } else {
@@ -165,14 +175,15 @@ impl OpponentTracker {
             let compact_hu_3bet_mid_pair = clean_hu_3bet_cbet
                 && ctx.pot >= ctx.bb * 10
                 && pb.in_range(34, PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX);
-            let should_cap_flop = (air_cap_blocked && ctx.pot >= ctx.bb * 8)
-                || (!compact_hu_3bet_mid_pair
-                    && pb.in_range(
-                        BUCKET_WEAK_PAIR_MIN as u8,
-                        PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX,
-                    )
-                    && ctx.pot >= ctx.bb * 10)
-                || (ctx.profile.is_sticky_caller && pb.is_high_card());
+            let should_cap_flop = !is_clean_hu_flop_subgame
+                && ((air_cap_blocked && ctx.pot >= ctx.bb * 8)
+                    || (!compact_hu_3bet_mid_pair
+                        && pb.in_range(
+                            BUCKET_WEAK_PAIR_MIN as u8,
+                            PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX,
+                        )
+                        && ctx.pot >= ctx.bb * 10)
+                    || (ctx.profile.is_sticky_caller && pb.is_high_card()));
             let mut changed = false;
             if allow_compact_hu_3bet_cbet {
                 let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {

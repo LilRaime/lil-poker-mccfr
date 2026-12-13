@@ -6,7 +6,7 @@ use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker, ShortStackRequest},
     game::{
         config::HOLDEM_NUM_ACTIONS,
-        holdem::{ALL_IN, CALL_CHECK, FOLD},
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_MIN},
     },
 };
 use rand::SeedableRng;
@@ -469,5 +469,84 @@ fn test_6max_short_stack_no_open_limp_and_64o_99_nash_bounds() {
     assert!(
         q4o_calls >= 35,
         "Q4o in HU BB vs 2.15x open must defend regularly (got {q4o_calls}/80)"
+    );
+}
+
+#[test]
+fn test_6max_tight_tag_not_spammer_and_multiway_nash_calls() {
+    /* 1. Tight TAG (30% VPIP, 4 shoves in 20 hands) must NOT be misclassified as all-in spammer */
+    let mut tag = OpponentTracker::new();
+    for i in 0..20 {
+        if i < 4 {
+            tag.record_action_street_detailed(ALL_IN, 1, false, 1_000, 150);
+        } else if i < 6 {
+            tag.record_action_street_detailed(RAISE_MIN, 1, false, 250, 150);
+        } else {
+            tag.record_action_street_detailed(FOLD, 1, false, 0, 150);
+        }
+        tag.end_hand();
+    }
+    let profile = tag.tactical_profile();
+    assert!(
+        !profile.is_known_maniac && !profile.is_extreme_shove_bot,
+        "Tight 30%-VPIP TAG with 4 short-stack shoves must not be flagged maniac/spammer: {profile:?}"
+    );
+
+    /* Dedicated pure shove-bot (>=75% all-in raises even at ~33% VPIP) still flags is_extreme_shove_bot */
+    let mut pure_shove = OpponentTracker::new();
+    for i in 0..15 {
+        if i < 5 {
+            pure_shove.record_action_street_detailed(ALL_IN, 1, false, 1_000, 150);
+            pure_shove.record_preflop_positional(false, true, true);
+        } else {
+            pure_shove.record_action_street_detailed(FOLD, 1, false, 0, 150);
+            pure_shove.record_preflop_positional(false, false, false);
+        }
+        pure_shove.end_hand();
+    }
+    let shove_profile = pure_shove.tactical_profile();
+    assert!(
+        shove_profile.is_extreme_shove_bot,
+        "Pure shove-bot (>=75% all-in raises) must still trigger is_extreme_shove_bot: {shove_profile:?}"
+    );
+
+    let kjo_idx = pf_bucket("Kh Jd");
+
+    /* 2. Non-blind offsuit tier-4 hand (KJo) folds facing multiway shove from MP, while BB calls within bound */
+    let neutral = OpponentTracker::new();
+    let mp_req = ShortStackRequest {
+        bucket: kjo_idx,
+        to_call: 500,
+        pot: 800,
+        active_opponents: 4,
+        seat_position: Some(1),
+        table_bb: 100,
+        my_chips: 1_100,
+        legal_actions: &LEGAL_SHOVE,
+        ..Default::default()
+    };
+    assert_short_stack(
+        &neutral,
+        mp_req,
+        FOLD,
+        "Offsuit KJo in MP facing 4-way shove must FOLD instead of calling multiway Nash bound",
+    );
+
+    let bb_req = ShortStackRequest {
+        bucket: kjo_idx,
+        to_call: 400,
+        pot: 650,
+        active_opponents: 2,
+        seat_position: Some(5),
+        table_bb: 100,
+        my_chips: 1_100,
+        legal_actions: &LEGAL_SHOVE,
+        ..Default::default()
+    };
+    assert_short_stack(
+        &neutral,
+        bb_req,
+        CALL_CHECK,
+        "KJo in BB within multiway Nash bound must still call",
     );
 }

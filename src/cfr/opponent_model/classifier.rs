@@ -66,7 +66,8 @@ impl OpponentTracker {
                 || (sm_raise > 0.48 && sm_pfr >= 0.42));
         let is_allin_spammer = self.allin_count >= 4
             && self.raise_count > 0
-            && self.allin_count * 4 >= self.raise_count;
+            && ((sm_vpip >= 0.42 && self.allin_count * 4 >= self.raise_count)
+                || self.allin_count * 4 >= self.raise_count * 3);
         let is_extreme_shove_bot = self.total_hands >= 8
             && sm_pfr >= 0.26
             && ((sm_raise > 0.42 && sm_vpip > 0.68)

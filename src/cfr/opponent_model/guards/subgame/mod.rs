@@ -141,11 +141,25 @@ impl OpponentTracker {
         {
             return;
         }
-        let primary = if pb.is_air_or_weak_draw() || pb.is_crushed_pair() {
-            FOLD
-        } else {
-            CALL_CHECK
-        };
+        let call_p = action_idx(ctx.legal_actions, CALL_CHECK).map_or(0.0, |i| probs[i]);
+        let fold_p = action_idx(ctx.legal_actions, FOLD).map_or(0.0, |i| probs[i]);
+        let solver_bluff_raise_not_call = ctx.bucket < BUCKET_TOP_PAIR_MIN
+            && (ctx.round == ROUND_RIVER || ctx.pot_odds >= 0.35)
+            && call_p <= 0.10
+            && fold_p >= call_p
+            && fold_p > 0.0;
+        let primary =
+            if pb.is_air_or_weak_draw() || pb.is_crushed_pair() || solver_bluff_raise_not_call {
+                FOLD
+            } else {
+                CALL_CHECK
+            };
+        if primary == CALL_CHECK && ctx.my_chips > 0 {
+            let rem_after_call = (ctx.my_chips - ctx.to_call).max(0);
+            if rem_after_call <= (ctx.bb * 2).max(ctx.to_call / 10) {
+                return;
+            }
+        }
         if shift_where_to(
             probs,
             ctx.legal_actions,

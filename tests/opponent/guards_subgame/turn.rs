@@ -632,4 +632,39 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
         r_3f_n.contains(GuardId::ShoveDefenseFold) && c_3f_n[FOLD as usize] >= 35,
         "Neutral 3-flush Turn Top Pair facing >=18 BB bet must fold (counts: {c_3f_n:?}, reasons: {r_3f_n:?})"
     );
+
+    /* 4. Turn dead-stack skip and high-pot-odds bluff-raise fold preservation */
+    let turn_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.0, 0.0, 0.95];
+    let dead_stack_turn = Spot::post("Kc 9s", "Kd 7h 2c 4s")
+        .pot(1_600, 3_200)
+        .stacks(100, 1_720)
+        .subgame();
+    let (act_dead_t, tr_dead_t) = dead_stack_turn.once(&neutral, &turn_jam, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dead_t == ALL_IN
+            && !tr_dead_t
+                .guard_reasons
+                .contains(GuardId::PostSubgameReraiseCap),
+        "Dead-stack Turn spot (rem_after_call=120 <= 2 BB) must skip PostSubgameReraiseCap (act={act_dead_t}, reasons={:?})",
+        tr_dead_t.guard_reasons
+    );
+
+    let turn_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] = [0.45, 0.05, 0.50, 0.0, 0.0, 0.0];
+    let second_pair_turn = Spot::post("Qc Ts", "Kd Th 2c 4s")
+        .pot(1_500, 2_500)
+        .stacks(100, 8_000)
+        .subgame();
+    let (c_turn_red, r_turn_red) = second_pair_turn.sample(
+        &neutral,
+        &turn_bluff_raise_not_call,
+        &LEGAL_FULL,
+        40,
+        &mut rng,
+    );
+    assert!(
+        r_turn_red.contains(GuardId::PostSubgameReraiseCap)
+            && c_turn_red[FOLD as usize] >= 35
+            && c_turn_red[CALL_CHECK as usize] <= 5,
+        "Capped bluff-raise on Turn (pot_odds >= 0.35) with <=10% solver call must redirect to FOLD (counts: {c_turn_red:?}, reasons: {r_turn_red:?})"
+    );
 }

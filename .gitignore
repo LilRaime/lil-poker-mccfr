@@ -1,5 +1,6 @@
 /target
 *.txt
+*.log
 *.json.bak
 models/*
 !models/.gitkeep

@@ -194,6 +194,44 @@ fn test_subgame_filters_extreme_overbet_allin() {
 }
 
 #[test]
+fn test_subgame_deduplicates_clamped_raises_into_allin() {
+    let history = [
+        vec![RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+    ];
+    /* 1. All raises clamp to stack_cap == ALL_IN -> only CALL_CHECK & ALL_IN remain */
+    let solver_all_clamped = SubgameSolver::new(200).with_stack_size(1_700);
+    let probs_all = SubgameSpot::new("As Ks", "Kd 7h 2c 4s Js")
+        .contribs(1_200, 1_200)
+        .solve(&solver_all_clamped, &history, None);
+    assert_valid_probs(&probs_all, 1e-6, "all-clamped river spot");
+    assert!(
+        probs_all[RAISE_MIN as usize] < 1e-9
+            && probs_all[RAISE_THIRD_POT as usize] < 1e-9
+            && probs_all[RAISE_HALF_POT as usize] < 1e-9,
+        "Clamped duplicate raise actions must receive zero mass when ALL_IN represents stack_cap: {probs_all:?}"
+    );
+    assert!(
+        probs_all[ALL_IN as usize] > 0.30,
+        "Top pair must consolidate jam mass into ALL_IN instead of clamped raises: {probs_all:?}"
+    );
+
+    /* 2. Partial clamp: RAISE_MIN stays < stack_cap while RAISE_THIRD_POT/RAISE_HALF_POT clamp to ALL_IN */
+    let solver_partial = SubgameSolver::new(200).with_stack_size(2_500);
+    let probs_partial = SubgameSpot::new("As Ks", "Kd 7h 2c 4s Js")
+        .contribs(1_200, 1_200)
+        .solve(&solver_partial, &history, None);
+    assert_valid_probs(&probs_partial, 1e-6, "partial-clamped river spot");
+    assert!(
+        probs_partial[RAISE_THIRD_POT as usize] < 1e-9
+            && probs_partial[RAISE_HALF_POT as usize] < 1e-9,
+        "Clamped 3/4 and overbet raises equal to ALL_IN must be deduplicated: {probs_partial:?}"
+    );
+}
+
+#[test]
 fn test_subgame_street_profile_node_locking_and_carryover() {
     let hist_flop = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
     let hist_river = [

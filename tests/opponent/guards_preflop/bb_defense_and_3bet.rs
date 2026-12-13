@@ -349,6 +349,24 @@ fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
         "46 BB 99 facing 7.5 BB 3-bet must cap ALL_IN (got {jams_99}/80)"
     );
 
+    /* 99 facing 12 BB 4-bet (to_call <= 15 BB, pot_odds <= 0.36) redirects capped ALL_IN into CALL_CHECK */
+    let s_99_4b = Spot::preflop("9s 9h").pot(1_200, 2_500).stacks(100, 9_000);
+    let c_99_4b = s_99_4b
+        .sample(
+            &neutral_opp,
+            &[0.05, 0.35, 0.0, 0.15, 0.15, 0.30],
+            &LEGAL_FULL,
+            80,
+            &mut rng,
+        )
+        .0;
+    assert!(
+        c_99_4b[ALL_IN as usize] == 0
+            && c_99_4b[CALL_CHECK as usize] >= 70
+            && c_99_4b[FOLD as usize] <= 10,
+        "99 facing <=15 BB 4-bet with good pot odds must call instead of folding capped ALL_IN mass: {c_99_4b:?}"
+    );
+
     /* Weak offsuit hands (tier 6 connected 65o & tier 7+ 64o) facing a 3-bet must fold */
     for cards in ["6c 5h", "6c 4h"] {
         let s_trash = Spot::preflop(cards).pot(390, 1140).stacks(150, 8300);

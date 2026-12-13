@@ -457,9 +457,10 @@ fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
             || c.my_chips <= c.bb * 2
             || (c.to_call <= c.max_call_bb * c.bb && (c.pf_tier <= 5 || c.is_maniac))
     } else {
+        let non_blind_offsuit_mw = c.seat_pos <= 3 && c.bucket >= 91;
         c.my_chips <= c.bb * 2
             || (c.pot_odds <= 0.33 && c.to_call * 3 < c.my_chips)
-            || (c.to_call <= c.max_call_bb * c.bb && c.pf_tier <= 4)
+            || (!non_blind_offsuit_mw && c.to_call <= c.max_call_bb * c.bb && c.pf_tier <= 4)
     } {
         if c.active_opponents >= 2
             && c.to_call * 2 >= c.my_chips

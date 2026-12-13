@@ -411,6 +411,33 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
 }
 
 #[test]
+fn test_clean_hu_flop_subgame_preserves_low_spr_cbet() {
+    let neutral = OpponentTracker::new();
+    let mut rng = SmallRng::seed_from_u64(20_261_213);
+    let bet_heavy = [0.0, 0.05, 0.15, 0.25, 0.35, 0.20];
+
+    let sg_flop = Spot::post("Ac Ks", "Qh 7d 2c")
+        .pot(0, 1_200)
+        .stacks(100, 900)
+        .subgame();
+    let (c_sg, r_sg) = sg_flop.sample(&neutral, &bet_heavy, &LEGAL_OPEN, 80, &mut rng);
+    let sg_bets: usize = c_sg[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        !r_sg.contains(GuardId::PostPotControlCap) && sg_bets >= 70,
+        "Clean HU Flop SubgameSolver at low SPR must preserve c-bets (bets={sg_bets}/80, reasons={r_sg:?})"
+    );
+
+    let bp_flop = Spot::post("Ac Ks", "Qh 7d 2c")
+        .pot(0, 1_200)
+        .stacks(100, 900);
+    let (c_bp, r_bp) = bp_flop.sample(&neutral, &bet_heavy, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        r_bp.contains(GuardId::PostPotControlCap) && c_bp[CALL_CHECK as usize] >= 65,
+        "Blueprint low-SPR air on dry Flop must keep PostPotControlCap active (counts={c_bp:?}, reasons={r_bp:?})"
+    );
+}
+
+#[test]
 fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_205);

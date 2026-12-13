@@ -611,4 +611,53 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         "Nut 9-high straight facing river 4-bet must keep jamming ALL_IN (got {}/40)",
         c_nut[ALL_IN as usize]
     );
+
+    /* 4. Dead-stack skip preserves river shove when calling leaves <= max(2 BB, to_call / 10) */
+    let dead_stack_river = Spot::post("Kc 9s", "Kd 7h 2c 4s Js")
+        .pot(1_600, 3_200)
+        .stacks(100, 1_720)
+        .subgame();
+    let (act_dead, tr_dead) = dead_stack_river.once(&neutral, &river_95_jam, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dead == ALL_IN
+            && !tr_dead
+                .guard_reasons
+                .contains(GuardId::PostSubgameReraiseCap),
+        "Dead-stack river spot (rem_after_call=120 <= 2 BB) must skip PostSubgameReraiseCap (act={act_dead}, reasons={:?})",
+        tr_dead.guard_reasons
+    );
+    let dead_stack_air = Spot::post("5c 3s", "Kd 7h 2c 4s Js")
+        .pot(1_600, 3_200)
+        .stacks(100, 1_720)
+        .subgame();
+    let (act_dead_air, tr_dead_air) =
+        dead_stack_air.once(&neutral, &river_95_jam, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dead_air == FOLD
+            && tr_dead_air
+                .guard_reasons
+                .contains(GuardId::PostSubgameReraiseCap),
+        "Dead-stack skip must only exempt CALL_CHECK primary, not air bluff shoves (act={act_dead_air}, reasons={:?})",
+        tr_dead_air.guard_reasons
+    );
+
+    /* 5. Solver bluff-raise-or-fold (call <= 0.10, fold >= call) redirects capped raises to FOLD, not CALL */
+    let river_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] = [0.45, 0.05, 0.50, 0.0, 0.0, 0.0];
+    let second_pair_river = Spot::post("Qc Ts", "Kd Th 2c 4s 7d")
+        .pot(400, 1_000)
+        .stacks(100, 6_000)
+        .subgame();
+    let (c_fold_red, r_fold_red) = second_pair_river.sample(
+        &neutral,
+        &river_bluff_raise_not_call,
+        &LEGAL_FULL,
+        80,
+        &mut rng,
+    );
+    assert!(
+        r_fold_red.contains(GuardId::PostSubgameReraiseCap)
+            && c_fold_red[FOLD as usize] >= 65
+            && c_fold_red[CALL_CHECK as usize] <= 15,
+        "Capped bluff-raise on river with near-zero solver call must redirect to FOLD (counts: {c_fold_red:?}, reasons: {r_fold_red:?})"
+    );
 }

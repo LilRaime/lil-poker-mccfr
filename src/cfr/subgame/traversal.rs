@@ -22,10 +22,10 @@ use crate::{
     },
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP,
-            ROUND_RIVER, ROUND_TURN,
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_MIN, ROUND_FLOP,
+            ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
         },
-        holdem::TexasHoldemGame,
+        holdem::{TexasHoldemGame, compute_action_contribution},
     },
 };
 use rand::RngExt;
@@ -210,7 +210,34 @@ pub(super) fn filter_subgame_legal_actions_buf(
     cur_p: usize,
     buf: &mut [u8; HOLDEM_NUM_ACTIONS],
 ) -> usize {
-    let mut len = game.legal_actions_buf(buf);
+    let raw_len = game.legal_actions_buf(buf);
+    let has_allin = buf[..raw_len].contains(&ALL_IN);
+    let stack_cap = game.stack_size.max(BIG_BLIND * 2);
+    let mut seen_contribs = [0i32; HOLDEM_NUM_ACTIONS];
+    let mut seen_len = 0usize;
+    let mut len = 0usize;
+    for i in 0..raw_len {
+        let act = buf[i];
+        if (RAISE_MIN..ALL_IN).contains(&act) {
+            let (contrib, _) = compute_action_contribution(
+                act,
+                game.contributions,
+                cur_p,
+                game.round,
+                game.raises_this_round,
+                stack_cap,
+                game.is_wet_flop,
+            );
+            if (has_allin && contrib >= stack_cap) || seen_contribs[..seen_len].contains(&contrib) {
+                continue;
+            }
+            seen_contribs[seen_len] = contrib;
+            seen_len += 1;
+        }
+        buf[len] = act;
+        len += 1;
+    }
+
     let legal = &buf[..len];
     if legal.contains(&ALL_IN) && legal.iter().any(|&a| (RAISE_MIN..ALL_IN).contains(&a)) {
         let opp = 1 - cur_p;
