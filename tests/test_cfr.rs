@@ -93,7 +93,7 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
             let mut g_acts = [0u8; HOLDEM_NUM_ACTIONS];
             let mut t_acts = [0u8; HOLDEM_NUM_ACTIONS];
             let gn = game.legal_actions_buf(&mut g_acts);
-            let tn = ts.legal_actions_buf(game.stack_size, &mut t_acts);
+            let tn = ts.legal_actions_buf_for_board(game.stack_size, game.is_wet_flop, &mut t_acts);
             assert_eq!(gn, tn, "legal action count mismatch at ep {ep}");
             assert_eq!(&g_acts[..gn], &t_acts[..tn], "legal actions mismatch");
             assert_eq!(game.round, ts.round);
@@ -190,7 +190,7 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
     }
 
     /* Verify FlatInfosetTable raw checkpoint lossless round-trip */
-    let solver = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64)
+    let solver = HoldemMCCFRSolver::with_options(true, true, true, 262_144, 64)
         .with_multi_stack(true)
         .with_board_texture(true);
     solver.train(2_000, 2, 0);
@@ -201,7 +201,7 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
     assert!(saved_n > 0);
     let before = solver.export_strategy();
 
-    let mut solver2 = HoldemMCCFRSolver::with_options(true, true, true, 65_536, 64)
+    let mut solver2 = HoldemMCCFRSolver::with_options(true, true, true, 262_144, 64)
         .with_multi_stack(true)
         .with_board_texture(true);
     let loaded_n = solver2
@@ -213,7 +213,10 @@ fn test_train_state_incremental_hash_key_and_payoff_parity() {
     for (k, before_probs) in &before {
         let after_probs = after.get(k).expect("missing key after ckpt restore");
         for (a, b) in before_probs.iter().zip(after_probs.iter()) {
-            assert!((a - b).abs() < 1e-9, "strategy mismatch on {k}");
+            assert!(
+                (a - b).abs() < 1e-9,
+                "strategy mismatch on {k}: before={before_probs:?} vs after={after_probs:?}"
+            );
         }
     }
 }
@@ -412,8 +415,8 @@ fn test_strategy_delay_frac_clamping_and_iter_weight() {
     {
         assert!((*p - (1.0 / HOLDEM_NUM_ACTIONS as f64)).abs() < 1e-12);
     }
-    node.update_regrets_dcfr(&[-5.0, 3.0, 0.0, 1.0, 0.0, 0.0], 1.0, 1.0);
-    let expected_rm = [0.0, 0.75, 0.0, 0.25, 0.0, 0.0];
+    node.update_regrets_dcfr(&[-5.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], 1.0, 1.0);
+    let expected_rm = [0.0, 0.75, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0];
     for (a, &exp) in expected_rm.iter().enumerate() {
         assert!(
             (node.get_average_strategy_arr()[a] - exp).abs() < 1e-9,
@@ -421,26 +424,36 @@ fn test_strategy_delay_frac_clamping_and_iter_weight() {
         );
     }
 
-    /* FlatInfosetTable (.ckpt -> export_strategy / .cbin) must also use positive regret-matching */
+    /* FlatInfosetTable (legacy LPCK0001 -> LPCK0002 migration + positive regret-matching fallback) */
     let ckpt_tmp = TempFile::new("zero_strat_rm_fallback", "ckpt");
+    let ckpt_v2_tmp = TempFile::new("zero_strat_v2_roundtrip", "ckpt");
     let cbin_tmp = TempFile::new("zero_strat_rm_fallback", "cbin");
     {
         use std::io::Write;
         let mut buf = Vec::new();
         buf.extend_from_slice(b"LPCK0001");
         buf.extend_from_slice(&100u64.to_le_bytes());
-        buf.extend_from_slice(&3u64.to_le_bytes());
-        let rows: [(&str, [i64; HOLDEM_NUM_ACTIONS], [i64; HOLDEM_NUM_ACTIONS]); 3] = [
-            ("P:AA/r", [-10_000, 0, 30_000, 10_000, 0, 0], [0; 6]),
+        buf.extend_from_slice(&4u64.to_le_bytes());
+        let rows: [(&str, [i64; 6], [i64; 6]); 4] = [
+            (
+                "P:AA/r",
+                [-1_000_000, 0, 3_000_000, 1_000_000, 0, 0],
+                [0; 6],
+            ),
             ("P:72o/rc", [0; 6], [0; 6]),
             (
                 "P:KK/rr",
-                [0, 0, 0, 100_000, 0, 0],
+                [0, 0, 0, 10_000_000, 0, 0],
                 [0, 20_000, 80_000, 0, 0, 0],
+            ),
+            (
+                "P:ac|F:B45/a",
+                [0, 0, 0, 0, 0, 5_000_000],
+                [0, 0, 0, 0, 0, 100_000],
             ),
         ];
         for (key, r, s) in rows {
-            buf.extend_from_slice(&hash_from_infoset_key_str(key).to_le_bytes());
+            buf.extend_from_slice(&0xDEAD_BEEF_u64.to_le_bytes());
             buf.extend_from_slice(&(key.len() as u16).to_le_bytes());
             buf.extend_from_slice(key.as_bytes());
             for v in r {
@@ -458,15 +471,31 @@ fn test_strategy_delay_frac_clamping_and_iter_weight() {
     let loaded = rm_solver
         .warm_start_from_file(ckpt_tmp.path_str())
         .expect("warm-start temp ckpt");
-    assert_eq!(loaded, 3);
+    assert_eq!(loaded, 4);
     let exported = rm_solver.export_strategy();
     let aa = exported.get("P:AA/r").expect("P:AA/r exported");
     assert!((aa[2] - 0.75).abs() < 1e-6 && (aa[3] - 0.25).abs() < 1e-6);
     assert!(aa[0].abs() < 1e-9 && aa[1].abs() < 1e-9);
     let trash = exported.get("P:72o/rc").expect("P:72o/rc exported");
-    assert!((trash[0] - (1.0 / 6.0)).abs() < 1e-6);
+    assert!((trash[0] - (1.0 / HOLDEM_NUM_ACTIONS as f64)).abs() < 1e-6);
     let kk = exported.get("P:KK/rr").expect("P:KK/rr exported");
     assert!((kk[1] - 0.2).abs() < 1e-6 && (kk[2] - 0.8).abs() < 1e-6);
+    let allin_row = exported.get("P:ac|F:B45/a").expect("P:ac|F:B45/a exported");
+    assert!(
+        (allin_row[7] - 1.0).abs() < 1e-6 && allin_row[5].abs() < 1e-9,
+        "Legacy ALL_IN index 5 must remap to index 7: {allin_row:?}"
+    );
+
+    rm_solver
+        .save_raw_checkpoint(ckpt_v2_tmp.path_str())
+        .expect("save LPCK0002 ckpt");
+    let mut rm_solver_v2 = HoldemMCCFRSolver::with_options(true, true, true, 1024, 16);
+    assert_eq!(
+        rm_solver_v2
+            .warm_start_from_file(ckpt_v2_tmp.path_str())
+            .expect("reload LPCK0002 ckpt"),
+        4
+    );
 
     rm_solver
         .save_compact_strategy_to_file(cbin_tmp.path_str(), false, 0)
@@ -477,6 +506,10 @@ fn test_strategy_delay_frac_clamping_and_iter_weight() {
         .get_by_hash(hash_from_infoset_key_str("P:AA/r"))
         .expect("P:AA/r in cbin");
     assert!((aa_cbin[2] - 0.75).abs() < 0.002 && (aa_cbin[3] - 0.25).abs() < 0.002);
+    let allin_cbin = mmap_strat
+        .get_by_hash(hash_from_infoset_key_str("P:ac|F:B45/a"))
+        .expect("recomputed 'a' key hash in cbin");
+    assert!((allin_cbin[7] - 1.0).abs() < 0.002);
 }
 
 #[test]
@@ -506,8 +539,8 @@ fn test_flat_table_concurrent_overflow_stability() {
                     tbl.update_regrets_explored(
                         &node,
                         &actions,
-                        [true, true, false, false, false, false],
-                        &[0.5, 1.5 + t as f64 * 0.1, 0.0, 0.0, 0.0, 0.0],
+                        [true, true, false, false, false, false, false, false],
+                        &[0.5, 1.5 + t as f64 * 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                         1.0,
                         false,
                     );
@@ -523,18 +556,54 @@ fn test_flat_table_concurrent_overflow_stability() {
     );
     assert_eq!(table.len(), colliding_hashes.len());
 
+    /* i32 regret floor guard: negative deltas into a floor-clamped DCFR node must not wrap positive */
+    let floor_node = table.get_or_insert(0xCAFE_BABE_u64, || "P:22/f".to_string());
+    let floor_acts = [0u8, 1u8];
+    let mut floor_probs = [0.0f64; HOLDEM_NUM_ACTIONS];
+    let mut floor_regrets = [0i64; HOLDEM_NUM_ACTIONS];
+    for _ in 0..20 {
+        table.update_regrets_explored(
+            &floor_node,
+            &floor_acts,
+            [true, true, false, false, false, false, false, false],
+            &[-500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            0.0,
+            true,
+        );
+    }
+    table.legal_strategy_and_regrets_buf(
+        &floor_node,
+        &floor_acts,
+        &mut floor_probs,
+        &mut floor_regrets,
+    );
+    assert!(
+        floor_regrets[0] <= 0,
+        "Regret floor must never wrap positive: {floor_regrets:?}"
+    );
+
+    /* pf_seq base-5 OOB safety for ALL_IN(7) preflop raise/reraise sequences */
+    let pf_st = TrainState::new_hand(10_000);
+    let StepResult::Continue(s1) = pf_st.step(2, 10_000, false, false) else {
+        panic!("open raise should continue");
+    };
+    let StepResult::Continue(s2) = s1.step(7, 10_000, false, false) else {
+        panic!("all-in reraise should continue");
+    };
+    assert_eq!(s2.round, ROUND_PREFLOP);
+
     /* Collision detection on cold compact export + atomic raw checkpoint write cleanliness */
     let (compact_dup, dup_count) = CompactStrategy::from_entries_with_collision_count(vec![
-        (100, [10_000, 0, 0, 0, 0, 0]),
-        (200, [0, 10_000, 0, 0, 0, 0]),
-        (100, [0, 0, 10_000, 0, 0, 0]),
+        (100, [10_000, 0, 0, 0, 0, 0, 0, 0]),
+        (200, [0, 10_000, 0, 0, 0, 0, 0, 0]),
+        (100, [0, 0, 10_000, 0, 0, 0, 0, 0]),
     ]);
     assert_eq!(dup_count, 1);
     assert_eq!(compact_dup.len(), 2);
 
     let (_, zero_dup) = CompactStrategy::from_entries_with_collision_count(vec![
-        (100, [10_000, 0, 0, 0, 0, 0]),
-        (200, [0, 10_000, 0, 0, 0, 0]),
+        (100, [10_000, 0, 0, 0, 0, 0, 0, 0]),
+        (200, [0, 10_000, 0, 0, 0, 0, 0, 0]),
     ]);
     assert_eq!(zero_dup, 0);
 

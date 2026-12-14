@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use super::HoldemBenchmarkConfig;
 use super::hu::run_holdem_benchmark_preloaded;
+use super::{HoldemBenchmarkConfig, HoldemBenchmarkResult};
 use crate::{
     cfr::StrategyLookupIndex,
     game::config::{BIG_BLIND, STACK_SIZE},
@@ -89,6 +89,33 @@ fn compute_pairwise_elo(edges: &[Vec<f64>]) -> Vec<f64> {
     ratings
 }
 
+fn run_elo_direction(
+    cfg: &EloTournamentConfig<'_>,
+    bot: &LoadedModel,
+    opp: &LoadedModel,
+    pair_seed: Option<u64>,
+    stack_size: i32,
+) -> HoldemBenchmarkResult {
+    run_holdem_benchmark_preloaded(
+        &HoldemBenchmarkConfig {
+            strategy_path: &bot.path,
+            total_episodes: cfg.deals_per_pair,
+            enable_subgame_search: cfg.enable_subgame_search,
+            opp_archetype: OpponentArchetype::SelfPlay,
+            opp_strategy_path: Some(&opp.path),
+            duplicate_mode: true,
+            exploit_factor: cfg.exploit_factor,
+            quiet: true,
+            seed: pair_seed,
+            stack_size,
+            ..Default::default()
+        },
+        Some(&bot.strategy),
+        Some(&bot.index),
+        Some(&opp.strategy),
+    )
+}
+
 /** Run round-robin Duplicate Poker Elo tournament across model binaries in `cfg.model_paths` */
 pub fn run_holdem_elo_tournament(cfg: &EloTournamentConfig<'_>) -> Vec<EloEntry> {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
@@ -132,10 +159,10 @@ pub fn run_holdem_elo_tournament(cfg: &EloTournamentConfig<'_>) -> Vec<EloEntry>
         println!("     🏆  Hold'em Round-Robin Duplicate Elo Tournament  🏆    ");
         println!("============================================================");
         println!(
-            "Models: {} | Deals/Pair: {} ({} hands/pair) | Stack: {} BB",
+            "Models: {} | Deals/Dir: {} ({} hands/pair, 2-way symmetric) | Stack: {} BB",
             n,
             cfg.deals_per_pair,
-            cfg.deals_per_pair * 2,
+            cfg.deals_per_pair * 4,
             stack_size / BIG_BLIND
         );
         println!("------------------------------------------------------------");
@@ -146,30 +173,19 @@ pub fn run_holdem_elo_tournament(cfg: &EloTournamentConfig<'_>) -> Vec<EloEntry>
             let pair_seed = cfg
                 .base_seed
                 .map(|s| s.wrapping_add(((i * n + j + 1) as u64) * 10_007));
-            let res = run_holdem_benchmark_preloaded(
-                &HoldemBenchmarkConfig {
-                    strategy_path: &models[i].path,
-                    total_episodes: cfg.deals_per_pair,
-                    enable_subgame_search: cfg.enable_subgame_search,
-                    opp_archetype: OpponentArchetype::SelfPlay,
-                    opp_strategy_path: Some(&models[j].path),
-                    duplicate_mode: true,
-                    exploit_factor: cfg.exploit_factor,
-                    quiet: true,
-                    seed: pair_seed,
-                    stack_size,
-                    ..Default::default()
-                },
-                Some(&models[i].strategy),
-                Some(&models[i].index),
-                Some(&models[j].strategy),
-            );
-            edges[i][j] = res.win_rate_bb100;
-            edges[j][i] = -res.win_rate_bb100;
+            let fwd = run_elo_direction(cfg, &models[i], &models[j], pair_seed, stack_size);
+            let rev = run_elo_direction(cfg, &models[j], &models[i], pair_seed, stack_size);
+            let sym_edge = 0.5 * (fwd.win_rate_bb100 - rev.win_rate_bb100);
+            edges[i][j] = sym_edge;
+            edges[j][i] = -sym_edge;
             if !cfg.quiet {
                 println!(
-                    "  {:<30} vs {:<30} : {:>+7.2} bb/100",
-                    models[i].name, models[j].name, res.win_rate_bb100
+                    "  {:<30} vs {:<30} : {:>+7.2} bb/100 (fwd {:>+6.2}, rev {:>+6.2})",
+                    models[i].name,
+                    models[j].name,
+                    sym_edge,
+                    fwd.win_rate_bb100,
+                    rev.win_rate_bb100
                 );
             }
         }

@@ -1,4 +1,4 @@
-use super::{LEGAL_FULL, LEGAL_OPEN, TempFile, board, hole, make_passive_station};
+use super::{LEGAL_FULL, LEGAL_OPEN, TempFile, board, hole, make_passive_station, probs6};
 use lil_poker_mccfr::{
     cfr::{
         ExploitRequest, GuardId, GuardSet, OpponentTracker, PolicyRequest,
@@ -111,7 +111,7 @@ fn test_opponent_barrel_metrics_and_wilson() {
     assert_eq!((tracker.river_bet_faced, tracker.river_fold_to_bet), (1, 1));
     assert_eq!(tracker.river_fold_to_bet_ratio(), 1.0);
 
-    let base_strat = [0.30, 0.40, 0.10, 0.10, 0.10, 0.0];
+    let base_strat = probs6([0.30, 0.40, 0.10, 0.10, 0.10, 0.0]);
     let legal = [FOLD, CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT];
     let adj_turn = tracker.adjust_strategy(&ExploitRequest {
         blueprint_probs: &base_strat,
@@ -253,7 +253,7 @@ fn test_showdown_trap_false_positive_filtering_and_exploit() {
         assert_eq!(tracker.showdown_trap_count, expected);
     }
 
-    let base: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.40, 0.10, 0.10, 0.30, 0.10];
+    let base: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.40, 0.10, 0.10, 0.30, 0.10]);
     let adj = tracker.adjust_strategy(&ExploitRequest {
         blueprint_probs: &base,
         legal_actions: &LEGAL_FULL,
@@ -475,7 +475,7 @@ fn test_check_tracking_tactical_profile_and_unified_post_selection() {
     let mut hist = [RoundHistory::new(); 4];
     hist[0].push(RAISE_MIN);
     hist[0].push(CALL_CHECK);
-    let donk_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.45, 0.25, 0.15, 0.0];
+    let donk_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.45, 0.25, 0.15, 0.0]);
     let (act, tr) = OpponentTracker::new().select_action_traced(
         &PolicyRequest {
             raw_probs: &donk_heavy,

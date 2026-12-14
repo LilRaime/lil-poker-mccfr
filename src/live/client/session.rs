@@ -12,6 +12,7 @@ use super::transport::LiveEndpoints;
 use crate::{
     PokerResult,
     cfr::{DecisionTrace, OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver},
+    game::config::HOLDEM_NUM_ACTIONS,
     live::{
         ActPayload, LiveDecisionRequest, LiveSnapshot, WsServerEvent, decide_action_traced,
         has_legal_action,
@@ -46,15 +47,8 @@ pub(super) fn game_log_env_enabled(default_val: bool) -> bool {
     }
 }
 
-fn format_raw_pct(bps: &[u16; 6]) -> [u16; 6] {
-    [
-        (bps[0] + 50) / 100,
-        (bps[1] + 50) / 100,
-        (bps[2] + 50) / 100,
-        (bps[3] + 50) / 100,
-        (bps[4] + 50) / 100,
-        (bps[5] + 50) / 100,
-    ]
+fn format_raw_pct(bps: &[u16; HOLDEM_NUM_ACTIONS]) -> [u16; HOLDEM_NUM_ACTIONS] {
+    bps.map(|v| (v + 50) / 100)
 }
 
 impl LiveSession {
@@ -144,7 +138,7 @@ impl LiveSession {
                 board_str.as_str()
             };
             println!(
-                "[GAME] h={} s={} pos={} hole={} board={} pot={} call={} stack={} bb={} b={} src={} raw=[{},{},{},{},{},{}] act={}({}) guards={:?} opp={}({:.0}/{:.0}) ms={}",
+                "[GAME] h={} s={} pos={} hole={} board={} pot={} call={} stack={} bb={} b={} src={} raw=[{},{},{},{},{},{},{},{}] act={}({}) guards={:?} opp={}({:.0}/{:.0}) ms={}",
                 turn.snapshot.hand_id,
                 turn.snapshot.phase,
                 pos_str,
@@ -162,6 +156,8 @@ impl LiveSession {
                 rp[3],
                 rp[4],
                 rp[5],
+                rp[6],
+                rp[7],
                 chosen_action,
                 amount,
                 trace.guard_reasons,

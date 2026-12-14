@@ -11,17 +11,30 @@
 use dashmap::DashMap;
 use rayon::prelude::*;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::{
-    cfr::{
-        InfosetNode,
-        abstraction::strip_stack_prefix,
-        node::{REGRET_FLOOR_I64, SCALE_F64},
-        train_state::StackTag,
-    },
+    cfr::{InfosetNode, abstraction::strip_stack_prefix, node::SCALE_F64, train_state::StackTag},
     game::config::{HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS},
 };
+
+/** Fixed-point scaling factor for Hold'em 32-bit regret accumulators (`1/16` chip resolution, range `±134M` chips). */
+pub(crate) const FLAT_REGRET_SCALE: f64 = 16.0;
+/** Floor for Hold'em discounted negative regrets (`-200,000` chips scaled, 670× above `i32::MIN`). */
+pub(crate) const FLAT_REGRET_FLOOR_I32: i32 = -3_200_000;
+const FLAT_REGRET_CEIL_I32: i32 = i32::MAX / 2;
+
+const INV_N_F64: [f64; HOLDEM_NUM_ACTIONS + 1] = [
+    1.0,
+    1.0,
+    0.5,
+    1.0 / 3.0,
+    0.25,
+    0.2,
+    1.0 / 6.0,
+    1.0 / 7.0,
+    0.125,
+];
 
 /** Fast 64-bit SplitMix mixer for pre-hashed FNV-1a `u64` keys (avoids 20-cycle SipHash-1-3 on every lookup). */
 #[derive(Default)]
@@ -68,14 +81,13 @@ const PF_SLOT_CACHE_LEN: usize = StackTag::COUNT * NUM_PREFLOP_BUCKETS * PF_SEQ_
 #[repr(C, align(64))]
 pub(crate) struct RegretSlot {
     pub(crate) hash: AtomicU64,
-    pub(crate) regret_sum: [AtomicI64; HOLDEM_NUM_ACTIONS],
-    pub(crate) _pad: AtomicU64,
+    _pad: [u64; 3],
+    pub(crate) regret_sum: [AtomicI32; HOLDEM_NUM_ACTIONS],
 }
 
 #[repr(C, align(64))]
 pub(crate) struct StratSlot {
     pub(crate) strategy_sum: [AtomicI64; HOLDEM_NUM_ACTIONS],
-    pub(crate) _pad: [u64; 2],
 }
 
 const _: () = assert!(std::mem::size_of::<RegretSlot>() == 64);
@@ -94,13 +106,11 @@ fn non_zero_tag(hash: u64) -> u64 {
     if hash == 0 { 1 } else { hash }
 }
 
-/** Mixes a 64-bit infoset hash into a slot index before masking by capacity. */
+/** Mixes a 64-bit infoset hash into a slot index before masking by capacity (1 SplitMix multiply). */
 #[inline(always)]
 pub fn slot_index_mix(hash: u64) -> usize {
-    let mut x = hash;
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (x ^ (x >> 31)) as usize
+    let x = (hash ^ (hash >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (x ^ (x >> 27)) as usize
 }
 
 #[cfg(target_os = "linux")]
@@ -135,8 +145,8 @@ fn alloc_zeroed_slice<T: Zeroable>(len: usize) -> Box<[T]> {
     );
     let layout = std::alloc::Layout::array::<T>(len).expect("valid aligned slice layout");
     /* SAFETY: `T` (`RegretSlot` / `StratSlot`) is `#[repr(C, align(64))]` composed solely of
-     * `AtomicU64`, `AtomicI64`, and `[u64; 2]`, so an all-zero bit pattern is valid and `layout`
-     * matches `[T; len]` with non-zero size. Allocated via global allocator and owned uniquely by `Box<[T]>`. */
+     * `AtomicU64`, `[u64; 3]`, `[AtomicI32; 8]`, and `[AtomicI64; 8]`, so all-zero initialization
+     * is valid and `layout` matches `[T; len]` with non-zero size. */
     unsafe {
         let raw = std::alloc::alloc_zeroed(layout);
         if raw.is_null() {
@@ -168,7 +178,7 @@ pub struct FlatInfosetTable {
 impl FlatInfosetTable {
     /** Allocates a flat infoset table with `capacity` rounded to a power of two and `shard_amount` key shards. */
     pub fn new(capacity: usize, shard_amount: usize) -> Self {
-        let cap = capacity.clamp(65_536, 16_777_216).next_power_of_two();
+        let cap = capacity.clamp(65_536, 33_554_432).next_power_of_two();
         let map_shards = shard_amount.clamp(64, 4096).next_power_of_two();
         let pf_cache: Vec<AtomicU32> = (0..PF_SLOT_CACHE_LEN)
             .map(|_| AtomicU32::new(u32::MAX))
@@ -214,6 +224,22 @@ impl FlatInfosetTable {
     #[inline]
     pub fn overflow_len(&self) -> usize {
         self.overflow.len()
+    }
+
+    #[inline(always)]
+    pub(crate) fn slot_ptr(&self, idx: usize) -> *const u8 {
+        std::ptr::from_ref(&self.regret_slots[idx]).cast::<u8>()
+    }
+
+    #[inline(always)]
+    pub(crate) fn strat_slot_ptr(&self, idx: usize) -> *const u8 {
+        std::ptr::from_ref(&self.strat_slots[idx]).cast::<u8>()
+    }
+
+    #[inline(always)]
+    pub(crate) fn slot_ptr_for_hash(&self, hash: u64) -> *const u8 {
+        let idx = slot_index_mix(non_zero_tag(hash)) & self.mask;
+        std::ptr::from_ref(&self.regret_slots[idx]).cast::<u8>()
     }
 
     #[inline(always)]
@@ -311,7 +337,9 @@ impl FlatInfosetTable {
                 let n = legal_actions.len();
                 let mut total = 0.0f64;
                 for i in 0..n {
-                    let raw = slot.regret_sum[legal_actions[i] as usize].load(Ordering::Relaxed);
+                    let raw = i64::from(
+                        slot.regret_sum[legal_actions[i] as usize].load(Ordering::Relaxed),
+                    );
                     out_raw_regrets[i] = raw;
                     let r = raw.max(0) as f64;
                     out_probs[i] = r;
@@ -323,7 +351,7 @@ impl FlatInfosetTable {
                         *item *= inv;
                     }
                 } else {
-                    let uniform = 1.0 / n as f64;
+                    let uniform = INV_N_F64[n.min(HOLDEM_NUM_ACTIONS)];
                     for item in out_probs.iter_mut().take(n) {
                         *item = uniform;
                     }
@@ -332,13 +360,15 @@ impl FlatInfosetTable {
             NodeRef::Overflow(n_ref) => {
                 n_ref.get_legal_strategy_buf(legal_actions, out_probs);
                 for (i, &act) in legal_actions.iter().enumerate() {
-                    out_raw_regrets[i] = n_ref.get_raw_regret(act as usize);
+                    let raw_scaled =
+                        n_ref.get_raw_regret(act as usize) as f64 * (FLAT_REGRET_SCALE / SCALE_F64);
+                    out_raw_regrets[i] = raw_scaled.round_ties_even() as i64;
                 }
             }
         }
     }
 
-    /** Zero-division integer regret-matching opponent action sampler (56-bit fixed-point precision). */
+    /** Zero-division integer regret-matching opponent action sampler (Lemire 64x64->128 multiply-high). */
     #[inline]
     pub(crate) fn sample_legal_action_fast(
         &self,
@@ -348,7 +378,7 @@ impl FlatInfosetTable {
     ) -> usize {
         let n = legal_actions.len();
         let mut pos = [0u64; HOLDEM_NUM_ACTIONS];
-        let mut total = 0u128;
+        let mut total = 0u64;
         match *node {
             NodeRef::Flat(idx) => {
                 let slot = &self.regret_slots[idx];
@@ -357,39 +387,52 @@ impl FlatInfosetTable {
                         .load(Ordering::Relaxed)
                         .max(0) as u64;
                     pos[i] = r;
-                    total += u128::from(r);
+                    total += r;
                 }
+                if total == 0 {
+                    return ((u128::from(rand_u64) * (n as u128)) >> 64) as usize;
+                }
+                let target = ((u128::from(rand_u64) * u128::from(total)) >> 64) as u64;
+                let mut acc = 0u64;
+                for (i, &r) in pos.iter().enumerate().take(n) {
+                    acc += r;
+                    if target < acc {
+                        return i;
+                    }
+                }
+                n.saturating_sub(1)
             }
             NodeRef::Overflow(n_ref) => {
+                let mut ov_total = 0u128;
                 for i in 0..n {
                     let r = n_ref.get_raw_regret(legal_actions[i] as usize).max(0) as u64;
                     pos[i] = r;
-                    total += u128::from(r);
+                    ov_total += u128::from(r);
                 }
+                if ov_total == 0 {
+                    return ((u128::from(rand_u64) * (n as u128)) >> 64) as usize;
+                }
+                let r56 = u128::from(rand_u64 >> 8);
+                let target = (r56 * ov_total) >> 56;
+                let mut acc = 0u128;
+                for (i, &r) in pos.iter().enumerate().take(n) {
+                    acc += u128::from(r);
+                    if target < acc {
+                        return i;
+                    }
+                }
+                n.saturating_sub(1)
             }
         }
-        let r56 = u128::from(rand_u64 >> 8);
-        if total == 0 {
-            return ((r56 * (n as u128)) >> 56) as usize;
-        }
-        let target = (r56 * total) >> 56;
-        let mut acc = 0u128;
-        for (i, &r) in pos.iter().enumerate().take(n) {
-            acc += u128::from(r);
-            if target < acc {
-                return i;
-            }
-        }
-        n.saturating_sub(1)
     }
 
-    /** Applies regret updates for all explored legal actions in `node`. */
+    /** Applies regret updates using a bitmask of explored legal action indices. */
     #[inline(always)]
-    pub fn update_regrets_explored(
+    pub(crate) fn update_regrets_explored_mask(
         &self,
         node: &NodeRef<'_>,
         actions: &[u8],
-        explored: [bool; HOLDEM_NUM_ACTIONS],
+        explored_mask: u8,
         action_utils: &[f64; HOLDEM_NUM_ACTIONS],
         node_util: f64,
         is_dcfr: bool,
@@ -399,21 +442,36 @@ impl FlatInfosetTable {
                 let slot = &self.regret_slots[idx];
                 if is_dcfr {
                     for (i, &act) in actions.iter().enumerate() {
-                        if explored[i] {
-                            let delta = ((action_utils[i] - node_util) * SCALE_F64) as i64;
-                            if delta != 0 {
-                                slot.regret_sum[act as usize].fetch_add(delta, Ordering::Relaxed);
+                        if (explored_mask & (1u8 << i)) != 0 {
+                            let rd_f = (action_utils[i] - node_util) * FLAT_REGRET_SCALE;
+                            let rd = rd_f.round_ties_even().clamp(
+                                f64::from(FLAT_REGRET_FLOOR_I32),
+                                f64::from(FLAT_REGRET_CEIL_I32),
+                            ) as i32;
+                            if rd != 0 {
+                                let atom = &slot.regret_sum[act as usize];
+                                let cur = atom.load(Ordering::Relaxed);
+                                if (cur <= FLAT_REGRET_FLOOR_I32 && rd < 0)
+                                    || (cur >= FLAT_REGRET_CEIL_I32 && rd > 0)
+                                {
+                                    continue;
+                                }
+                                atom.fetch_add(rd, Ordering::Relaxed);
                             }
                         }
                     }
                 } else {
                     for (i, &act) in actions.iter().enumerate() {
-                        if explored[i] {
-                            let delta = ((action_utils[i] - node_util) * SCALE_F64) as i64;
+                        if (explored_mask & (1u8 << i)) != 0 {
+                            let rd_f = (action_utils[i] - node_util) * FLAT_REGRET_SCALE;
+                            let rd = rd_f.round_ties_even().clamp(
+                                f64::from(FLAT_REGRET_FLOOR_I32),
+                                f64::from(FLAT_REGRET_CEIL_I32),
+                            ) as i32;
                             let atom = &slot.regret_sum[act as usize];
                             let mut old = atom.load(Ordering::Relaxed);
                             loop {
-                                let new = (old + delta).max(0);
+                                let new = old.saturating_add(rd).clamp(0, FLAT_REGRET_CEIL_I32);
                                 match atom.compare_exchange_weak(
                                     old,
                                     new,
@@ -431,7 +489,7 @@ impl FlatInfosetTable {
             NodeRef::Overflow(n_ref) => {
                 let mut regrets = [0.0f64; HOLDEM_NUM_ACTIONS];
                 for (i, &act) in actions.iter().enumerate() {
-                    if explored[i] {
+                    if (explored_mask & (1u8 << i)) != 0 {
                         regrets[act as usize] = action_utils[i] - node_util;
                     }
                 }
@@ -442,6 +500,26 @@ impl FlatInfosetTable {
                 }
             }
         }
+    }
+
+    /** Applies regret updates for all explored legal actions in `node`. */
+    #[inline(always)]
+    pub fn update_regrets_explored(
+        &self,
+        node: &NodeRef<'_>,
+        actions: &[u8],
+        explored: [bool; HOLDEM_NUM_ACTIONS],
+        action_utils: &[f64; HOLDEM_NUM_ACTIONS],
+        node_util: f64,
+        is_dcfr: bool,
+    ) {
+        let mut mask = 0u8;
+        for (i, &flag) in explored.iter().enumerate().take(actions.len()) {
+            if flag {
+                mask |= 1u8 << i;
+            }
+        }
+        self.update_regrets_explored_mask(node, actions, mask, action_utils, node_util, is_dcfr);
     }
 
     #[inline(always)]
@@ -477,12 +555,19 @@ impl FlatInfosetTable {
     pub(crate) fn add_regret_deltas(
         &self,
         slot_idx: usize,
-        regret_delta: &[i64; HOLDEM_NUM_ACTIONS],
+        regret_delta: &[i32; HOLDEM_NUM_ACTIONS],
     ) {
         let r_slot = &self.regret_slots[slot_idx];
         for (a, &rd) in regret_delta.iter().enumerate() {
             if rd != 0 {
-                r_slot.regret_sum[a].fetch_add(rd, Ordering::Relaxed);
+                let atom = &r_slot.regret_sum[a];
+                let cur = atom.load(Ordering::Relaxed);
+                if (cur <= FLAT_REGRET_FLOOR_I32 && rd < 0)
+                    || (cur >= FLAT_REGRET_CEIL_I32 && rd > 0)
+                {
+                    continue;
+                }
+                atom.fetch_add(rd, Ordering::Relaxed);
             }
         }
     }
@@ -510,21 +595,19 @@ impl FlatInfosetTable {
         strat_disc: f64,
         do_strat: bool,
     ) {
-        for a in 0..HOLDEM_NUM_ACTIONS {
-            let r = r_slot.regret_sum[a].load(Ordering::Relaxed);
-            if r != 0 {
-                let disc = if r > 0 {
-                    (r as f64 * pos_disc) as i64
-                } else {
-                    (r as f64 * neg_disc) as i64
-                };
-                r_slot.regret_sum[a].store(disc.max(REGRET_FLOOR_I64), Ordering::Relaxed);
-            }
-            if do_strat {
-                let s = s_slot.strategy_sum[a].load(Ordering::Relaxed);
+        for atom in &r_slot.regret_sum {
+            let r = atom.load(Ordering::Relaxed);
+            let scale = if r > 0 { pos_disc } else { neg_disc };
+            let disc = ((f64::from(r) * scale).round_ties_even() as i32)
+                .clamp(FLAT_REGRET_FLOOR_I32, FLAT_REGRET_CEIL_I32);
+            atom.store(disc, Ordering::Relaxed);
+        }
+        if do_strat {
+            for atom in &s_slot.strategy_sum {
+                let s = atom.load(Ordering::Relaxed);
                 if s != 0 {
                     let s_d = (s as f64 * strat_disc) as i64;
-                    s_slot.strategy_sum[a].store(s_d.max(0), Ordering::Relaxed);
+                    atom.store(s_d.max(0), Ordering::Relaxed);
                 }
             }
         }
@@ -536,8 +619,9 @@ impl FlatInfosetTable {
         neg_disc: f64,
         strat_disc: f64,
         short_stacks_only: bool,
+        skip_strats: bool,
     ) {
-        let do_strat = (strat_disc - 1.0).abs() > 1e-9;
+        let do_strat = !skip_strats && (strat_disc - 1.0).abs() > 1e-9;
         if short_stacks_only {
             self.regret_slots
                 .par_chunks(DISCOUNT_CHUNK)
@@ -595,7 +679,7 @@ impl FlatInfosetTable {
         &mut self,
         hash: u64,
         key: String,
-        regrets: &[i64; HOLDEM_NUM_ACTIONS],
+        regrets: &[i32; HOLDEM_NUM_ACTIONS],
         strategies: &[i64; HOLDEM_NUM_ACTIONS],
     ) {
         let tag = non_zero_tag(hash);
@@ -629,14 +713,16 @@ impl FlatInfosetTable {
             node: Box::new(InfosetNode::new(HOLDEM_NUM_ACTIONS)),
         });
         entry.key = key;
-        entry.node.set_raw_state(regrets, strategies);
+        let ratio = (SCALE_F64 / FLAT_REGRET_SCALE) as i64;
+        let ov_regrets = regrets.map(|rv| i64::from(rv) * ratio);
+        entry.node.set_raw_state(&ov_regrets, strategies);
     }
 
     pub(crate) fn insert_warm_probs(&mut self, hash: u64, key: String, probs: &[f64]) {
-        let mut r = [0i64; HOLDEM_NUM_ACTIONS];
+        let mut r = [0i32; HOLDEM_NUM_ACTIONS];
         let mut s = [0i64; HOLDEM_NUM_ACTIONS];
         for (i, &p) in probs.iter().take(HOLDEM_NUM_ACTIONS).enumerate() {
-            r[i] = ((p * 200.0) * SCALE_F64) as i64;
+            r[i] = ((p * 200.0) * FLAT_REGRET_SCALE).round_ties_even() as i32;
             s[i] = ((p * 100.0) * SCALE_F64) as i64;
         }
         self.insert_raw_state(hash, key, &r, &s);
@@ -707,7 +793,7 @@ impl FlatInfosetTable {
         F: FnMut(
             u64,
             &str,
-            &[i64; HOLDEM_NUM_ACTIONS],
+            &[i32; HOLDEM_NUM_ACTIONS],
             &[i64; HOLDEM_NUM_ACTIONS],
         ) -> Result<(), E>,
     {
@@ -715,7 +801,7 @@ impl FlatInfosetTable {
         for entry in &self.keys {
             let idx = *entry.key();
             let (orig_hash, ref key_str) = *entry.value();
-            let mut r = [0i64; HOLDEM_NUM_ACTIONS];
+            let mut r = [0i32; HOLDEM_NUM_ACTIONS];
             let mut s = [0i64; HOLDEM_NUM_ACTIONS];
             for a in 0..HOLDEM_NUM_ACTIONS {
                 r[a] = self.regret_slots[idx].regret_sum[a].load(Ordering::Relaxed);
@@ -724,8 +810,16 @@ impl FlatInfosetTable {
             visit(orig_hash, key_str, &r, &s)?;
             count += 1;
         }
+        let inv_ratio = FLAT_REGRET_SCALE / SCALE_F64;
         for entry in &self.overflow {
-            let (r, s) = entry.value().node.get_raw_state();
+            let (r_raw, s) = entry.value().node.get_raw_state();
+            let mut r = [0i32; HOLDEM_NUM_ACTIONS];
+            for a in 0..HOLDEM_NUM_ACTIONS {
+                r[a] = ((r_raw[a] as f64) * inv_ratio).round_ties_even().clamp(
+                    f64::from(FLAT_REGRET_FLOOR_I32),
+                    f64::from(FLAT_REGRET_CEIL_I32),
+                ) as i32;
+            }
             visit(*entry.key(), &entry.value().key, &r, &s)?;
             count += 1;
         }

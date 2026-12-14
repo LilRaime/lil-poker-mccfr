@@ -9,7 +9,10 @@ use crate::game::config::{
 };
 use rand::{Rng, RngExt};
 
-use super::actions::{compute_action_contribution, fill_legal_actions_buf, is_betting_round_over};
+use super::actions::{
+    LegalActionsQuery, compute_action_contribution, fill_legal_actions_buf_with_contribs,
+    is_betting_round_over,
+};
 use super::eval::evaluate_7cards;
 use super::types::{ALL_52_CARDS, Board, Card, DeckRemaining, RoundHistory};
 
@@ -123,13 +126,18 @@ impl TexasHoldemGame {
         if self.terminal {
             return 0;
         }
-        fill_legal_actions_buf(
-            self.contributions,
-            self.current_player,
-            self.round,
-            self.raises_this_round,
-            self.stack_size,
+        let mut contribs = [0i32; HOLDEM_NUM_ACTIONS];
+        fill_legal_actions_buf_with_contribs(
+            &LegalActionsQuery {
+                contributions: self.contributions,
+                current_player: self.current_player,
+                round: self.round,
+                raises_this_round: self.raises_this_round,
+                stack_cap: self.stack_size,
+                is_wet_flop: self.is_wet_flop,
+            },
             out,
+            &mut contribs,
         )
     }
 

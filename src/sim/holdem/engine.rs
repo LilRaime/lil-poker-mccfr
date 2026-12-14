@@ -21,8 +21,8 @@ use crate::{
             SUBGAME_FLOP_TRIGGER_POT,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            TexasHoldemGame,
+            ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+            RAISE_POT, RAISE_THIRD_POT, TexasHoldemGame,
         },
     },
     sim::{OpponentArchetype, sample_opponent_action},
@@ -180,6 +180,8 @@ fn sim_action_name(act: u8) -> &'static str {
         RAISE_MIN => "RAISE_MIN",
         RAISE_THIRD_POT => "RAISE_THIRD_POT",
         RAISE_HALF_POT => "RAISE_HALF_POT",
+        RAISE_POT => "RAISE_POT",
+        RAISE_OVERBET => "RAISE_OVERBET",
         ALL_IN => "ALL_IN",
         _ => "UNKNOWN",
     }

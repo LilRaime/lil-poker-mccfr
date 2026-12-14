@@ -13,8 +13,8 @@ use crate::{
             ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, Card, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            RoundHistory, evaluate_7cards,
+            ALL_IN, CALL_CHECK, Card, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+            RAISE_POT, RAISE_THIRD_POT, RoundHistory, evaluate_7cards,
         },
     },
     live::{LiveDecisionRequest, decide_action_traced_with_rng},
@@ -317,9 +317,13 @@ fn apply_bot_seat_action(
             }
             let hist_act = if bet_delta >= turn.my_remaining {
                 ALL_IN
-            } else if bet_delta >= (turn.pot / 2).max(BIG_BLIND) {
+            } else if turn.round >= ROUND_TURN && bet_delta >= (turn.pot * 13 / 10).max(BIG_BLIND) {
+                RAISE_OVERBET
+            } else if turn.round >= ROUND_FLOP && bet_delta >= (turn.pot * 9 / 10).max(BIG_BLIND) {
+                RAISE_POT
+            } else if bet_delta >= (turn.pot * 2 / 3).max(BIG_BLIND) {
                 RAISE_HALF_POT
-            } else if bet_delta >= (turn.pot / 3).max(BIG_BLIND) {
+            } else if bet_delta >= (turn.pot * 45 / 100).max(BIG_BLIND) {
                 RAISE_THIRD_POT
             } else {
                 RAISE_MIN
@@ -356,10 +360,20 @@ fn step_multiway_opp_seat(
     if spot.raises_this_round < MAX_RAISES_PER_ROUND
         && state.contribs[seat] + spot.to_call < res.stack_size
     {
-        for a in [RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT, ALL_IN] {
+        for a in [RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT] {
             legal_buf[legal_len] = a;
             legal_len += 1;
         }
+        if spot.round >= ROUND_FLOP && spot.raises_this_round <= 1 {
+            legal_buf[legal_len] = RAISE_POT;
+            legal_len += 1;
+        }
+        if spot.round >= ROUND_TURN && spot.raises_this_round == 0 {
+            legal_buf[legal_len] = RAISE_OVERBET;
+            legal_len += 1;
+        }
+        legal_buf[legal_len] = ALL_IN;
+        legal_len += 1;
     }
     let act = sample_archetype_action(
         res.opp_roster[tracker_slot],
@@ -387,11 +401,13 @@ fn step_multiway_opp_seat(
                 state.raises_this_round = state.raises_this_round.saturating_add(1);
             }
         }
-        RAISE_HALF_POT | RAISE_THIRD_POT | RAISE_MIN => {
-            let add = if act == RAISE_HALF_POT {
-                (spot.pot * 2 / 3).max(BIG_BLIND * 2)
-            } else {
-                (spot.pot / 2).max(BIG_BLIND * 2)
+        RAISE_OVERBET | RAISE_POT | RAISE_HALF_POT | RAISE_THIRD_POT | RAISE_MIN => {
+            let add = match act {
+                RAISE_OVERBET => (spot.pot * 3 / 2).max(BIG_BLIND * 2),
+                RAISE_POT => spot.pot.max(BIG_BLIND * 2),
+                RAISE_HALF_POT => (spot.pot * 3 / 4).max(BIG_BLIND * 2),
+                RAISE_THIRD_POT => (spot.pot / 2).max(BIG_BLIND * 2),
+                _ => (spot.pot / 3).max(BIG_BLIND * 2),
             };
             let target = (state.current_bet + add).min(res.stack_size);
             state.contribs[seat] = target;

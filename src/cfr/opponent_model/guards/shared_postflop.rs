@@ -152,11 +152,7 @@ fn cap_free_board_flush_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> b
         changed |= shift_where_to(
             probs,
             ctx.legal_actions,
-            |a| {
-                a == RAISE_HALF_POT
-                    || a == ALL_IN
-                    || (a >= RAISE_MIN && ctx.bucket < BUCKET_FLUSH_MIN)
-            },
+            |a| a >= RAISE_HALF_POT || (a >= RAISE_MIN && ctx.bucket < BUCKET_FLUSH_MIN),
             targets,
         );
     }
@@ -168,7 +164,7 @@ fn cap_free_board_flush_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> b
         changed |= shift_where_to(
             probs,
             ctx.legal_actions,
-            |a| a == RAISE_HALF_POT || a == ALL_IN,
+            |a| a >= RAISE_HALF_POT,
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
         );
     }
@@ -188,12 +184,13 @@ fn cap_free_turn_river_air_bluffs(
         && !ctx.is_four_board_danger
         && !ctx.profile.is_passive_station;
     let mut changed = false;
-    if !is_clean_subgame_hu
-        && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
-        && probs[hp_i] > 0.0
-    {
-        probs[hp_i] = 0.0;
-        changed = true;
+    if !is_clean_subgame_hu {
+        for (i, &a) in ctx.legal_actions.iter().enumerate() {
+            if (RAISE_HALF_POT..ALL_IN).contains(&a) && probs[i] > 0.0 {
+                probs[i] = 0.0;
+                changed = true;
+            }
+        }
     }
     let allow_clean_hu_river_stab = ctx.round == ROUND_RIVER
         && ctx.active_opponents == 1
@@ -258,12 +255,7 @@ fn cap_free_turn_draw_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> boo
         } else {
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
         };
-        changed |= shift_where_to(
-            probs,
-            ctx.legal_actions,
-            |a| a == RAISE_HALF_POT || a == ALL_IN,
-            targets,
-        );
+        changed |= shift_where_to(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT, targets);
     }
     if !ctx.from_subgame && (ctx.profile.is_passive_station || ctx.active_opponents >= 2) {
         if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
@@ -288,7 +280,7 @@ fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> 
             probs,
             ctx.legal_actions,
             |a| {
-                a == RAISE_HALF_POT
+                (RAISE_HALF_POT..ALL_IN).contains(&a)
                     || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
             },
             &[RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
@@ -341,7 +333,7 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
         changed |= shift_where_to(
             probs,
             ctx.legal_actions,
-            |a| a == RAISE_HALF_POT || a == ALL_IN,
+            |a| a >= RAISE_HALF_POT,
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
         );
     } else if ctx.is_four_board_danger && ctx.bucket < BUCKET_STRAIGHT_MIN {
@@ -362,7 +354,7 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
             probs,
             ctx.legal_actions,
             |a| {
-                a == RAISE_HALF_POT
+                (RAISE_HALF_POT..ALL_IN).contains(&a)
                     || (a == ALL_IN && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot))
             },
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],

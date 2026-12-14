@@ -47,8 +47,10 @@ pub const CALL_CHECK: u8 = 1;
 pub const RAISE_MIN: u8 = 2;
 pub const RAISE_THIRD_POT: u8 = 3;
 pub const RAISE_HALF_POT: u8 = 4;
-pub const ALL_IN: u8 = 5;
-pub const HOLDEM_NUM_ACTIONS: usize = 6;
+pub const RAISE_POT: u8 = 5;
+pub const RAISE_OVERBET: u8 = 6;
+pub const ALL_IN: u8 = 7;
+pub const HOLDEM_NUM_ACTIONS: usize = 8;
 
 /* ── Solver & Runtime Defaults ───────────────────────────── */
 

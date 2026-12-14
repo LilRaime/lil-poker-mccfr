@@ -6,7 +6,7 @@ use lil_poker_mccfr::{
         abstraction::{nash_open_push_max_bb, postflop_equity_bucket, preflop_bucket},
     },
     game::{
-        config::{RAISE_HALF_POT, RAISE_THIRD_POT},
+        config::{HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_THIRD_POT},
         holdem::{ALL_IN, CALL_CHECK, Card, FOLD, NUM_ROUNDS, RAISE_MIN, RoundHistory},
     },
     live::{
@@ -107,7 +107,7 @@ fn test_bot_value_bets_straight_in_live_game() {
     let tracker = OpponentTracker::new();
     let solver = SubgameSolver::new(400);
     let mut ctx = SubgameContext::new();
-    let empty_map: HashMap<String, [f64; 6]> = HashMap::new();
+    let empty_map: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::new();
     let index = StrategyLookupIndex::new();
     let mut req = p1_req(
         base_req(h, &b, &legal, 200, 0),
@@ -337,9 +337,9 @@ fn test_flop_oop_donk_suppresses_min_and_third_pot() {
     req.opp_chips = Some(15000);
 
     for probs in [
-        vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
-        vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
     ] {
         let mut strategy_map = HashMap::new();
         strategy_map.insert(key.clone(), probs);
@@ -364,11 +364,11 @@ fn test_live_decision_pseudo_harmonic_linear_interpolation() {
     let mut strategy_map = HashMap::new();
     strategy_map.insert(
         format!("P:rc|F:B{bucket:02}/ct"),
-        vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+        vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
     strategy_map.insert(
         format!("P:rc|F:B{bucket:02}/ch"),
-        vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
 
     let legal = legal_list(&["fold", "call"]);

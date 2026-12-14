@@ -8,8 +8,9 @@ use lil_poker_mccfr::{
         fallback::get_postflop_fallback_by_bucket,
     },
     game::config::{
-        ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-        SMALL_BLIND, SUBGAME_BET_PRESSURE, SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
+        ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+        RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, SMALL_BLIND, SUBGAME_BET_PRESSURE,
+        SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
     },
 };
 
@@ -161,12 +162,14 @@ fn test_subgame_child_prior_and_symmetric_hero_reach() {
     let value_bet_prob = probs[RAISE_MIN as usize]
         + probs[RAISE_THIRD_POT as usize]
         + probs[RAISE_HALF_POT as usize]
+        + probs[RAISE_POT as usize]
+        + probs[RAISE_OVERBET as usize]
         + probs[ALL_IN as usize];
     assert!(
         probs[FOLD as usize] < 0.01
             && value_bet_prob > 0.45
             && value_bet_prob > probs[CALL_CHECK as usize]
-            && (1..=5usize).map(|i| probs[i]).sum::<f64>() > 0.99,
+            && (1..HOLDEM_NUM_ACTIONS).map(|i| probs[i]).sum::<f64>() > 0.99,
         "Top two pair checked to on Turn should never fold and lean toward value betting: {probs:?}"
     );
 }

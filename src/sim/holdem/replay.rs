@@ -18,8 +18,8 @@ use crate::{
     },
     game::{
         config::{
-            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+            RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
         },
         holdem::{Card, RoundHistory},
     },
@@ -205,12 +205,16 @@ fn map_logged_action_to_u8(name: &str, amt: i32, prev_pot: i32) -> u8 {
         "check" | "call" => CALL_CHECK,
         "all_in" => ALL_IN,
         _ => {
-            if prev_pot <= 0 || amt <= 0 || amt * 100 <= prev_pot * 45 {
+            if prev_pot <= 0 || amt <= 0 || amt * 100 <= prev_pot * 42 {
                 RAISE_MIN
-            } else if amt * 100 <= prev_pot * 85 {
+            } else if amt * 100 <= prev_pot * 65 {
                 RAISE_THIRD_POT
-            } else if amt * 10 <= prev_pot * 25 {
+            } else if amt * 100 <= prev_pot * 88 {
                 RAISE_HALF_POT
+            } else if amt * 100 <= prev_pot * 120 {
+                RAISE_POT
+            } else if amt * 100 <= prev_pot * 180 {
+                RAISE_OVERBET
             } else {
                 ALL_IN
             }
@@ -325,7 +329,9 @@ fn action_u8_label(a: u8) -> &'static str {
         CALL_CHECK => "call/check",
         RAISE_MIN => "raise_min",
         RAISE_THIRD_POT => "raise_33%",
-        RAISE_HALF_POT => "raise_50%",
+        RAISE_HALF_POT => "raise_75%",
+        RAISE_POT => "raise_100%",
+        RAISE_OVERBET => "raise_150%",
         ALL_IN => "all_in",
         _ => "other",
     }

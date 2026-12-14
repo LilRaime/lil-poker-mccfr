@@ -12,8 +12,8 @@ use crate::{
         preflop_strength_tier,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
-        ROUND_RIVER, ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+        RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -118,11 +118,16 @@ impl OpponentTracker {
 
     fn boost_station_monsters(probs: &mut [f64], ctx: &GuardContext<'_>) {
         /* Trips / Set / Straight / Flush / Full House+: relentless heavy value */
-        let hp_idx = action_idx(ctx.legal_actions, RAISE_HALF_POT);
+        let hp_idx = first_action_idx(
+            ctx.legal_actions,
+            &[RAISE_POT, RAISE_OVERBET, RAISE_HALF_POT],
+        );
         let ai_idx = action_idx(ctx.legal_actions, ALL_IN);
         let tp_idx = action_idx(ctx.legal_actions, RAISE_THIRD_POT);
-        let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
-            if a == CALL_CHECK {
+        let shifted = drain_where_frac(probs, ctx.legal_actions, |i, a, _| {
+            if Some(i) == hp_idx || Some(i) == ai_idx {
+                0.0
+            } else if a == CALL_CHECK {
                 0.98
             } else if a == RAISE_MIN {
                 0.95
@@ -145,12 +150,15 @@ impl OpponentTracker {
     }
 
     fn boost_station_two_pair(probs: &mut [f64], ctx: &GuardContext<'_>, is_dangerous_river: bool) {
-        /* Two Pair: barrel large value (RAISE_HALF_POT / RAISE_THIRD_POT) */
+        /* Two Pair: barrel large value (RAISE_POT / RAISE_HALF_POT / RAISE_THIRD_POT) */
         let target_idx =
             if is_dangerous_river && ctx.post_bucket.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN {
                 action_idx(ctx.legal_actions, RAISE_THIRD_POT)
             } else {
-                first_action_idx(ctx.legal_actions, &[RAISE_HALF_POT, RAISE_THIRD_POT])
+                first_action_idx(
+                    ctx.legal_actions,
+                    &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT],
+                )
             };
         if let Some(t_i) = target_idx {
             let shifted = drain_where_frac(probs, ctx.legal_actions, |i, a, _| {

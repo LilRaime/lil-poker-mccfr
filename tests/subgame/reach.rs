@@ -71,8 +71,14 @@ fn test_opponent_reach_with_strategy_map() {
     let (h, b) = (hole("2s 3h"), board("7d 8c 9h"));
     let remaining = used_rem(h, &b);
     let mut strat_map = HashMap::new();
-    strat_map.insert("P:AA/".to_string(), vec![0.0, 0.0, 0.5, 0.3, 0.2, 0.0]);
-    strat_map.insert("P:72o/".to_string(), vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    strat_map.insert(
+        "P:AA/".to_string(),
+        vec![0.0, 0.0, 0.5, 0.3, 0.2, 0.0, 0.0, 0.0],
+    );
+    strat_map.insert(
+        "P:72o/".to_string(),
+        vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
 
     let history_raised = [vec![1u8, 2u8], vec![], vec![], vec![]];
     let dist = OpponentReachDistribution::build_with_strategy(

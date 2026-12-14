@@ -2,7 +2,8 @@ use lil_poker_mccfr::{
     game::{
         config::{ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
         holdem::{
-            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT, Rank, Suit,
         },
     },
     live::{
@@ -132,29 +133,31 @@ fn test_live_map_action_index() {
     );
     assert_eq!(amt_check, 0);
 
-    /* Index 4 (Raise Half Pot): dry vs wet board */
+    /* Index 5 (Raise Pot) on Flop: dry (100%) vs wet (110%) board */
     let (_, amt_dry) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_POT as usize,
         legal: &legal,
         pot: 1000,
+        round: ROUND_FLOP,
         is_wet: false,
         ..Default::default()
     })
-    .expect("raise half dry");
+    .expect("raise pot dry");
     let (_, amt_wet) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_POT as usize,
         legal: &legal,
         pot: 1000,
+        round: ROUND_FLOP,
         is_wet: true,
         ..Default::default()
     })
-    .expect("raise half wet");
+    .expect("raise pot wet");
     assert!(
         amt_wet > amt_dry,
-        "Wet board raise half-pot should size larger than dry board"
+        "Wet board raise pot should size larger than dry board"
     );
 
-    /* Index 5 (All-in) */
+    /* Index 7 (All-in) */
     let (act_allin, _) = map_action_index(&ActionMapRequest {
         action_idx: ALL_IN as usize,
         legal: &legal,
@@ -176,35 +179,35 @@ fn test_live_map_action_index_round() {
         "allin".to_string(),
     ];
 
-    /* On River (round 4), RAISE_HALF_POT should be polarized 150% pot overbet (1500 chips) */
+    /* On River (round 4), RAISE_OVERBET should be polarized 150% pot overbet (1500 chips) */
     let (_, amt_river) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_OVERBET as usize,
         legal: &legal,
         pot: 1000,
         round: ROUND_RIVER,
         ..Default::default()
     })
-    .expect("river bet sizing");
+    .expect("river overbet sizing");
     assert_eq!(
         amt_river, 1500,
-        "River bet sizing must scale to 150% pot overbet"
+        "River overbet sizing must scale to 150% pot (1500)"
     );
 
-    /* On Turn (round 3), RAISE_HALF_POT should be polarized 135% pot overbet (1350 chips) */
+    /* On Turn (round 3), RAISE_OVERBET should be polarized 135% pot overbet (1350 chips) */
     let (_, amt_turn) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_OVERBET as usize,
         legal: &legal,
         pot: 1000,
         round: ROUND_TURN,
         ..Default::default()
     })
-    .expect("turn bet sizing");
+    .expect("turn overbet sizing");
     assert_eq!(
         amt_turn, 1350,
-        "Turn bet sizing must scale to 135% pot overbet"
+        "Turn overbet sizing must scale to 135% pot (1350)"
     );
 
-    /* On Flop (round 2): 33% RAISE_MIN (333), 66% dry / 75% wet RAISE_THIRD_POT (666 / 750), 100% dry / 110% wet RAISE_HALF_POT (1000 / 1100) */
+    /* On Flop (round 2): 33% RAISE_MIN (333), 50% RAISE_THIRD_POT (500), 75% RAISE_HALF_POT (750), 100%/110% RAISE_POT (1000 / 1100) */
     let (_, amt_flop_33) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_MIN as usize,
         legal: &legal,
@@ -215,7 +218,7 @@ fn test_live_map_action_index_round() {
     .expect("flop 33% sizing");
     assert_eq!(amt_flop_33, 333);
 
-    let (_, amt_flop_66_dry) = map_action_index(&ActionMapRequest {
+    let (_, amt_flop_50) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_THIRD_POT as usize,
         legal: &legal,
         pot: 1000,
@@ -223,21 +226,27 @@ fn test_live_map_action_index_round() {
         is_wet: false,
         ..Default::default()
     })
-    .expect("flop 66% dry sizing");
-    let (_, amt_flop_75_wet) = map_action_index(&ActionMapRequest {
+    .expect("flop 50% sizing");
+    let (_, amt_turn_55) = map_action_index(&ActionMapRequest {
         action_idx: RAISE_THIRD_POT as usize,
         legal: &legal,
         pot: 1000,
-        round: ROUND_FLOP,
-        is_wet: true,
+        round: ROUND_TURN,
         ..Default::default()
     })
-    .expect("flop 75% wet sizing");
-    assert_eq!(amt_flop_66_dry, 666);
-    assert_eq!(amt_flop_75_wet, 750);
+    .expect("turn 55% sizing");
+    let (_, amt_half_75) = map_action_index(&ActionMapRequest {
+        action_idx: RAISE_HALF_POT as usize,
+        legal: &legal,
+        pot: 1000,
+        round: ROUND_FLOP,
+        ..Default::default()
+    })
+    .expect("flop 75% sizing");
+    assert_eq!((amt_flop_50, amt_turn_55, amt_half_75), (500, 550, 750));
 
     let (_, amt_flop_dry) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_POT as usize,
         legal: &legal,
         pot: 1000,
         round: ROUND_FLOP,
@@ -246,7 +255,7 @@ fn test_live_map_action_index_round() {
     })
     .expect("flop dry 100% sizing");
     let (_, amt_flop_wet) = map_action_index(&ActionMapRequest {
-        action_idx: RAISE_HALF_POT as usize,
+        action_idx: RAISE_POT as usize,
         legal: &legal,
         pot: 1000,
         round: ROUND_FLOP,
@@ -256,6 +265,33 @@ fn test_live_map_action_index_round() {
     .expect("flop wet 110% sizing");
     assert_eq!(amt_flop_dry, 1000);
     assert_eq!(amt_flop_wet, 1100);
+
+    /* 8-action street-aware pseudo-harmonic translation ladder */
+    let pf_blend = pseudo_harmonic_action_weights_for_round(650, 1000, 8000, ROUND_PREFLOP);
+    assert_eq!(
+        (pf_blend.low_action, pf_blend.high_action),
+        (RAISE_THIRD_POT, RAISE_HALF_POT)
+    );
+    let flop_blend = pseudo_harmonic_action_weights_for_round(900, 1000, 8000, ROUND_FLOP);
+    assert_eq!(
+        (flop_blend.low_action, flop_blend.high_action),
+        (RAISE_HALF_POT, RAISE_POT)
+    );
+    let flop_shove_blend = pseudo_harmonic_action_weights_for_round(1400, 1000, 8000, ROUND_FLOP);
+    assert_eq!(
+        (flop_shove_blend.low_action, flop_shove_blend.high_action),
+        (RAISE_POT, ALL_IN)
+    );
+    let turn_blend = pseudo_harmonic_action_weights_for_round(1200, 1000, 8000, ROUND_TURN);
+    assert_eq!(
+        (turn_blend.low_action, turn_blend.high_action),
+        (RAISE_POT, RAISE_OVERBET)
+    );
+    let river_blend = pseudo_harmonic_action_weights_for_round(2000, 1000, 8000, ROUND_RIVER);
+    assert_eq!(
+        (river_blend.low_action, river_blend.high_action),
+        (RAISE_OVERBET, ALL_IN)
+    );
 
     /* HU Preflop unopened 2.25x / 3.0x / 3.5x BB ladder (and 450 at bb=200) */
     let hu_open_base = ActionMapRequest {
@@ -548,23 +584,23 @@ fn test_pseudo_harmonic_weights_smooth_overbet_interpolation() {
     assert!(b_mid.low_weight > 0.0 && b_mid.low_weight < 1.0);
 
     let b_overbet = pseudo_harmonic_action_weights(1500, 1000, 8000);
-    assert_eq!(b_overbet.low_action, RAISE_HALF_POT);
+    assert_eq!(b_overbet.low_action, RAISE_POT);
     assert_eq!(b_overbet.high_action, ALL_IN);
     assert!(
         b_overbet.low_weight > 0.1 && b_overbet.low_weight < 0.99,
-        "150% pot overbet below allin threshold must smoothly interpolate between RAISE_HALF_POT and ALL_IN, got {b_overbet:?}"
+        "150% pot flop overbet below allin threshold must smoothly interpolate between RAISE_POT and ALL_IN, got {b_overbet:?}"
     );
 
     let b_bigger_overbet = pseudo_harmonic_action_weights(4500, 1000, 8000);
-    assert_eq!(b_bigger_overbet.low_action, RAISE_HALF_POT);
+    assert_eq!(b_bigger_overbet.low_action, RAISE_POT);
     assert_eq!(b_bigger_overbet.high_action, ALL_IN);
     assert!(
         b_bigger_overbet.low_weight < b_overbet.low_weight,
         "Larger overbet must shift weight monotonically toward ALL_IN"
     );
 
-    /* River pseudo-harmonic anchors align 150% pot exactly with RAISE_HALF_POT */
+    /* River pseudo-harmonic anchors align 150% pot exactly with RAISE_OVERBET */
     let b_river_150 = pseudo_harmonic_action_weights_for_round(1500, 1000, 8000, ROUND_RIVER);
-    assert_eq!(b_river_150.low_action, RAISE_HALF_POT);
+    assert_eq!(b_river_150.low_action, RAISE_OVERBET);
     assert_eq!(b_river_150.low_weight, 1.0);
 }

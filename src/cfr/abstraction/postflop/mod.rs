@@ -12,7 +12,7 @@ use crate::game::{
     holdem::{Card, evaluate_7cards, score_category, score_primary_rank},
 };
 
-use super::draws::detect_draws_detailed;
+use super::draws::detect_flush_draw_only;
 use super::texture::{FastBoardSummary, compute_board_summary};
 pub use extended::*;
 use high_card::bucket_high_card_or_draw;
@@ -539,12 +539,18 @@ fn bucket_straight(
         score_category(b_score) == 4 && ((b_score & 0xF) as usize == st_high)
     });
 
-    let mut rank_counts = [0u8; 13];
-    for c in board {
-        rank_counts[c.rank as usize] += 1;
-    }
-    let board_pairs = rank_counts.iter().filter(|&&cnt| cnt == 2).count();
-    let board_trips = rank_counts.iter().any(|&cnt| cnt >= 3);
+    let (board_pairs, board_trips) = if summary.is_paired() {
+        let mut rank_counts = [0u8; 13];
+        for c in board {
+            rank_counts[c.rank as usize] += 1;
+        }
+        (
+            rank_counts.iter().filter(|&&cnt| cnt == 2).count(),
+            rank_counts.iter().any(|&cnt| cnt >= 3),
+        )
+    } else {
+        (0, false)
+    };
 
     if board_trips || board_pairs >= 2 || summary.is_four_fl() {
         40 /* Crushed straight on double-paired/trips or 4-flush board */
@@ -572,12 +578,12 @@ fn bucket_trips_or_set(
     let is_pocket_pair = hole[0].rank == hole[1].rank && hole[0].rank as usize == trips_rank;
     let hole_hit_trips =
         (hole[0].rank as usize == trips_rank) || (hole[1].rank as usize == trips_rank);
-    let draws = detect_draws_detailed(&hole, board);
+    let has_flush_redraw = board.len() < 5 && detect_flush_draw_only(&hole, board).0;
     let dangerous_board = board.len() >= 4 && summary.is_dangerous();
     let four_flush_board = summary.is_four_fl();
 
     if is_pocket_pair {
-        if board.len() < 5 && draws.is_flush_draw {
+        if has_flush_redraw {
             72 /* Monster Set + Flush Redraw */
         } else if four_flush_board {
             50 /* Set on 4-flush board without flush is a bluff-catcher */
@@ -592,7 +598,7 @@ fn bucket_trips_or_set(
         }
     } else if hole_hit_trips {
         let kicker = other_hole_rank(hole, trips_rank);
-        if board.len() < 5 && draws.is_flush_draw {
+        if has_flush_redraw {
             72 /* Trips + Flush Redraw */
         } else if four_flush_board {
             40 /* Trips on 4-flush board without flush */

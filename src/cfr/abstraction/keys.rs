@@ -6,8 +6,8 @@ use super::postflop::postflop_equity_bucket;
 use super::preflop::{preflop_bucket, preflop_bucket_from_name};
 use crate::game::{
     config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
-        ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+        RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
     },
     holdem::{Card, RoundHistory},
 };
@@ -126,6 +126,8 @@ pub fn action_to_char(a: u8) -> char {
         RAISE_MIN => 'r',
         RAISE_THIRD_POT => 't',
         RAISE_HALF_POT => 'h',
+        RAISE_POT => 'p',
+        RAISE_OVERBET => 'o',
         ALL_IN => 'a',
         _ => 'x',
     }
@@ -268,8 +270,8 @@ pub fn get_holdem_infoset_key_with_bucket<H: HistoryActions + ?Sized>(
 #[inline(always)]
 pub fn action_to_char_coarse(a: u8) -> char {
     match a {
-        0 => 'f',
-        1 => 'c',
+        FOLD => 'f',
+        CALL_CHECK => 'c',
         _ => 'r',
     }
 }
@@ -535,6 +537,8 @@ pub fn char_to_action(c: u8) -> Option<u8> {
         b'r' => Some(RAISE_MIN),
         b't' => Some(RAISE_THIRD_POT),
         b'h' => Some(RAISE_HALF_POT),
+        b'p' => Some(RAISE_POT),
+        b'o' => Some(RAISE_OVERBET),
         b'a' => Some(ALL_IN),
         _ => None,
     }

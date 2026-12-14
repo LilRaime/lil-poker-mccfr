@@ -11,14 +11,15 @@ use lil_poker_mccfr::{
             ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, TexasHoldemGame,
-            compute_action_contribution,
+            ALL_IN, CALL_CHECK, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT, TexasHoldemGame, compute_action_contribution,
         },
         leduc::LeducGame,
     },
     sim::{
-        HoldemBenchmarkConfig, HoldemStrategy, OppSpot, OpponentArchetype, SimStats,
-        run_holdem_benchmark_preloaded, sample_archetype_action, sample_opponent_action,
+        EloTournamentConfig, HoldemBenchmarkConfig, HoldemStrategy, OppSpot, OpponentArchetype,
+        SimStats, run_holdem_benchmark_preloaded, run_holdem_elo_tournament,
+        sample_archetype_action, sample_opponent_action,
     },
 };
 use rand::SeedableRng;
@@ -163,13 +164,25 @@ fn test_geometric_street_aware_bet_sizing() {
         "BB (player 1) must act first on Turn"
     );
 
-    /* On Turn: P1 applies RAISE_HALF_POT (polarized 135% pot overbet) */
+    /* On Turn: RAISE_HALF_POT = 75%, RAISE_POT = 100%, RAISE_OVERBET = 135% */
     let turn_pot = game.contributions[0] + game.contributions[1];
-    let turn_g = game.apply_action(RAISE_HALF_POT);
+    let turn_half = game.apply_action(RAISE_HALF_POT);
+    assert_eq!(
+        turn_half.contributions[1] - game.contributions[1],
+        (turn_pot * 3 / 4).max(BIG_BLIND),
+        "Turn RAISE_HALF_POT must be 75% pot"
+    );
+    let turn_pot_bet = game.apply_action(RAISE_POT);
+    assert_eq!(
+        turn_pot_bet.contributions[1] - game.contributions[1],
+        turn_pot.max(BIG_BLIND),
+        "Turn RAISE_POT must be 100% pot"
+    );
+    let turn_g = game.apply_action(RAISE_OVERBET);
     assert_eq!(
         turn_g.contributions[1] - game.contributions[1],
         (turn_pot * 27 / 20).max(BIG_BLIND),
-        "Turn RAISE_HALF_POT must be 135% pot overbet"
+        "Turn RAISE_OVERBET must be 135% pot overbet"
     );
 
     /* P1 and P0 transition to River (round 4) */
@@ -183,13 +196,13 @@ fn test_geometric_street_aware_bet_sizing() {
     );
     let river_pot = game.contributions[0] + game.contributions[1];
 
-    /* On River: P1 applies RAISE_HALF_POT (polarized 150% pot overbet) */
-    let river_g = game.apply_action(RAISE_HALF_POT);
+    /* On River: P1 applies RAISE_OVERBET (polarized 150% pot overbet) */
+    let river_g = game.apply_action(RAISE_OVERBET);
     let river_bet = river_g.contributions[1] - game.contributions[1];
     assert_eq!(
         river_bet,
         (river_pot * 3 / 2).max(BIG_BLIND),
-        "River RAISE_HALF_POT must be 150% pot overbet"
+        "River RAISE_OVERBET must be 150% pot overbet"
     );
 
     /* Preflop 3.5x 3-bet via RAISE_THIRD_POT against 2.25x open (225 -> 787 total) */
@@ -327,8 +340,14 @@ fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
     let short_game = TexasHoldemGame::new_dealt_with_stack(h0, h1, &runout, 1500);
     let (_, pf_name) = preflop_bucket(h0[0], h0[1]);
     let mut strat: HoldemStrategy = HashMap::new();
-    strat.insert(format!("S15|P:{pf_name}/"), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
-    strat.insert(format!("P:{pf_name}/"), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    strat.insert(
+        format!("S15|P:{pf_name}/"),
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    );
+    strat.insert(
+        format!("P:{pf_name}/"),
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
 
     let act_self = sample_opponent_action(
         OpponentArchetype::SelfPlay,
@@ -398,6 +417,40 @@ fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
             "illegal postflop action for {arch:?}"
         );
     }
+
+    /* 8-action street filter & clamped-raise dedup verification */
+    let mut pf_game = TexasHoldemGame::new_dealt_with_stack(h0, h1, &runout, 10_000);
+    let pf_legal = pf_game.legal_actions();
+    assert!(!pf_legal.contains(&RAISE_POT));
+    assert!(!pf_legal.contains(&RAISE_OVERBET));
+    assert!(pf_legal.contains(&RAISE_HALF_POT));
+    assert!(!pf_legal.contains(&ALL_IN));
+
+    pf_game = pf_game.apply_action(CALL_CHECK);
+    pf_game = pf_game.apply_action(CALL_CHECK);
+    let flop_legal = pf_game.legal_actions();
+    assert!(flop_legal.contains(&RAISE_POT));
+    assert!(!flop_legal.contains(&RAISE_OVERBET));
+
+    pf_game = pf_game.apply_action(CALL_CHECK);
+    pf_game = pf_game.apply_action(CALL_CHECK);
+    let turn_legal = pf_game.legal_actions();
+    assert!(turn_legal.contains(&RAISE_POT));
+    assert!(turn_legal.contains(&RAISE_OVERBET));
+
+    /* After a turn bet (raises == 1), RAISE_POT stays legal while RAISE_OVERBET is filtered out */
+    pf_game = pf_game.apply_action(RAISE_MIN);
+    let turn_vs_bet = pf_game.legal_actions();
+    assert!(turn_vs_bet.contains(&RAISE_POT));
+    assert!(!turn_vs_bet.contains(&RAISE_OVERBET));
+
+    /* Tiny stack (2.0 BB): clamped non-allin raises strictly above contribution must dedup into ALL_IN only */
+    let short_legal = TexasHoldemGame::new_dealt_with_stack(h0, h1, &runout, 200).legal_actions();
+    let short_raises: Vec<u8> = short_legal
+        .into_iter()
+        .filter(|&a| a >= RAISE_MIN)
+        .collect();
+    assert_eq!(short_raises, vec![ALL_IN]);
 }
 
 #[test]
@@ -496,4 +549,100 @@ fn test_leduc_showdown_returns_and_sim_stats_metrics_and_preloaded_benchmark() {
     );
     assert_eq!(res2.deal_net_chips, res.deal_net_chips);
     assert!((res2.win_rate_bb100 - res.win_rate_bb100).abs() < 1e-12);
+}
+
+#[test]
+fn test_elo_tournament_is_order_invariant_and_self_symmetric() {
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    let file_a = TempFileGuard(dir.join(format!("lil_poker_elo_a_{pid}.json")));
+    let file_b = TempFileGuard(dir.join(format!("lil_poker_elo_b_{pid}.json")));
+    std::fs::write(
+        &file_a.0,
+        r#"{"P:AA/":[0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0],"P:KK/":[0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0],"P:AKo/":[0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0]}"#,
+    )
+    .expect("write temp strategy A");
+    std::fs::write(
+        &file_b.0,
+        r#"{"P:AA/":[0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0],"P:KK/":[0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0],"P:AKo/":[0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0]}"#,
+    )
+    .expect("write temp strategy B");
+
+    let path_a = file_a.0.to_string_lossy().to_string();
+    let path_b = file_b.0.to_string_lossy().to_string();
+
+    /* Self-match must be exactly zero-edge and 1500.0 Elo for both entries */
+    let self_entries = run_holdem_elo_tournament(&EloTournamentConfig {
+        model_paths: &[path_a.clone(), path_a.clone()],
+        deals_per_pair: 8,
+        exploit_factor: 0.0,
+        base_seed: Some(42),
+        quiet: true,
+        ..Default::default()
+    });
+    assert_eq!(self_entries.len(), 2);
+    for entry in &self_entries {
+        assert!(
+            entry.avg_bb100.abs() < 1e-12,
+            "expected zero self-play edge, got {}",
+            entry.avg_bb100
+        );
+        assert!(
+            (entry.rating - 1500.0).abs() < 1e-9,
+            "expected 1500.0 self-play Elo, got {}",
+            entry.rating
+        );
+    }
+
+    /* Order [A, B] vs [B, A] must yield identical ratings and edges per model path */
+    let ab_paths = [path_a.clone(), path_b.clone()];
+    let ba_paths = [path_b.clone(), path_a.clone()];
+    let entries_ab = run_holdem_elo_tournament(&EloTournamentConfig {
+        model_paths: &ab_paths,
+        deals_per_pair: 8,
+        exploit_factor: 0.0,
+        base_seed: Some(42),
+        quiet: true,
+        ..Default::default()
+    });
+    let entries_ba = run_holdem_elo_tournament(&EloTournamentConfig {
+        model_paths: &ba_paths,
+        deals_per_pair: 8,
+        exploit_factor: 0.0,
+        base_seed: Some(42),
+        quiet: true,
+        ..Default::default()
+    });
+    assert_eq!(entries_ab.len(), 2);
+    assert_eq!(entries_ba.len(), 2);
+
+    for p in [&path_a, &path_b] {
+        let e1 = entries_ab
+            .iter()
+            .find(|e| &e.path == p)
+            .expect("missing model in [A, B]");
+        let e2 = entries_ba
+            .iter()
+            .find(|e| &e.path == p)
+            .expect("missing model in [B, A]");
+        assert!(
+            (e1.avg_bb100 - e2.avg_bb100).abs() < 1e-12,
+            "order mismatch avg_bb100 for {p}: {} vs {}",
+            e1.avg_bb100,
+            e2.avg_bb100
+        );
+        assert!(
+            (e1.rating - e2.rating).abs() < 1e-9,
+            "order mismatch rating for {p}: {} vs {}",
+            e1.rating,
+            e2.rating
+        );
+    }
 }

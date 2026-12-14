@@ -18,7 +18,7 @@ use lil_poker_mccfr::{
         ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, Street,
     },
     sim::{
-        COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, dequantize_probs,
+        COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStrategy, dequantize_probs,
         estimate_strategy_ram_mb, resolve_holdem_strategy_path,
     },
 };
@@ -55,8 +55,10 @@ fn action_name(idx: usize) -> &'static str {
         Some(HoldemAction::Fold) => "Fold",
         Some(HoldemAction::CallCheck) => "Check/Call",
         Some(HoldemAction::RaiseMin) => "Raise Min",
-        Some(HoldemAction::RaiseThirdPot) => "Raise 33%",
-        Some(HoldemAction::RaiseHalfPot) => "Raise 50-75%",
+        Some(HoldemAction::RaiseThirdPot) => "Raise 50%",
+        Some(HoldemAction::RaiseHalfPot) => "Raise 75%",
+        Some(HoldemAction::RaisePot) => "Raise Pot",
+        Some(HoldemAction::RaiseOverbet) => "Raise OB",
         Some(HoldemAction::AllIn) => "All-In",
         None => "Other",
     }
@@ -354,9 +356,15 @@ fn print_stack_and_texture_distribution(summary: &ModelSummary, total_infosets: 
 
 fn print_action_distributions(stats: &[StreetStats; 4]) {
     println!("Average Action Distributions by Street:");
-    println!("+----------+--------+------------+-----------+-----------+------------+--------+");
-    println!("| Street   |   Fold | Check/Call | Raise Min | Raise 33% | Raise 50%+ | All-In |");
-    println!("+----------+--------+------------+-----------+-----------+------------+--------+");
+    println!(
+        "+----------+--------+------------+-----------+-----------+-----------+-----------+----------+--------+"
+    );
+    println!(
+        "| Street   |   Fold | Check/Call | Raise Min | Raise 50% | Raise 75% | Raise Pot | Raise OB | All-In |"
+    );
+    println!(
+        "+----------+--------+------------+-----------+-----------+-----------+-----------+----------+--------+"
+    );
     for s in 1..=4 {
         let st = &stats[(s - 1) as usize];
         let n = st.count.max(1) as f64;
@@ -365,19 +373,25 @@ fn print_action_distributions(stats: &[StreetStats; 4]) {
         let r_min = (st.action_sums[HoldemAction::RaiseMin.as_usize()] / n) * 100.0;
         let r_3rd = (st.action_sums[HoldemAction::RaiseThirdPot.as_usize()] / n) * 100.0;
         let r_half = (st.action_sums[HoldemAction::RaiseHalfPot.as_usize()] / n) * 100.0;
+        let r_pot = (st.action_sums[HoldemAction::RaisePot.as_usize()] / n) * 100.0;
+        let r_ob = (st.action_sums[HoldemAction::RaiseOverbet.as_usize()] / n) * 100.0;
         let r_allin = (st.action_sums[HoldemAction::AllIn.as_usize()] / n) * 100.0;
         println!(
-            "| {:<8} | {:>5.1}% | {:>9.1}% | {:>8.1}% | {:>8.1}% | {:>9.1}% | {:>5.1}% |",
+            "| {:<8} | {:>5.1}% | {:>9.1}% | {:>8.1}% | {:>8.1}% | {:>8.1}% | {:>8.1}% | {:>7.1}% | {:>5.1}% |",
             street_name(s),
             f,
             c,
             r_min,
             r_3rd,
             r_half,
+            r_pot,
+            r_ob,
             r_allin
         );
     }
-    println!("+----------+--------+------------+-----------+-----------+------------+--------+\n");
+    println!(
+        "+----------+--------+------------+-----------+-----------+-----------+-----------+----------+--------+\n"
+    );
 }
 
 fn print_pattern_matches(pattern: &str, matches: &mut [(&String, &Vec<f64>)], limit: usize) {
@@ -409,7 +423,8 @@ fn has_cbin_header(path: &Path) -> bool {
         return false;
     };
     let mut magic = [0u8; 8];
-    f.read_exact(&mut magic).is_ok() && (&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2)
+    f.read_exact(&mut magic).is_ok()
+        && (&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3)
 }
 
 fn analyze_compact_model(

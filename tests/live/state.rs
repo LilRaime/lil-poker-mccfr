@@ -6,7 +6,10 @@ use lil_poker_mccfr::{
     },
     game::{
         config::{RAISE_MIN, STACK_SIZE},
-        holdem::{CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, RAISE_THIRD_POT, Rank, RoundHistory},
+        holdem::{
+            CALL_CHECK, NUM_ROUNDS, RAISE_HALF_POT, RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT,
+            Rank, RoundHistory,
+        },
     },
     live::{
         EmergencyFallbackRequest, LiveDecisionRequest, LiveRoundTracker, LiveTableTracker,
@@ -136,7 +139,7 @@ fn test_live_street_transition_closes_preflop_for_rich_keys() {
     assert!(rich_key.starts_with("P:rc|F:B"), "Flop key: {rich_key}");
 
     let mut strat_map: HashMap<String, Vec<f64>> = HashMap::new();
-    strat_map.insert(rich_key, vec![0.0, 0.4, 0.3, 0.2, 0.1, 0.0]);
+    strat_map.insert(rich_key, vec![0.0, 0.4, 0.3, 0.2, 0.1, 0.0, 0.0, 0.0]);
     let found =
         lookup_strategy_hierarchical(|k| strat_map.get(k), &h, &b, 2, &tracker.live_history);
     assert!(found.is_some());
@@ -157,11 +160,19 @@ fn test_live_street_transition_closes_preflop_for_rich_keys() {
     rt.reset_hand(99);
     assert_eq!(rt.update_street(5), 3); /* River */
     rt.record_bot_action_with_bet("bet", 333, 1000, 0);
+    rt.record_bot_action_with_bet("bet", 550, 1000, 0);
     rt.record_bot_action_with_bet("bet", 750, 1000, 0);
+    rt.record_bot_action_with_bet("bet", 1000, 1000, 0);
     rt.record_bot_action_with_bet("bet", 1500, 1000, 0);
     assert_eq!(
         rt.live_history[3].as_slice(),
-        &[RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT]
+        &[
+            RAISE_MIN,
+            RAISE_THIRD_POT,
+            RAISE_HALF_POT,
+            RAISE_POT,
+            RAISE_OVERBET,
+        ]
     );
 }
 

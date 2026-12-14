@@ -11,22 +11,22 @@ use std::fmt::Write as FmtWrite;
 use crate::{
     cfr::{
         abstraction::{
-            FNV_OFFSET_BASIS, FastBoardSummary, action_to_char, append_texture_to_key,
-            compute_board_summary, fnv1a_combine, mix_stack_prefix_hash, mix_texture_hash,
+            FNV_OFFSET_BASIS, FastBoardSummary, PREFLOP_NAMES, action_to_char,
+            compute_board_summary, fnv1a_combine, mix_texture_hash,
             postflop_equity_bucket_with_summary, postflop_extended_bucket_with_summary,
             preflop_bucket, stack_depth_prefix, stack_depth_prefix_four_tier,
         },
-        flat_table::PF_SEQ_CACHE_STRIDE,
-        node::SCALE_F64,
+        flat_table::{FLAT_REGRET_SCALE, PF_SEQ_CACHE_STRIDE},
     },
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, MAX_ROUND_ACTIONS,
-            NUM_PREFLOP_BUCKETS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND,
+            NUM_PREFLOP_BUCKETS, RAISE_HALF_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
+            ROUND_TURN, SMALL_BLIND,
         },
         holdem::{
-            ALL_52_CARDS, Card, compute_action_contribution, evaluate_7cards,
-            fill_legal_actions_buf, is_betting_round_over,
+            ALL_52_CARDS, Card, LegalActionsQuery, compute_action_contribution, evaluate_7cards,
+            fill_legal_actions_buf_with_contribs,
         },
     },
 };
@@ -66,7 +66,17 @@ impl StackTag {
 
     #[inline(always)]
     pub(crate) fn mix_hash(self, hash: u64) -> u64 {
-        mix_stack_prefix_hash(hash, self.prefix_str())
+        let [b0, b1, b2, b3] = match self {
+            Self::Deep => return hash,
+            Self::S15 => *b"S15|",
+            Self::S25 => *b"S25|",
+            Self::S30 => *b"S30|",
+            Self::S45 => *b"S45|",
+        };
+        let mut h = fnv1a_combine(hash, b0);
+        h = fnv1a_combine(h, b1);
+        h = fnv1a_combine(h, b2);
+        fnv1a_combine(h, b3)
     }
 
     #[inline(always)]
@@ -135,10 +145,11 @@ pub(crate) struct EpisodeCtx {
     pub(crate) hole: [[Card; 2]; 2],
     pub(crate) runout: [Card; 5],
     pub(crate) pf_bucket: [u8; 2],
-    pub(crate) pf_name: [&'static str; 2],
     postflop: [[Cell<u8>; 2]; 3],
     river_scores: [Cell<u64>; 2],
     board_summaries: [Cell<FastBoardSummary>; 3],
+    flop_tex: Cell<u8>,
+    turn_tex: Cell<u8>,
     sd_outcome: Cell<i8>,
     pub(crate) stack_size: i32,
     pub(crate) stack_floor_scaled: i64,
@@ -157,8 +168,8 @@ impl EpisodeCtx {
     ) -> Self {
         let eff_stack = stack_size.max(BIG_BLIND * 2);
         let stack_floor = (eff_stack as f64 * 0.06).max(90.0);
-        let (pf0, n0) = preflop_bucket(hole[0][0], hole[0][1]);
-        let (pf1, n1) = preflop_bucket(hole[1][0], hole[1][1]);
+        let (pf0, _) = preflop_bucket(hole[0][0], hole[0][1]);
+        let (pf1, _) = preflop_bucket(hole[1][0], hole[1][1]);
         let is_wet_flop = runout[0].suit == runout[1].suit
             || runout[0].suit == runout[2].suit
             || runout[1].suit == runout[2].suit;
@@ -171,7 +182,6 @@ impl EpisodeCtx {
             hole,
             runout,
             pf_bucket: [pf0 as u8, pf1 as u8],
-            pf_name: [n0, n1],
             postflop: [
                 [Cell::new(u8::MAX), Cell::new(u8::MAX)],
                 [Cell::new(u8::MAX), Cell::new(u8::MAX)],
@@ -183,13 +193,20 @@ impl EpisodeCtx {
                 Cell::new(FastBoardSummary::EMPTY),
                 Cell::new(FastBoardSummary::EMPTY),
             ],
+            flop_tex: Cell::new(0),
+            turn_tex: Cell::new(0),
             sd_outcome: Cell::new(i8::MIN),
             stack_size: eff_stack,
-            stack_floor_scaled: (stack_floor * SCALE_F64) as i64,
+            stack_floor_scaled: (stack_floor * FLAT_REGRET_SCALE) as i64,
             stack_tag,
             is_wet_flop,
             extended_buckets: extended_abstraction,
         }
+    }
+
+    #[inline(always)]
+    pub(crate) fn pf_name(&self, player: usize) -> &'static str {
+        PREFLOP_NAMES[usize::from(self.pf_bucket[player])]
     }
 
     #[inline(always)]
@@ -261,14 +278,28 @@ impl EpisodeCtx {
 
     #[inline(always)]
     pub(crate) fn get_flop_texture(&self) -> char {
-        self.get_board_summary(ROUND_FLOP)
-            .compact_flop_texture_char()
+        let c = self.flop_tex.get();
+        if c != 0 {
+            return c as char;
+        }
+        let tex = self
+            .get_board_summary(ROUND_FLOP)
+            .compact_flop_texture_char();
+        self.flop_tex.set(tex as u8);
+        tex
     }
 
     #[inline(always)]
     pub(crate) fn get_turn_texture(&self) -> char {
-        self.get_board_summary(ROUND_TURN)
-            .compact_turn_texture_char()
+        let c = self.turn_tex.get();
+        if c != 0 {
+            return c as char;
+        }
+        let tex = self
+            .get_board_summary(ROUND_TURN)
+            .compact_turn_texture_char();
+        self.turn_tex.set(tex as u8);
+        tex
     }
 
     #[inline(always)]
@@ -374,13 +405,40 @@ impl TrainState {
 
     #[inline(always)]
     pub fn legal_actions_buf(&self, stack_cap: i32, out: &mut [u8; HOLDEM_NUM_ACTIONS]) -> usize {
-        fill_legal_actions_buf(
-            self.contributions,
-            self.current_player as usize,
-            self.round,
-            self.raises_this_round,
-            stack_cap,
-            out,
+        self.legal_actions_buf_for_board(stack_cap, false, out)
+    }
+
+    /** Computes legal Hold'em actions respecting exact flop wetness sizing and stack-cap dedup. */
+    #[inline(always)]
+    pub fn legal_actions_buf_for_board(
+        &self,
+        stack_cap: i32,
+        is_wet_flop: bool,
+        out: &mut [u8; HOLDEM_NUM_ACTIONS],
+    ) -> usize {
+        let mut dummy_contribs = [0i32; HOLDEM_NUM_ACTIONS];
+        self.legal_actions_with_contribs(stack_cap, is_wet_flop, out, &mut dummy_contribs)
+    }
+
+    #[inline(always)]
+    pub(crate) fn legal_actions_with_contribs(
+        &self,
+        stack_cap: i32,
+        is_wet_flop: bool,
+        out_acts: &mut [u8; HOLDEM_NUM_ACTIONS],
+        out_contribs: &mut [i32; HOLDEM_NUM_ACTIONS],
+    ) -> usize {
+        fill_legal_actions_buf_with_contribs(
+            &LegalActionsQuery {
+                contributions: self.contributions,
+                current_player: self.current_player as usize,
+                round: self.round,
+                raises_this_round: self.raises_this_round,
+                stack_cap,
+                is_wet_flop,
+            },
+            out_acts,
+            out_contribs,
         )
     }
 
@@ -451,11 +509,11 @@ impl TrainState {
         rich_history: bool,
     ) -> String {
         let stack_prefix = stack_tag.prefix_str();
-        let mut out = String::with_capacity(36);
+        let mut out = String::with_capacity(40);
+        out.push_str(stack_prefix);
         if self.round == ROUND_PREFLOP {
             out.push_str("P:");
             out.push_str(pf_name);
-            out.push('/');
         } else if !rich_history || self.round == ROUND_RIVER {
             let round_code = match self.round {
                 ROUND_FLOP => "F:B",
@@ -468,7 +526,6 @@ impl TrainState {
                 out.push('0');
             }
             let _ = write!(out, "{bucket}");
-            out.push('/');
         } else {
             if self.pf_len > 0 {
                 out.push_str("P:");
@@ -490,27 +547,23 @@ impl TrainState {
                 out.push('0');
             }
             let _ = write!(out, "{bucket}");
-            out.push('/');
         }
+        if let Some(tc) = tex_char {
+            out.push(tc);
+        }
+        out.push('/');
         for &a in &self.cur_acts[..self.cur_len as usize] {
             out.push(action_to_char(a));
         }
-        if let Some(tc) = tex_char {
-            out = append_texture_to_key(&out, tc);
-        }
-        if stack_prefix.is_empty() {
-            out
-        } else {
-            format!("{stack_prefix}{out}")
-        }
+        out
     }
 
     #[inline(always)]
-    pub fn step(
+    pub(crate) fn step_with_contrib(
         &self,
         action: u8,
+        new_contrib: i32,
         stack_cap: i32,
-        is_wet_flop: bool,
         rich_history: bool,
     ) -> StepResult {
         let curr = self.current_player as usize;
@@ -523,24 +576,22 @@ impl TrainState {
 
         let mut next = *self;
         let opp = 1 - curr;
-        let (new_contrib, raised) = compute_action_contribution(
-            action,
-            next.contributions,
-            curr,
-            next.round,
-            next.raises_this_round,
-            stack_cap,
-            is_wet_flop,
-        );
         next.contributions[curr] = new_contrib;
-        if raised {
+        if action >= crate::game::config::RAISE_MIN {
             next.raises_this_round += 1;
         }
 
         let idx = next.cur_len as usize;
         if next.round == ROUND_PREFLOP {
-            if idx < 4 && (CALL_CHECK..=ALL_IN).contains(&action) && next.pf_seq != u16::MAX {
-                next.pf_seq = next.pf_seq * 5 + u16::from(action);
+            let pf_digit = if action == ALL_IN {
+                5u16
+            } else if (CALL_CHECK..=RAISE_HALF_POT).contains(&action) {
+                u16::from(action)
+            } else {
+                0
+            };
+            if idx < 4 && pf_digit > 0 && next.pf_seq != u16::MAX {
+                next.pf_seq = next.pf_seq * 5 + pf_digit;
             } else {
                 next.pf_seq = u16::MAX;
             }
@@ -550,7 +601,7 @@ impl TrainState {
             next.cur_len += 1;
         }
         let n = next.cur_len as usize;
-        let round_over = is_betting_round_over(&next.cur_acts[..n]);
+        let round_over = action == CALL_CHECK && n >= 2;
 
         if round_over {
             if (next.contributions[0] >= stack_cap && next.contributions[1] >= stack_cap)
@@ -589,5 +640,33 @@ impl TrainState {
         }
 
         StepResult::Continue(next)
+    }
+
+    #[inline(always)]
+    pub fn step(
+        &self,
+        action: u8,
+        stack_cap: i32,
+        is_wet_flop: bool,
+        rich_history: bool,
+    ) -> StepResult {
+        if action == FOLD {
+            let curr = self.current_player as usize;
+            return StepResult::FoldWin {
+                loser_contrib: self.contributions[curr],
+                loser: curr,
+            };
+        }
+        let curr = self.current_player as usize;
+        let (new_contrib, _) = compute_action_contribution(
+            action,
+            self.contributions,
+            curr,
+            self.round,
+            self.raises_this_round,
+            stack_cap,
+            is_wet_flop,
+        );
+        self.step_with_contrib(action, new_contrib, stack_cap, rich_history)
     }
 }

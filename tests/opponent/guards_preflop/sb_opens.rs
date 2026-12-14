@@ -1,5 +1,5 @@
 use super::{pf_bucket, raise_count};
-use crate::opponent::{LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, Spot};
+use crate::opponent::{LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, Spot, probs6};
 use lil_poker_mccfr::{
     cfr::{OpponentTracker, ShortStackRequest},
     game::{
@@ -12,7 +12,7 @@ use rand::rngs::SmallRng;
 
 #[test]
 fn test_preflop_button_steal_requires_unraised_pot() {
-    let raw_probs = [0.98, 0.0, 0.02, 0.0, 0.0, 0.0];
+    let raw_probs = probs6([0.98, 0.0, 0.02, 0.0, 0.0, 0.0]);
     let legal = [FOLD, CALL_CHECK, RAISE_MIN];
     let cases = [
         (
@@ -42,10 +42,10 @@ fn test_preflop_button_steal_requires_unraised_pot() {
 
 #[test]
 fn test_deep_99_no_open_jam_and_sb_tier5_open_raise() {
-    let jam_heavy = [0.0, 0.05, 0.15, 0.10, 0.10, 0.60];
-    let limp_heavy = [0.10, 0.70, 0.20, 0.0, 0.0, 0.0];
-    let mixed_half: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.55, 0.05, 0.10, 0.25, 0.0];
-    let fold_biased: [f64; HOLDEM_NUM_ACTIONS] = [0.65, 0.20, 0.15, 0.0, 0.0, 0.0];
+    let jam_heavy = probs6([0.0, 0.05, 0.15, 0.10, 0.10, 0.60]);
+    let limp_heavy = probs6([0.10, 0.70, 0.20, 0.0, 0.0, 0.0]);
+    let mixed_half: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.55, 0.05, 0.10, 0.25, 0.0]);
+    let fold_biased: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.65, 0.20, 0.15, 0.0, 0.0, 0.0]);
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(777);
 
@@ -123,7 +123,7 @@ fn test_deep_99_no_open_jam_and_sb_tier5_open_raise() {
 #[test]
 fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
     let legal_sb = [FOLD, CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT, ALL_IN];
-    let limp_mixed: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.70, 0.20, 0.0, 0.0, 0.0];
+    let limp_mixed: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.70, 0.20, 0.0, 0.0, 0.0]);
     let mut hyper_agg = OpponentTracker::new();
     for i in 0..15 {
         hyper_agg.record_action(if i < 12 { RAISE_MIN } else { CALL_CHECK }, true);
@@ -201,7 +201,7 @@ fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
 
 #[test]
 fn test_tight_bb_fold_to_steal_opens_sb_and_short_commit_no_flat() {
-    let limp_heavy = [0.0, 0.90, 0.10, 0.0, 0.0, 0.0];
+    let limp_heavy = probs6([0.0, 0.90, 0.10, 0.0, 0.0, 0.0]);
     let mut rng = SmallRng::seed_from_u64(20_261_125);
 
     /* 1. Aggressive postflop opponent who over-folds BB (<= 42% BB VPIP) must not trigger SB hyper-aggressor folds */
@@ -287,7 +287,7 @@ fn test_tight_bb_fold_to_steal_opens_sb_and_short_commit_no_flat() {
 fn test_multiway_seat_position_preflop_discipline() {
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(424_201);
-    let open_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.85, 0.0, 0.0, 0.0];
+    let open_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.85, 0.0, 0.0, 0.0]);
     let base = Spot::preflop("Qs Ts")
         .active(5)
         .pot(BIG_BLIND, BIG_BLIND + SMALL_BLIND)
@@ -334,7 +334,7 @@ fn test_aggressive_hu_solver_sb_tier6_opens_and_bb_mid_pair_3bets() {
     );
 
     let mut rng = SmallRng::seed_from_u64(20_261_203);
-    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.90, 0.05, 0.05, 0.0, 0.0];
+    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.90, 0.05, 0.05, 0.0, 0.0]);
     for hand in ["Ks 4s", "Qh 5h", "Ad 3s"] {
         let raises = raise_count(
             &Spot::preflop(hand)
@@ -367,7 +367,7 @@ fn test_aggressive_hu_solver_sb_tier6_opens_and_bb_mid_pair_3bets() {
 
     /* 3. HU BB mid pair (88) facing a 2 BB min-open must preserve blueprint 3-bet */
     let neutral = OpponentTracker::new();
-    let three_bet_probs: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.90, 0.05, 0.0, 0.0];
+    let three_bet_probs: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.90, 0.05, 0.0, 0.0]);
     let counts_88 = Spot::preflop("8h 8s")
         .pot(200, 600)
         .stacks(200, 6_280)
@@ -408,7 +408,7 @@ fn test_soft_passive_bb_tier7_steals_and_polarized_bb_3bet() {
         prof.is_soft_passive_bb && !prof.is_tight_passive_bb,
         "Expected is_soft_passive_bb=true, got {prof:?}"
     );
-    let fold_heavy_sb: [f64; HOLDEM_NUM_ACTIONS] = [0.85, 0.10, 0.05, 0.0, 0.0, 0.0];
+    let fold_heavy_sb: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.85, 0.10, 0.05, 0.0, 0.0, 0.0]);
     let steals_k3o = raise_count(
         &Spot::preflop("Kd 3c")
             .pot(50, 150)
@@ -451,7 +451,7 @@ fn test_soft_passive_bb_tier7_steals_and_polarized_bb_3bet() {
         wide_sb.record_preflop_positional(true, opens, opens);
         wide_sb.end_hand();
     }
-    let flat_heavy_bb: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.85, 0.05, 0.05, 0.0, 0.0];
+    let flat_heavy_bb: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.85, 0.05, 0.05, 0.0, 0.0]);
     let counts_a4s = Spot::preflop("As 4s")
         .pot(150, 350)
         .stacks(100, 9_500)

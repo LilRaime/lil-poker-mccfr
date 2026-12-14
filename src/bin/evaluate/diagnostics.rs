@@ -207,7 +207,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
 fn print_convergence_row(report: &SubgameExploitabilityReport) {
     let p = report.root_probs;
     println!(
-        "  iters={:<4} | root_ev={:+7.1} | br_ev={:+7.1} | regret={:.3} BB | time={:6.2} ms | probs=[F:{:.2} C:{:.2} r1:{:.2} r2:{:.2} r3:{:.2} A:{:.2}]",
+        "  iters={:<4} | root_ev={:+7.1} | br_ev={:+7.1} | regret={:.3} BB | time={:6.2} ms | probs=[F:{:.2} C:{:.2} r1:{:.2} r2:{:.2} r3:{:.2} P:{:.2} O:{:.2} A:{:.2}]",
         report.iterations,
         report.root_ev_chips,
         report.best_response_ev_chips,
@@ -219,6 +219,8 @@ fn print_convergence_row(report: &SubgameExploitabilityReport) {
         p[3],
         p[4],
         p[5],
+        p[6],
+        p[7],
     );
 }
 

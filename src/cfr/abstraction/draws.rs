@@ -51,7 +51,7 @@ const fn build_gutshot_lut() -> [u16; 8192] {
 static OESD_WIN_LUT: [u16; 8192] = build_oesd_lut();
 static GUTSHOT_WIN_LUT: [u16; 8192] = build_gutshot_lut();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DrawInfo {
     pub is_flush_draw: bool,
     pub is_nut_flush_draw: bool,
@@ -60,29 +60,12 @@ pub struct DrawInfo {
 }
 
 #[inline(always)]
-pub fn detect_draws_detailed(hole: &[Card; NUM_HOLE_CARDS], board: &[Card]) -> DrawInfo {
-    let board_len = board.len();
-    if board_len >= NUM_COMMUNITY_CARDS {
-        return DrawInfo {
-            is_flush_draw: false,
-            is_nut_flush_draw: false,
-            is_straight_draw: false,
-            is_gutshot: false,
-        };
-    }
-
-    let mut board_suit_counts = [0u8; NUM_SUITS];
-    let mut board_mask = 0u16;
-    let mut ace_suit_mask = 0u8;
-    for &b in board {
-        let s = b.suit as usize;
-        board_suit_counts[s] += 1;
-        board_mask |= 1u16 << (b.rank as usize);
-        if b.rank == Rank::Ace {
-            ace_suit_mask |= 1u8 << s;
-        }
-    }
-
+fn eval_flush_draw(
+    hole: &[Card; NUM_HOLE_CARDS],
+    board_len: usize,
+    board_suit_counts: &[u8; NUM_SUITS],
+    ace_suit_mask: u8,
+) -> (bool, bool) {
     let h0_r = hole[0].rank as usize;
     let h1_r = hole[1].rank as usize;
     let h0_s = hole[0].suit as usize;
@@ -115,8 +98,54 @@ pub fn detect_draws_detailed(hole: &[Card; NUM_HOLE_CARDS], board: &[Card]) -> D
             }
         }
     }
+    (is_flush_draw, is_nut_flush_draw)
+}
 
-    let hole_mask = (1u16 << h0_r) | (1u16 << h1_r);
+/** Fast flush-draw-only helper skipping straight/gutshot LUT scans on flop and turn. */
+#[inline(always)]
+pub(crate) fn detect_flush_draw_only(
+    hole: &[Card; NUM_HOLE_CARDS],
+    board: &[Card],
+) -> (bool, bool) {
+    let board_len = board.len();
+    if board_len >= NUM_COMMUNITY_CARDS {
+        return (false, false);
+    }
+    let mut board_suit_counts = [0u8; NUM_SUITS];
+    let mut ace_suit_mask = 0u8;
+    for &b in board {
+        let s = b.suit as usize;
+        board_suit_counts[s] += 1;
+        if b.rank == Rank::Ace {
+            ace_suit_mask |= 1u8 << s;
+        }
+    }
+    eval_flush_draw(hole, board_len, &board_suit_counts, ace_suit_mask)
+}
+
+#[inline(always)]
+pub fn detect_draws_detailed(hole: &[Card; NUM_HOLE_CARDS], board: &[Card]) -> DrawInfo {
+    let board_len = board.len();
+    if board_len >= NUM_COMMUNITY_CARDS {
+        return DrawInfo::default();
+    }
+
+    let mut board_suit_counts = [0u8; NUM_SUITS];
+    let mut board_mask = 0u16;
+    let mut ace_suit_mask = 0u8;
+    for &b in board {
+        let s = b.suit as usize;
+        board_suit_counts[s] += 1;
+        board_mask |= 1u16 << (b.rank as usize);
+        if b.rank == Rank::Ace {
+            ace_suit_mask |= 1u8 << s;
+        }
+    }
+
+    let (is_flush_draw, is_nut_flush_draw) =
+        eval_flush_draw(hole, board_len, &board_suit_counts, ace_suit_mask);
+
+    let hole_mask = (1u16 << (hole[0].rank as usize)) | (1u16 << (hole[1].rank as usize));
     let hole_only = hole_mask & !board_mask;
     let ranks_mask = board_mask | hole_mask;
 

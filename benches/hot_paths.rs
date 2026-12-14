@@ -115,7 +115,7 @@ fn main() {
     let mut strat_map: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::with_capacity(8192);
     let mut keys: Vec<String> = Vec::with_capacity(8192);
     let mut hashes: Vec<u64> = Vec::with_capacity(8192);
-    let act_tokens = ["c", "r", "t", "h", "a", "f"];
+    let act_tokens = ["c", "r", "t", "h", "p", "o", "a", "f"];
     for i in 0..8192usize {
         let bucket = i % 88;
         let p1 = act_tokens[(i / 88) % act_tokens.len()];
@@ -124,7 +124,7 @@ fn main() {
         let key = format!("P:{p1}{p2}|F:B{bucket}/{a}");
         hashes.push(hash_from_infoset_key_str(&key));
         keys.push(key.clone());
-        strat_map.insert(key, [0.1, 0.5, 0.2, 0.1, 0.05, 0.05]);
+        strat_map.insert(key, [0.1, 0.4, 0.15, 0.1, 0.1, 0.08, 0.04, 0.03]);
     }
     let compact = CompactStrategy::from_string_map(&strat_map);
 
@@ -147,8 +147,8 @@ fn main() {
     for (h, k) in hashes.iter().zip(keys.iter()) {
         black_box(flat_table.get_or_insert(*h, || k.clone()));
     }
-    let explored = [true, true, true, false, true, false];
-    let action_utils = [0.0f64, 14.5, 9.2, 0.0, 18.0, 0.0];
+    let explored = [true, true, true, false, true, false, false, false];
+    let action_utils = [0.0f64, 14.5, 9.2, 0.0, 18.0, 0.0, 0.0, 0.0];
     let mut flat_probs = [0.0f64; HOLDEM_NUM_ACTIONS];
     let mut raw_regrets = [0i64; HOLDEM_NUM_ACTIONS];
     let mut f_idx = 0usize;

@@ -8,7 +8,8 @@ use crate::{
     game::{
         config::{
             ALL_IN, ALLIN_GUARD_BB_MULT, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
+            ROUND_TURN,
         },
         holdem::{Card, Rank, Suit},
     },
@@ -274,7 +275,7 @@ impl LegalActions {
     }
 }
 
-/** Map CFR Action Index (0: FOLD, 1: CALL/CHECK, 2: `RAISE_MIN`, 3: `RAISE_THIRD_POT`, 4: `RAISE_HALF_POT`, 5: `ALL_IN`) to server legal string */
+/** Map CFR Action Index (`0: FOLD`, `1: CALL/CHECK`, `2: RAISE_MIN`, `3: RAISE_THIRD_POT`, `4: RAISE_HALF_POT`, `5: RAISE_POT`, `6: RAISE_OVERBET`, `7: ALL_IN`) to server legal string */
 pub fn map_action_index(req: &ActionMapRequest<'_>) -> Option<(String, i32)> {
     let mut ctx = *req;
     if ctx.table_bb <= 0 {
@@ -285,7 +286,7 @@ pub fn map_action_index(req: &ActionMapRequest<'_>) -> Option<(String, i32)> {
     match req.action_idx as u8 {
         FOLD => map_fold_action(&ctx, legal),
         CALL_CHECK => map_call_check_action(&ctx, legal),
-        RAISE_MIN..=RAISE_HALF_POT => map_raise_action(req.action_idx as u8, &ctx, legal),
+        RAISE_MIN..=RAISE_OVERBET => map_raise_action(req.action_idx as u8, &ctx, legal),
         ALL_IN => map_allin_action(&ctx, legal),
         _ => None,
     }
@@ -412,22 +413,28 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
 
     let pot_with_call = c.pot + c.to_call;
     let inc = match idx {
-        RAISE_HALF_POT => {
+        RAISE_OVERBET => {
             if c.round == ROUND_RIVER {
                 (pot_with_call * 3 / 2).max(bb)
             } else if c.round == ROUND_TURN {
                 (pot_with_call * 27 / 20).max(bb)
-            } else if c.is_wet {
+            } else {
+                (pot_with_call * 5 / 4).max(bb)
+            }
+        }
+        RAISE_POT => {
+            if c.round <= ROUND_FLOP && c.is_wet {
                 (pot_with_call * 11 / 10).max(bb)
             } else {
                 pot_with_call.max(bb)
             }
         }
+        RAISE_HALF_POT => (pot_with_call * 3 / 4).max(bb),
         RAISE_THIRD_POT => {
-            if c.round <= ROUND_FLOP && !c.is_wet {
-                (pot_with_call * 2 / 3).max(bb)
+            if c.round <= ROUND_FLOP {
+                (pot_with_call / 2).max(bb)
             } else {
-                (pot_with_call * 3 / 4).max(bb)
+                (pot_with_call * 11 / 20).max(bb)
             }
         }
         _ => (pot_with_call / 3).max(bb),
@@ -551,38 +558,79 @@ pub fn pseudo_harmonic_action_weights_for_round(
 
     let eff_bb = (allin_threshold / ALLIN_GUARD_BB_MULT).max(1);
     let s_min = (pot / 3).max(eff_bb);
-    let (s_third_num, s_third_den, s_half_num, s_half_den) = match round {
-        ROUND_RIVER => (3, 4, 3, 2),
-        ROUND_TURN => (3, 4, 27, 20),
-        _ => (7, 10, 21, 20),
-    };
-    let s_third = (pot * s_third_num / s_third_den).max(s_min + eff_bb);
-    let s_half = (pot * s_half_num / s_half_den).max(s_third + eff_bb);
+    let s_third = if round >= ROUND_TURN {
+        pot * 11 / 20
+    } else {
+        pot / 2
+    }
+    .max(s_min + eff_bb);
+    let s_half = (pot * 3 / 4).max(s_third + eff_bb);
 
     if bet_amt <= s_min {
-        ActionTranslationBlend {
+        return ActionTranslationBlend {
             low_action: RAISE_MIN,
             high_action: RAISE_MIN,
             low_weight: 1.0,
-        }
-    } else if bet_amt < s_third {
-        ActionTranslationBlend {
+        };
+    }
+    if bet_amt < s_third {
+        return ActionTranslationBlend {
             low_action: RAISE_MIN,
             high_action: RAISE_THIRD_POT,
             low_weight: pseudo_harmonic_prob(bet_amt, s_min, s_third, pot),
-        }
-    } else if bet_amt < s_half {
-        ActionTranslationBlend {
+        };
+    }
+    if bet_amt < s_half {
+        return ActionTranslationBlend {
             low_action: RAISE_THIRD_POT,
             high_action: RAISE_HALF_POT,
             low_weight: pseudo_harmonic_prob(bet_amt, s_third, s_half, pot),
-        }
-    } else {
+        };
+    }
+    if round <= ROUND_PREFLOP {
         let s_cap = allin_threshold.max(s_half + eff_bb);
-        ActionTranslationBlend {
+        return ActionTranslationBlend {
             low_action: RAISE_HALF_POT,
             high_action: ALL_IN,
             low_weight: pseudo_harmonic_prob(bet_amt, s_half, s_cap, pot),
+        };
+    }
+
+    let s_pot = pot.max(s_half + eff_bb);
+    if bet_amt < s_pot {
+        return ActionTranslationBlend {
+            low_action: RAISE_HALF_POT,
+            high_action: RAISE_POT,
+            low_weight: pseudo_harmonic_prob(bet_amt, s_half, s_pot, pot),
+        };
+    }
+    if round == ROUND_FLOP {
+        let s_cap = allin_threshold.max(s_pot + eff_bb);
+        return ActionTranslationBlend {
+            low_action: RAISE_POT,
+            high_action: ALL_IN,
+            low_weight: pseudo_harmonic_prob(bet_amt, s_pot, s_cap, pot),
+        };
+    }
+
+    let s_ob = if round == ROUND_RIVER {
+        pot * 3 / 2
+    } else {
+        pot * 27 / 20
+    }
+    .max(s_pot + eff_bb);
+    if bet_amt < s_ob {
+        ActionTranslationBlend {
+            low_action: RAISE_POT,
+            high_action: RAISE_OVERBET,
+            low_weight: pseudo_harmonic_prob(bet_amt, s_pot, s_ob, pot),
+        }
+    } else {
+        let s_cap = allin_threshold.max(s_ob + eff_bb);
+        ActionTranslationBlend {
+            low_action: RAISE_OVERBET,
+            high_action: ALL_IN,
+            low_weight: pseudo_harmonic_prob(bet_amt, s_ob, s_cap, pot),
         }
     }
 }
@@ -598,7 +646,7 @@ pub fn pseudo_harmonic_action_weights(
 }
 
 /** Pseudo-Harmonic action translation: maps an arbitrary continuous bet amount into
- * a discrete action index (2: `RAISE_MIN`, 3: `RAISE_THIRD_POT`, 4: `RAISE_HALF_POT`, 5: `ALL_IN`)
+ * a discrete action index (`RAISE_MIN`, `RAISE_THIRD_POT`, `RAISE_HALF_POT`, `RAISE_POT`, `RAISE_OVERBET`, `ALL_IN`)
  * preserving pot odds and expectation value.
  * Ref: Ganzfried & Sandholm (2013). */
 pub fn pseudo_harmonic_action_mapping<R: rand::Rng>(

@@ -11,34 +11,48 @@ use lil_poker_mccfr::{
     },
     game::{
         config::HOLDEM_NUM_ACTIONS,
-        holdem::{ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+        holdem::{
+            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT,
+        },
     },
 };
 use rand::rngs::SmallRng;
 
-pub(crate) const LEGAL_FULL: [u8; 6] = [
+pub(crate) const LEGAL_FULL: [u8; HOLDEM_NUM_ACTIONS] = [
     FOLD,
     CALL_CHECK,
     RAISE_MIN,
     RAISE_THIRD_POT,
     RAISE_HALF_POT,
+    RAISE_POT,
+    RAISE_OVERBET,
     ALL_IN,
 ];
-pub(crate) const LEGAL_OPEN: [u8; 5] = [
+pub(crate) const LEGAL_OPEN: [u8; 7] = [
     CALL_CHECK,
     RAISE_MIN,
     RAISE_THIRD_POT,
     RAISE_HALF_POT,
+    RAISE_POT,
+    RAISE_OVERBET,
     ALL_IN,
 ];
 pub(crate) const LEGAL_SHOVE: [u8; 3] = [FOLD, CALL_CHECK, ALL_IN];
 pub(crate) const LEGAL_BB: [u8; 4] = [FOLD, CALL_CHECK, RAISE_MIN, ALL_IN];
 
-pub(crate) const PROBS_CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.90, 0.0, 0.0, 0.0, 0.05];
-pub(crate) const PROBS_FOLD_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.85, 0.15, 0.0, 0.0, 0.0, 0.0];
-pub(crate) const PROBS_OPEN_JAM: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.10, 0.05, 0.15, 0.0, 0.70];
+pub(crate) const fn probs6(p: [f64; 6]) -> [f64; HOLDEM_NUM_ACTIONS] {
+    [p[0], p[1], p[2], p[3], p[4], 0.0, 0.0, p[5]]
+}
+
+pub(crate) const PROBS_CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] =
+    probs6([0.05, 0.90, 0.0, 0.0, 0.0, 0.05]);
+pub(crate) const PROBS_FOLD_HEAVY: [f64; HOLDEM_NUM_ACTIONS] =
+    probs6([0.85, 0.15, 0.0, 0.0, 0.0, 0.0]);
+pub(crate) const PROBS_OPEN_JAM: [f64; HOLDEM_NUM_ACTIONS] =
+    probs6([0.0, 0.10, 0.05, 0.15, 0.0, 0.70]);
 pub(crate) const PROBS_RERAISE_HEAVY: [f64; HOLDEM_NUM_ACTIONS] =
-    [0.0, 0.15, 0.15, 0.25, 0.25, 0.20];
+    probs6([0.0, 0.15, 0.15, 0.25, 0.25, 0.20]);
 
 pub(crate) use crate::cards_helper::{board, hole};
 pub(crate) use crate::temp_helper::TempFile;

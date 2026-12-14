@@ -4,7 +4,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
+use super::flat_table::FLAT_REGRET_SCALE;
 use super::holdem_mccfr::HoldemMCCFRSolver;
+use super::node::SCALE_F64;
 use crate::{
     PokerError, PokerResult,
     cfr::{
@@ -13,12 +15,14 @@ use crate::{
     },
     game::config::{HOLDEM_NUM_ACTIONS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
     sim::{
-        CompactStrategy, STRATEGY_BIN_MAGIC, quantize_probs, read_strategy_bin_f32,
-        write_strategy_bin_entry, write_strategy_bin_header,
+        CompactStrategy, STRATEGY_BIN_MAGIC, STRATEGY_BIN_MAGIC_V1, quantize_probs,
+        read_strategy_bin_f32, remap_probs_6_to_8, write_strategy_bin_entry,
+        write_strategy_bin_header,
     },
 };
 
-const CHECKPOINT_BIN_MAGIC: &[u8; 8] = b"LPCK0001";
+const CHECKPOINT_BIN_MAGIC_V1: &[u8; 8] = b"LPCK0001";
+const CHECKPOINT_BIN_MAGIC: &[u8; 8] = b"LPCK0002";
 const MAX_CHECKPOINT_ENTRIES: u64 = 100_000_000;
 const MAX_CKPT_KEY_LEN: usize = 4096;
 
@@ -235,8 +239,8 @@ impl HoldemMCCFRSolver {
 
         if !prefer_json {
             let mut magic = [0u8; 8];
-            let has_bin_magic =
-                reader.read_exact(&mut magic).is_ok() && &magic == STRATEGY_BIN_MAGIC;
+            let has_bin_magic = reader.read_exact(&mut magic).is_ok()
+                && (&magic == STRATEGY_BIN_MAGIC || &magic == STRATEGY_BIN_MAGIC_V1);
             reader.seek(SeekFrom::Start(0))?;
             if has_bin_magic {
                 let raw_f32 = read_strategy_bin_f32(&mut reader, path)?;
@@ -252,7 +256,7 @@ impl HoldemMCCFRSolver {
         Ok(strat)
     }
 
-    /** Atomically saves full raw checkpoint (`LPCK0001` streaming `hashes`, `keys`, `regret_sum`, `strategy_sum`, `global_iterations`) for lossless resume. */
+    /** Atomically saves full raw checkpoint (`LPCK0002` streaming `hashes`, `keys`, `i32 regret_sum`, `i64 strategy_sum`, `global_iterations`) for lossless resume. */
     pub fn save_raw_checkpoint(&self, path: &str) -> PokerResult<usize> {
         Self::write_atomic(path, |writer| {
             let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
@@ -290,7 +294,7 @@ impl HoldemMCCFRSolver {
         })
     }
 
-    /** Warm-start solver nodes from a native `LPCK0001` checkpoint or strategy file (for resuming/extending training) */
+    /** Warm-start solver nodes from a native `LPCK0002`/`LPCK0001` checkpoint or strategy file (for resuming/extending training) */
     pub fn warm_start_from_file(&mut self, path: &str) -> PokerResult<usize> {
         let raw_ckpt_path = format!("{path}.ckpt");
         let is_explicit_ckpt = has_ext_ignore_case(path, "ckpt");
@@ -313,7 +317,10 @@ impl HoldemMCCFRSolver {
         {
             let mut reader = std::io::BufReader::new(file);
             let mut magic = [0u8; 8];
-            if reader.read_exact(&mut magic).is_ok() && &magic == CHECKPOINT_BIN_MAGIC {
+            let read_magic = reader.read_exact(&mut magic).is_ok();
+            let is_v2 = read_magic && &magic == CHECKPOINT_BIN_MAGIC;
+            let is_v1 = read_magic && &magic == CHECKPOINT_BIN_MAGIC_V1;
+            if is_v2 || is_v1 {
                 let mut header = [0u8; 16];
                 reader.read_exact(&mut header)?;
                 let saved_iters = u64::from_le_bytes([
@@ -336,11 +343,14 @@ impl HoldemMCCFRSolver {
                 self.global_iterations
                     .store(saved_iters, AtomicOrdering::Relaxed);
                 let mut key_buf = Vec::with_capacity(64);
-                let mut slot_bytes = [0u8; HOLDEM_NUM_ACTIONS * 8];
+                let mut r_bytes_v2 = [0u8; HOLDEM_NUM_ACTIONS * 4];
+                let mut s_bytes_v2 = [0u8; HOLDEM_NUM_ACTIONS * 8];
+                let mut slot_bytes_v1 = [0u8; 6 * 8];
+                let scale_ratio = FLAT_REGRET_SCALE / SCALE_F64;
                 for _ in 0..count {
                     let mut hash_buf = [0u8; 8];
                     reader.read_exact(&mut hash_buf)?;
-                    let hash = u64::from_le_bytes(hash_buf);
+                    let stored_hash = u64::from_le_bytes(hash_buf);
 
                     let mut len_buf = [0u8; 2];
                     reader.read_exact(&mut len_buf)?;
@@ -362,25 +372,54 @@ impl HoldemMCCFRSolver {
                         }
                     })?;
 
-                    let mut r = [0i64; HOLDEM_NUM_ACTIONS];
-                    reader.read_exact(&mut slot_bytes)?;
-                    for (a, &chunk) in slot_bytes.as_chunks::<8>().0.iter().enumerate() {
-                        r[a] = i64::from_le_bytes(chunk);
-                    }
+                    if is_v2 {
+                        let mut r = [0i32; HOLDEM_NUM_ACTIONS];
+                        reader.read_exact(&mut r_bytes_v2)?;
+                        for (a, &chunk) in r_bytes_v2.as_chunks::<4>().0.iter().enumerate() {
+                            r[a] = i32::from_le_bytes(chunk);
+                        }
 
-                    let mut s = [0i64; HOLDEM_NUM_ACTIONS];
-                    reader.read_exact(&mut slot_bytes)?;
-                    for (a, &chunk) in slot_bytes.as_chunks::<8>().0.iter().enumerate() {
-                        s[a] = i64::from_le_bytes(chunk);
-                    }
+                        let mut s = [0i64; HOLDEM_NUM_ACTIONS];
+                        reader.read_exact(&mut s_bytes_v2)?;
+                        for (a, &chunk) in s_bytes_v2.as_chunks::<8>().0.iter().enumerate() {
+                            s[a] = i64::from_le_bytes(chunk);
+                        }
 
-                    table.insert_raw_state(hash, key, &r, &s);
+                        table.insert_raw_state(stored_hash, key, &r, &s);
+                    } else {
+                        /* Legacy LPCK0001: recompute FNV-1a hash because ALL_IN moved 5 -> 7
+                         * (note key char `'a'` stays `'a'`, while re-hashing guards against any hash shift)
+                         * and rescale regrets from SCALE_F64 (1e6) to FLAT_REGRET_SCALE (16). */
+                        let hash = hash_from_infoset_key_str(&key);
+
+                        let mut old_r = [0i64; 6];
+                        reader.read_exact(&mut slot_bytes_v1)?;
+                        for (a, &chunk) in slot_bytes_v1.as_chunks::<8>().0.iter().enumerate() {
+                            old_r[a] = i64::from_le_bytes(chunk);
+                        }
+
+                        let mut old_s = [0i64; 6];
+                        reader.read_exact(&mut slot_bytes_v1)?;
+                        for (a, &chunk) in slot_bytes_v1.as_chunks::<8>().0.iter().enumerate() {
+                            old_s[a] = i64::from_le_bytes(chunk);
+                        }
+
+                        let r64 = remap_probs_6_to_8(old_r);
+                        let r = r64.map(|v| {
+                            ((v as f64) * scale_ratio)
+                                .round()
+                                .clamp(-1_000_000_000.0, 1_000_000_000.0)
+                                as i32
+                        });
+                        let s = remap_probs_6_to_8(old_s);
+                        table.insert_raw_state(hash, key, &r, &s);
+                    }
                 }
                 return Ok(count as usize);
             } else if is_explicit_ckpt {
                 return Err(PokerError::InvalidFormat {
                     path: rp.to_string(),
-                    detail: "missing LPCK0001 checkpoint magic header".into(),
+                    detail: "missing LPCK0001/LPCK0002 checkpoint magic header".into(),
                 });
             }
         }
@@ -389,7 +428,13 @@ impl HoldemMCCFRSolver {
         let count = strat_map.len();
         for (key, probs) in strat_map {
             let h = hash_from_infoset_key_str(&key);
-            table.insert_warm_probs(h, key, &probs);
+            let normalized: Vec<f64> = if probs.len() == 6 {
+                remap_probs_6_to_8([probs[0], probs[1], probs[2], probs[3], probs[4], probs[5]])
+                    .to_vec()
+            } else {
+                probs
+            };
+            table.insert_warm_probs(h, key, &normalized);
         }
         Ok(count)
     }

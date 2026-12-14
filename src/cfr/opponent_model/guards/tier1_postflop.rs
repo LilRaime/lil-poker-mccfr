@@ -9,8 +9,8 @@ use crate::{
         detect_board_texture,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
-        ROUND_RIVER, ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+        RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -69,7 +69,13 @@ impl OpponentTracker {
             }
             if let Some(t_i) = first_action_idx(
                 ctx.legal_actions,
-                &[ALL_IN, RAISE_HALF_POT, RAISE_THIRD_POT],
+                &[
+                    ALL_IN,
+                    RAISE_OVERBET,
+                    RAISE_POT,
+                    RAISE_HALF_POT,
+                    RAISE_THIRD_POT,
+                ],
             ) {
                 let shift = (probs[c_i] - 0.10).max(0.0) * 0.85;
                 if shift > 0.0 {
@@ -226,7 +232,7 @@ impl OpponentTracker {
         {
             return;
         }
-        if let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT) {
+        if let Some(hp_i) = first_action_idx(ctx.legal_actions, &[RAISE_POT, RAISE_HALF_POT]) {
             let mut shifted = 0.0f64;
             if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
                 let s = probs[m_i] * 0.55;

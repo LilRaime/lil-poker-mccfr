@@ -1,6 +1,6 @@
 use crate::opponent::{
     LEGAL_FULL, LEGAL_OPEN, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, PROBS_RERAISE_HEAVY, Spot, board,
-    hole, make_overbet_bluffer, make_ultra_nit,
+    hole, make_overbet_bluffer, make_ultra_nit, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
@@ -14,9 +14,9 @@ use rand::rngs::SmallRng;
 
 #[test]
 fn test_subgame_river_paired_and_four_flush_folds() {
-    const JAM_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.25, 0.0, 0.10, 0.10, 0.50];
-    const CALL_HEAVY_90: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.90, 0.05, 0.0, 0.0, 0.0];
-    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
+    const JAM_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.25, 0.0, 0.10, 0.10, 0.50]);
+    const CALL_HEAVY_90: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]);
+    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let ultra_nit = make_ultra_nit();
@@ -93,8 +93,8 @@ fn test_subgame_river_paired_and_four_flush_folds() {
 
 #[test]
 fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
-    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
-    const PURE_CALL: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
+    const PURE_CALL: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
@@ -142,7 +142,7 @@ fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
         "Ks 7d bluff-catcher vs overbet spammer must call frequently, got {calls}/100"
     );
 
-    let pure_subgame_fold: [f64; HOLDEM_NUM_ACTIONS] = [0.95, 0.05, 0.0, 0.0, 0.0, 0.0];
+    let pure_subgame_fold: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.95, 0.05, 0.0, 0.0, 0.0, 0.0]);
     let (act_k7_fold, tr_k7_fold) = Spot::post("Ks 7d", "3d 9c 7h Js Jh")
         .pot(4500, 7500)
         .stacks(150, 5400)
@@ -171,10 +171,10 @@ fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
 
 #[test]
 fn test_subgame_river_showdown_check_backs_and_raise_caps() {
-    const OVERBET_RAW: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.10, 0.0, 0.0, 0.90, 0.0];
-    const MIN_BLUFF_RAW: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.85, 0.0, 0.0, 0.0];
-    const RAISE_HEAVY_FLUSH: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.30, 0.0, 0.0, 0.15, 0.50];
-    const RAISE_HEAVY_2P: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.20, 0.25, 0.30, 0.0, 0.20];
+    const OVERBET_RAW: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.10, 0.0, 0.0, 0.90, 0.0]);
+    const MIN_BLUFF_RAW: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.85, 0.0, 0.0, 0.0]);
+    const RAISE_HEAVY_FLUSH: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.30, 0.0, 0.0, 0.15, 0.50]);
+    const RAISE_HEAVY_2P: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.20, 0.25, 0.30, 0.0, 0.20]);
 
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_121);
@@ -281,7 +281,7 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
         "2nd-nut flush on 4-flush river must not open-jam >2x pot ALL_IN",
     );
 
-    let bottom_pair_raise: [f64; HOLDEM_NUM_ACTIONS] = [0.38, 0.05, 0.0, 0.23, 0.34, 0.0];
+    let bottom_pair_raise: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.38, 0.05, 0.0, 0.23, 0.34, 0.0]);
     let bottom_pair_spot = Spot::post("6d 5d", "Td 8d 5h 3s Qs")
         .pot(900, 2700)
         .stacks(300, 3893)
@@ -297,9 +297,9 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
 
 #[test]
 fn test_subgame_river_value_bet_floors() {
-    const PASSIVE_CHECK: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.0, 0.15, 0.0, 0.0];
-    const THIN_CHECK_70: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.70, 0.25, 0.05, 0.0, 0.0];
-    const THIN_CHECK_85: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.10, 0.05, 0.0, 0.0];
+    const PASSIVE_CHECK: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.0, 0.15, 0.0, 0.0]);
+    const THIN_CHECK_70: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.70, 0.25, 0.05, 0.0, 0.0]);
+    const THIN_CHECK_85: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.10, 0.05, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_119);
@@ -355,7 +355,7 @@ fn test_subgame_river_value_bet_floors() {
 
 #[test]
 fn test_subgame_overbet_bluffer_detection_and_river_call() {
-    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
+    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
 
     let mut rng = SmallRng::seed_from_u64(20_261_123);
 
@@ -435,9 +435,9 @@ fn test_subgame_overbet_bluffer_detection_and_river_call() {
 
 #[test]
 fn test_river_paired_two_pair_reraise_cap_and_heavy_overbet_mid_pair_fold() {
-    const PASSIVE_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.0, 0.10, 0.05, 0.0];
-    const RERAISE_JAM: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.25, 0.0, 0.20, 0.0, 0.55];
-    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
+    const PASSIVE_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.0, 0.10, 0.05, 0.0]);
+    const RERAISE_JAM: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.25, 0.0, 0.20, 0.0, 0.55]);
+    const CALL_HEAVY_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
@@ -521,8 +521,8 @@ fn test_river_paired_two_pair_reraise_cap_and_heavy_overbet_mid_pair_fold() {
 
 #[test]
 fn test_subgame_river_value_bets_low_spr_and_four_straight() {
-    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.05, 0.30, 0.30, 0.30];
-    const BET_THIRD_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.04, 0.03, 0.93, 0.0, 0.0];
+    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.05, 0.30, 0.30, 0.30]);
+    const BET_THIRD_TRIPS: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.04, 0.03, 0.93, 0.0, 0.0]);
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_204);
 
@@ -562,7 +562,7 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
     );
 
     /* 3. Dominated (non-nut) river straight caps re-raises/jams, while open-betting & nut straight stay uncapped */
-    let river_95_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.0, 0.0, 0.95];
+    let river_95_jam: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.0, 0.0, 0.95]);
     let dom_st_subgame = Spot::post("Kc 6s", "4c 9d 5h 3h 7d")
         .pot(1_333, 2_999)
         .stacks(100, 6_157)
@@ -578,7 +578,7 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         tr_dom_sg.guard_reasons
     );
 
-    let river_95_raise_third: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.95, 0.0, 0.0];
+    let river_95_raise_third: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.95, 0.0, 0.0]);
     let (act_dom_bp, tr_dom_bp) = Spot::post("Kc 6s", "4c 9d 5h 3h 7d")
         .pot(300, 700)
         .stacks(100, 6_790)
@@ -642,7 +642,8 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
     );
 
     /* 5. Solver bluff-raise-or-fold (call <= 0.10, fold >= call) redirects capped raises to FOLD, not CALL */
-    let river_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] = [0.45, 0.05, 0.50, 0.0, 0.0, 0.0];
+    let river_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] =
+        probs6([0.45, 0.05, 0.50, 0.0, 0.0, 0.0]);
     let second_pair_river = Spot::post("Qc Ts", "Kd Th 2c 4s 7d")
         .pot(400, 1_000)
         .stacks(100, 6_000)
@@ -662,7 +663,7 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
     );
 
     /* 6. River SubgameSolver 100% CHECK on mid pair is preserved without RiverThinValueBet override */
-    let river_pure_check: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let river_pure_check: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
     let mid_pair_sg = Spot::post("6s Jd", "2h 6h 9d Ts 4d")
         .pot(0, 1_440)
         .stacks(150, 2_414)

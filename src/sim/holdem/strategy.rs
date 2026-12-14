@@ -18,8 +18,10 @@ use crate::{
     },
 };
 
-/** Binary header identifying native streaming `.bin` strategy tables (`LPST0001`). */
-pub const STRATEGY_BIN_MAGIC: &[u8; 8] = b"LPST0001";
+/** Legacy 6-action native binary strategy header (`LPST0001`). */
+pub const STRATEGY_BIN_MAGIC_V1: &[u8; 8] = b"LPST0001";
+/** Binary header identifying 8-action native streaming `.bin` strategy tables (`LPST0002`). */
+pub const STRATEGY_BIN_MAGIC: &[u8; 8] = b"LPST0002";
 const MAX_STRATEGY_ENTRIES: u64 = 100_000_000;
 const MAX_KEY_LEN: usize = 4096;
 
@@ -48,20 +50,33 @@ pub fn resolve_holdem_strategy_path(explicit: Option<&str>) -> String {
     "models/holdem_abstract_strategy.json".to_string()
 }
 
-/** Hold'em strategy: 6 actions [`fold`, `call_check`, `raise_min`, `raise_third_pot`, `raise_half_pot`, `all_in`] */
+/** Hold'em strategy: 8 actions [`fold`, `call_check`, `raise_min`, `raise_third_pot`, `raise_half_pot`, `raise_pot`, `raise_overbet`, `all_in`] */
 pub type HoldemStrategy = HashMap<String, [f64; HOLDEM_NUM_ACTIONS]>;
+
+/** Remap a legacy 6-action array (`[fold, call, min, third, half, all_in]`) to 8 actions (`ALL_IN` moves `5 -> 7`). */
+#[inline]
+pub fn remap_probs_6_to_8<T: Default + Copy>(old: [T; 6]) -> [T; HOLDEM_NUM_ACTIONS] {
+    let mut out = [T::default(); HOLDEM_NUM_ACTIONS];
+    out[0] = old[0];
+    out[1] = old[1];
+    out[2] = old[2];
+    out[3] = old[3];
+    out[4] = old[4];
+    out[7] = old[5];
+    out
+}
 
 /** Estimate resident RAM footprint in MiB for a loaded blueprint strategy map. */
 #[inline]
 pub fn estimate_strategy_ram_mb(num_infosets: usize) -> f64 {
-    (num_infosets * 104) as f64 / (1024.0 * 1024.0)
+    (num_infosets * 120) as f64 / (1024.0 * 1024.0)
 }
 
 fn vec_to_probs<T: Copy + Default>(
     v: &[T],
     mut cast: impl FnMut(T) -> f64,
 ) -> [f64; HOLDEM_NUM_ACTIONS] {
-    if v.len() >= 6 {
+    if v.len() >= HOLDEM_NUM_ACTIONS {
         [
             cast(v[0]),
             cast(v[1]),
@@ -69,9 +84,29 @@ fn vec_to_probs<T: Copy + Default>(
             cast(v[3]),
             cast(v[4]),
             cast(v[5]),
+            cast(v[6]),
+            cast(v[7]),
         ]
+    } else if v.len() >= 6 {
+        remap_probs_6_to_8([
+            cast(v[0]),
+            cast(v[1]),
+            cast(v[2]),
+            cast(v[3]),
+            cast(v[4]),
+            cast(v[5]),
+        ])
     } else if v.len() == 4 {
-        [cast(v[0]), cast(v[1]), cast(v[2]), 0.0, cast(v[3]), 0.0]
+        [
+            cast(v[0]),
+            cast(v[1]),
+            cast(v[2]),
+            0.0,
+            cast(v[3]),
+            0.0,
+            0.0,
+            0.0,
+        ]
     } else {
         let mut arr = [0.0; HOLDEM_NUM_ACTIONS];
         for (i, &val) in v.iter().enumerate().take(HOLDEM_NUM_ACTIONS) {
@@ -142,19 +177,23 @@ pub fn write_strategy_bin_map<W: Write>(
     Ok(map.len())
 }
 
-/** Deserializes a native `LPST0001` binary strategy stream into an `f32` action map. */
+/** Deserializes a native `LPST0002` (or legacy `LPST0001`) binary strategy stream into an `f32` action map. */
 pub fn read_strategy_bin_f32<R: Read>(
     reader: &mut R,
     path: &str,
 ) -> PokerResult<HashMap<String, [f32; HOLDEM_NUM_ACTIONS]>> {
     let mut magic = [0u8; 8];
     reader.read_exact(&mut magic)?;
-    if &magic != STRATEGY_BIN_MAGIC {
+    let is_v2 = if &magic == STRATEGY_BIN_MAGIC {
+        true
+    } else if &magic == STRATEGY_BIN_MAGIC_V1 {
+        false
+    } else {
         return Err(PokerError::InvalidFormat {
             path: path.to_string(),
-            detail: "missing LPST0001 binary strategy magic header".into(),
+            detail: "missing LPST0001/LPST0002 binary strategy magic header".into(),
         });
-    }
+    };
 
     let mut count_buf = [0u8; 8];
     reader.read_exact(&mut count_buf)?;
@@ -185,12 +224,23 @@ pub fn read_strategy_bin_f32<R: Read>(
             detail: format!("invalid UTF-8 infoset key: {e}"),
         })?;
 
-        let mut raw_probs = [0u8; HOLDEM_NUM_ACTIONS * 4];
-        reader.read_exact(&mut raw_probs)?;
-        let mut probs = [0.0f32; HOLDEM_NUM_ACTIONS];
-        for (a, &chunk) in raw_probs.as_chunks::<4>().0.iter().enumerate() {
-            probs[a] = f32::from_le_bytes(chunk);
-        }
+        let probs = if is_v2 {
+            let mut raw_probs = [0u8; HOLDEM_NUM_ACTIONS * 4];
+            reader.read_exact(&mut raw_probs)?;
+            let mut probs = [0.0f32; HOLDEM_NUM_ACTIONS];
+            for (a, &chunk) in raw_probs.as_chunks::<4>().0.iter().enumerate() {
+                probs[a] = f32::from_le_bytes(chunk);
+            }
+            probs
+        } else {
+            let mut raw_probs = [0u8; 6 * 4];
+            reader.read_exact(&mut raw_probs)?;
+            let mut old = [0.0f32; 6];
+            for (a, &chunk) in raw_probs.as_chunks::<4>().0.iter().enumerate() {
+                old[a] = f32::from_le_bytes(chunk);
+            }
+            remap_probs_6_to_8(old)
+        };
         map.insert(key.to_string(), probs);
     }
     Ok(map)
@@ -198,7 +248,8 @@ pub fn read_strategy_bin_f32<R: Read>(
 
 fn has_strategy_bin_magic<R: Read + Seek>(reader: &mut R) -> PokerResult<bool> {
     let mut magic = [0u8; 8];
-    let matched = reader.read_exact(&mut magic).is_ok() && &magic == STRATEGY_BIN_MAGIC;
+    let matched = reader.read_exact(&mut magic).is_ok()
+        && (&magic == STRATEGY_BIN_MAGIC || &magic == STRATEGY_BIN_MAGIC_V1);
     reader.seek(SeekFrom::Start(0))?;
     Ok(matched)
 }

@@ -8,8 +8,8 @@ use crate::{
         BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER,
-        ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
+        ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -274,10 +274,10 @@ pub(super) fn apply_overbet_allin_cap(
         } else if is_deep_one_pair_jam {
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
         } else {
-            &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
+            &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
         }
     } else if ctx.bucket >= BUCKET_TRIPS_MIN && !ctx.is_four_board_danger {
-        &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
+        &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
     } else {
         &[CALL_CHECK]
     };
@@ -310,7 +310,7 @@ pub(super) fn apply_river_bluff_cap(
             probs,
             ctx.legal_actions,
             |a| {
-                (strip_half_and_allin_for_air && (a == ALL_IN || a == RAISE_HALF_POT))
+                (strip_half_and_allin_for_air && a >= RAISE_HALF_POT)
                     || ((PostflopBucket::SHOWDOWN_HIGH_CARD_MIN..=BUCKET_HIGH_CARD_MAX as u8)
                         .contains(&pb.as_u8())
                         && !ctx.has_river_nut_blocker
@@ -347,9 +347,7 @@ pub(super) fn apply_river_bluff_cap(
             )
             && (ctx.is_four_board_danger || (ctx.is_three_flush && ctx.is_paired_board));
         if weak_tp_capped || strong_tp_capped {
-            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-                a == RAISE_HALF_POT || a == ALL_IN
-            });
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
             if shifted > 0.0 {
                 reasons.insert(GuardId::PostRiverBluffCap);
                 let call_share = if strong_tp_capped {

@@ -4,7 +4,7 @@ use crate::game::{
     holdem::{Card, score_primary_rank},
 };
 
-use super::super::draws::{DrawInfo, detect_draws_detailed};
+use super::super::draws::{DrawInfo, detect_draws_detailed, detect_flush_draw_only};
 use super::super::texture::FastBoardSummary;
 use super::high_card::bucket_high_card_or_draw;
 use super::{bucket_board_kicker, other_hole_rank};
@@ -100,7 +100,9 @@ fn bucket_genuine_two_pair(
     top_pair: usize,
     summary: FastBoardSummary,
 ) -> usize {
-    let draws = detect_draws_detailed(&hole, board);
+    if board.len() < 5 && detect_flush_draw_only(&hole, board).0 {
+        return 64; /* Genuine Two Pair + Flush Redraw */
+    }
     let overcards_count = board
         .iter()
         .filter(|c| (c.rank as usize) > top_pair)
@@ -109,9 +111,7 @@ fn bucket_genuine_two_pair(
     let is_four_st = summary.is_four_st();
     let is_vulnerable = summary.is_three_fl() || summary.is_dangerous();
 
-    if board.len() < 5 && draws.is_flush_draw {
-        64 /* Genuine Two Pair + Flush Redraw */
-    } else if is_four_fl || is_four_st {
+    if is_four_fl || is_four_st {
         57 /* Two Pair on 4-flush or 4-straight board without flush/straight */
     } else if overcards_count >= 2 {
         58 /* Two Pair under 2+ overcards */
@@ -164,7 +164,11 @@ fn bucket_paired_board_one_pair(
     hit_top: bool,
     summary: FastBoardSummary,
 ) -> usize {
-    let draws = detect_draws_detailed(&hole, board);
+    let draws = if board.len() >= 5 {
+        DrawInfo::default()
+    } else {
+        detect_draws_detailed(&hole, board)
+    };
     let flags = PairBoardFlags::from_summary(summary);
     let max_board_rank = summary.max_rank_usize();
     let (my_pair_rank, kicker) =
@@ -270,7 +274,11 @@ pub(super) fn bucket_one_pair(
     let is_pocket_pair = hole[0].rank == hole[1].rank;
     let hole_hit_pair =
         (hole[0].rank as usize == pair_rank) || (hole[1].rank as usize == pair_rank);
-    let draws = detect_draws_detailed(&hole, board);
+    let draws = if board.len() >= 5 {
+        DrawInfo::default()
+    } else {
+        detect_draws_detailed(&hole, board)
+    };
 
     if !is_pocket_pair && !hole_hit_pair {
         return bucket_board_pair_high_card(hole, board, draws);

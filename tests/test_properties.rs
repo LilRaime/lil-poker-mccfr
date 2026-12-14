@@ -358,7 +358,7 @@ fn prop_compact_strategy_quantize_cbin_and_lookup_parity() {
     let mut idx_builder = StrategyIndexBuilder::new();
     for b in 0..=BUCKET_MAX {
         let key_f = format!("P:rc|F:B{b}/c");
-        let probs_f = [0.05, 0.45, 0.25, 0.15, 0.05, 0.05];
+        let probs_f = [0.05, 0.45, 0.25, 0.15, 0.05, 0.0, 0.0, 0.05];
         idx_builder.observe(&key_f, &probs_f);
         map.insert(key_f, probs_f);
     }
@@ -373,7 +373,7 @@ fn prop_compact_strategy_quantize_cbin_and_lookup_parity() {
     }
     for name in pf_names {
         let key_p = format!("P:{name}/");
-        let probs_p = [0.10, 0.40, 0.30, 0.10, 0.05, 0.05];
+        let probs_p = [0.10, 0.40, 0.30, 0.10, 0.05, 0.0, 0.0, 0.05];
         idx_builder.observe(&key_p, &probs_p);
         map.insert(key_p, probs_p);
     }
@@ -438,15 +438,24 @@ fn prop_compact_strategy_quantize_cbin_and_lookup_parity() {
 #[test]
 fn test_compact_strategy_mmap_v2_and_legacy_v1() {
     let mut map: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::new();
-    map.insert("P:AA/".to_string(), [0.0, 0.2, 0.5, 0.2, 0.1, 0.0]);
-    map.insert("P:KK/".to_string(), [0.0, 0.3, 0.5, 0.1, 0.1, 0.0]);
-    map.insert("P:rc|F:B50/c".to_string(), [0.0, 0.5, 0.3, 0.2, 0.0, 0.0]);
+    map.insert(
+        "P:AA/".to_string(),
+        [0.0, 0.2, 0.5, 0.2, 0.1, 0.0, 0.0, 0.0],
+    );
+    map.insert(
+        "P:KK/".to_string(),
+        [0.0, 0.3, 0.5, 0.1, 0.1, 0.0, 0.0, 0.0],
+    );
+    map.insert(
+        "P:rc|F:B50/c".to_string(),
+        [0.0, 0.5, 0.3, 0.2, 0.0, 0.0, 0.0, 0.0],
+    );
 
     let compact = CompactStrategy::from_string_map(&map);
-    let tmp = TempFile::new("compact_mmap_v2", "cbin");
+    let tmp = TempFile::new("compact_mmap_v3", "cbin");
     compact
         .save_cbin(tmp.path_str())
-        .expect("LPCM0002 cbin save must succeed");
+        .expect("LPCM0003 cbin save must succeed");
 
     let (loaded_mmap, idx_opt) =
         CompactStrategy::load_cbin_mmap_with_index(tmp.path_str()).expect("mmap load must succeed");
@@ -454,7 +463,7 @@ fn test_compact_strategy_mmap_v2_and_legacy_v1() {
     #[cfg(all(unix, target_endian = "little"))]
     assert!(
         loaded_mmap.is_mmap(),
-        "LPCM0002 non-empty cbin should map zero-copy on little-endian Unix"
+        "LPCM0003 non-empty cbin should map zero-copy on little-endian Unix"
     );
     let cloned_mmap = loaded_mmap.clone();
     assert_eq!(loaded_mmap.len(), map.len());
@@ -466,7 +475,7 @@ fn test_compact_strategy_mmap_v2_and_legacy_v1() {
         }
     }
 
-    /* Legacy LPCM0001 format compatibility */
+    /* Legacy LPCM0001 format compatibility (including 6 -> 8 ALL_IN index remap) */
     let legacy_tmp = TempFile::new("prop_compact_legacy", "cbin");
     let mut legacy_bytes = Vec::new();
     legacy_bytes.extend_from_slice(COMPACT_MAGIC);
@@ -478,7 +487,7 @@ fn test_compact_strategy_mmap_v2_and_legacy_v1() {
     legacy_bytes.extend_from_slice(&lo_h.to_le_bytes());
     legacy_bytes.extend_from_slice(&hi_h.to_le_bytes());
     for _ in 0..2 {
-        for q in [0u16, 65_535, 0, 0, 0, 0] {
+        for q in [0u16, 0, 0, 0, 0, 65_535] {
             legacy_bytes.extend_from_slice(&q.to_le_bytes());
         }
     }
@@ -490,7 +499,11 @@ fn test_compact_strategy_mmap_v2_and_legacy_v1() {
     assert_eq!(leg_owned.len(), 2);
     assert_eq!(leg_mmap.len(), 2);
     assert!(!leg_mmap.is_mmap());
-    assert!(leg_mmap.get_by_hash(lo_h).is_some());
+    let remapped = leg_mmap.get_by_hash(lo_h).expect("legacy hash hit");
+    assert!(
+        (remapped[ALL_IN as usize] - 1.0).abs() < 0.002 && remapped[5].abs() < 1e-6,
+        "LPCM0001 ALL_IN index 5 must remap to index 7: {remapped:?}"
+    );
 }
 
 #[test]

@@ -169,12 +169,12 @@ struct ResolvedTrainConfig {
 
 fn resolve_train_config(args: &Args) -> ResolvedTrainConfig {
     let default_capacity = if args.extended || args.iterations >= 100_000_000 {
-        8_388_608
+        16_777_216
     } else {
         2_097_152
     };
     let capacity = if args.capacity > 0 {
-        args.capacity.clamp(65_536, 16_777_216).next_power_of_two()
+        args.capacity.clamp(65_536, 33_554_432).next_power_of_two()
     } else {
         default_capacity
     };

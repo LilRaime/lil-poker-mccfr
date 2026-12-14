@@ -15,7 +15,7 @@ use crate::{
     game::{
         config::{
             ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_THIRD_POT, ROUND_FLOP, ROUND_TURN,
+            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_TURN,
         },
         holdem::{ALL_52_CARDS, Card, RoundHistory, evaluate_7cards},
     },
@@ -296,11 +296,13 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
         let ev = match a {
             FOLD => 0.0,
             CALL_CHECK => call_ev_chips,
-            RAISE_MIN | RAISE_THIRD_POT | RAISE_HALF_POT | ALL_IN => {
+            RAISE_MIN | RAISE_THIRD_POT | RAISE_HALF_POT | RAISE_POT | RAISE_OVERBET | ALL_IN => {
                 let (size_add, fe_scale, cont_pow) = match a {
                     RAISE_MIN => ((pot_f * 0.35).max(200.0), 0.78, 0.20),
                     RAISE_THIRD_POT => ((pot_f * 0.55).max(300.0), 1.00, 0.24),
-                    RAISE_HALF_POT => ((pot_f * 0.85).max(400.0), 1.15, 0.28),
+                    RAISE_HALF_POT => ((pot_f * 0.75).max(400.0), 1.12, 0.27),
+                    RAISE_POT => ((pot_f * 1.05).max(500.0), 1.22, 0.30),
+                    RAISE_OVERBET => ((pot_f * 1.45).max(700.0), 1.28, 0.32),
                     _ => (max_stack_f, 1.32, 0.34),
                 };
                 let eff_add = (call_f + size_add).min(max_stack_f);

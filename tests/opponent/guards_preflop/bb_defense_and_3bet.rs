@@ -1,6 +1,6 @@
 use super::raise_count;
 use crate::opponent::{
-    LEGAL_FULL, PROBS_CALL_HEAVY, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, make_ultra_nit,
+    LEGAL_FULL, PROBS_CALL_HEAVY, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, make_ultra_nit, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
@@ -15,7 +15,7 @@ use rand::rngs::SmallRng;
 #[test]
 fn test_sb_limper_iso_raise_in_bb() {
     let legal_bb = [CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT];
-    let passive_pf: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.05, 0.05, 0.05, 0.0];
+    let passive_pf: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.05, 0.05, 0.05, 0.0]);
     let mut limper = OpponentTracker::new();
     for _ in 0..5 {
         limper.record_preflop_positional(true, true, false);
@@ -49,7 +49,7 @@ fn test_sb_limper_iso_raise_in_bb() {
 
 #[test]
 fn test_high_fold_to_3bet_exploit() {
-    let flat_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.25, 0.70, 0.05, 0.0, 0.0, 0.0];
+    let flat_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.25, 0.70, 0.05, 0.0, 0.0, 0.0]);
     let mut nit3bet = OpponentTracker::new();
     for _ in 0..4 {
         nit3bet.record_facing_3bet(true);
@@ -76,7 +76,7 @@ fn test_high_fold_to_3bet_exploit() {
 
 #[test]
 fn test_ultra_nit_sb_steals_pair_setmine_and_no_4bet_jam() {
-    let fold_heavy_sb: [f64; HOLDEM_NUM_ACTIONS] = [0.95, 0.05, 0.0, 0.0, 0.0, 0.0];
+    let fold_heavy_sb: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.95, 0.05, 0.0, 0.0, 0.0, 0.0]);
     let ultra_nit = make_ultra_nit();
     let mut rng = SmallRng::seed_from_u64(4242);
 
@@ -96,7 +96,7 @@ fn test_ultra_nit_sb_steals_pair_setmine_and_no_4bet_jam() {
     let act_44 = s_44
         .once(
             &tracker,
-            &[0.80, 0.20, 0.0, 0.0, 0.0, 0.0],
+            &probs6([0.80, 0.20, 0.0, 0.0, 0.0, 0.0]),
             &LEGAL_FULL,
             &mut rng,
         )
@@ -107,7 +107,7 @@ fn test_ultra_nit_sb_steals_pair_setmine_and_no_4bet_jam() {
     let c_99 = s_99
         .sample(
             &tracker,
-            &[0.05, 0.20, 0.0, 0.15, 0.0, 0.60],
+            &probs6([0.05, 0.20, 0.0, 0.15, 0.0, 0.60]),
             &LEGAL_FULL,
             40,
             &mut rng,
@@ -121,8 +121,8 @@ fn test_ultra_nit_sb_steals_pair_setmine_and_no_4bet_jam() {
 
 #[test]
 fn test_preflop_four_bet_discipline_and_hu_bb_small_open_defense() {
-    let probs_56d = [0.05, 0.85, 0.10, 0.0, 0.0, 0.0];
-    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.75, 0.25, 0.0, 0.0, 0.0, 0.0];
+    let probs_56d = probs6([0.05, 0.85, 0.10, 0.0, 0.0, 0.0]);
+    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.75, 0.25, 0.0, 0.0, 0.0, 0.0]);
     let four_bet_folds = [
         (
             Spot::preflop("5d 6d")
@@ -171,7 +171,7 @@ fn test_preflop_four_bet_discipline_and_hu_bb_small_open_defense() {
     let act_88 = s_88
         .once(
             &tracker,
-            &[0.05, 0.90, 0.05, 0.0, 0.0, 0.0],
+            &probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]),
             &LEGAL_FULL,
             &mut rng,
         )
@@ -184,8 +184,8 @@ fn test_preflop_four_bet_discipline_and_hu_bb_small_open_defense() {
 
 #[test]
 fn test_preflop_non_allin_3bet_fold_and_low_offsuit_bb_discipline() {
-    let three_bet_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.25, 0.20, 0.50, 0.0, 0.0];
-    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
+    let three_bet_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.25, 0.20, 0.50, 0.0, 0.0]);
+    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
     let maniac = make_shove_maniac();
     let mut rng = SmallRng::seed_from_u64(20_261_122);
 
@@ -196,7 +196,7 @@ fn test_preflop_non_allin_3bet_fold_and_low_offsuit_bb_discipline() {
         .opp(Some(13_000));
     let (act_a6o, tr_a6o) = s_a6o.once(
         &maniac,
-        &[0.05, 0.90, 0.0, 0.0, 0.0, 0.05],
+        &probs6([0.05, 0.90, 0.0, 0.0, 0.0, 0.05]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -232,7 +232,7 @@ fn test_preflop_non_allin_3bet_fold_and_low_offsuit_bb_discipline() {
 
 #[test]
 fn test_small_pocket_pair_no_bloated_3bet_and_no_jam() {
-    let policy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.25, 0.20, 0.25, 0.30, 0.0];
+    let policy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.25, 0.20, 0.25, 0.30, 0.0]);
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(4242);
 
@@ -259,7 +259,7 @@ fn test_small_pocket_pair_no_bloated_3bet_and_no_jam() {
     let act_77 = s_77
         .once(
             &tracker,
-            &[0.0, 0.10, 0.0, 0.0, 0.0, 0.90],
+            &probs6([0.0, 0.10, 0.0, 0.0, 0.0, 0.90]),
             &LEGAL_FULL,
             &mut rng,
         )
@@ -272,8 +272,8 @@ fn test_small_pocket_pair_no_bloated_3bet_and_no_jam() {
 
 #[test]
 fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
-    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.70, 0.25, 0.0, 0.0, 0.0];
-    let flat_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.90, 0.05, 0.05, 0.0, 0.0];
+    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.70, 0.25, 0.0, 0.0, 0.0]);
+    let flat_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.90, 0.05, 0.05, 0.0, 0.0]);
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_122);
 
@@ -337,7 +337,7 @@ fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
     let c_99 = s_99
         .sample(
             &neutral_opp,
-            &[0.05, 0.35, 0.0, 0.15, 0.15, 0.30],
+            &probs6([0.05, 0.35, 0.0, 0.15, 0.15, 0.30]),
             &LEGAL_FULL,
             80,
             &mut rng,
@@ -354,7 +354,7 @@ fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
     let c_99_4b = s_99_4b
         .sample(
             &neutral_opp,
-            &[0.05, 0.35, 0.0, 0.15, 0.15, 0.30],
+            &probs6([0.05, 0.35, 0.0, 0.15, 0.15, 0.30]),
             &LEGAL_FULL,
             80,
             &mut rng,
@@ -373,7 +373,7 @@ fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
         let act_trash = s_trash
             .once(
                 &neutral_opp,
-                &[0.10, 0.85, 0.05, 0.0, 0.0, 0.0],
+                &probs6([0.10, 0.85, 0.05, 0.0, 0.0, 0.0]),
                 &LEGAL_FULL,
                 &mut rng,
             )

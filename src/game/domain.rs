@@ -3,8 +3,8 @@
 use std::ops::{Add, Sub};
 
 use crate::game::config::{
-    ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-    ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+    ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+    RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
 };
 
 /** Chip stack or wager quantity in integer table units. */
@@ -135,7 +135,7 @@ impl Street {
     }
 }
 
-/** Canonical Hold'em abstract action codes (`0..=5`). */
+/** Canonical Hold'em abstract action codes (`0..=7`). */
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HoldemAction {
@@ -144,6 +144,8 @@ pub enum HoldemAction {
     RaiseMin = RAISE_MIN,
     RaiseThirdPot = RAISE_THIRD_POT,
     RaiseHalfPot = RAISE_HALF_POT,
+    RaisePot = RAISE_POT,
+    RaiseOverbet = RAISE_OVERBET,
     AllIn = ALL_IN,
 }
 
@@ -154,6 +156,8 @@ impl HoldemAction {
         Self::RaiseMin,
         Self::RaiseThirdPot,
         Self::RaiseHalfPot,
+        Self::RaisePot,
+        Self::RaiseOverbet,
         Self::AllIn,
     ];
 
@@ -165,6 +169,8 @@ impl HoldemAction {
             RAISE_MIN => Some(Self::RaiseMin),
             RAISE_THIRD_POT => Some(Self::RaiseThirdPot),
             RAISE_HALF_POT => Some(Self::RaiseHalfPot),
+            RAISE_POT => Some(Self::RaisePot),
+            RAISE_OVERBET => Some(Self::RaiseOverbet),
             ALL_IN => Some(Self::AllIn),
             _ => None,
         }
@@ -193,6 +199,8 @@ impl HoldemAction {
             Self::RaiseMin => 'r',
             Self::RaiseThirdPot => 't',
             Self::RaiseHalfPot => 'h',
+            Self::RaisePot => 'p',
+            Self::RaiseOverbet => 'o',
             Self::AllIn => 'a',
         }
     }
@@ -203,8 +211,10 @@ impl HoldemAction {
             Self::Fold => "Fold",
             Self::CallCheck => "Call/Check",
             Self::RaiseMin => "Raise(Min)",
-            Self::RaiseThirdPot => "Raise(75% Pot)",
-            Self::RaiseHalfPot => "Raise(1.5x Pot)",
+            Self::RaiseThirdPot => "Raise(50% Pot)",
+            Self::RaiseHalfPot => "Raise(75% Pot)",
+            Self::RaisePot => "Raise(Pot)",
+            Self::RaiseOverbet => "Overbet(1.5x Pot)",
             Self::AllIn => "All-In",
         }
     }

@@ -1,4 +1,4 @@
-/*! Zero-Copy Read-Only `mmap` Backing Storage for `LPCM0002` `.cbin` Files */
+/*! Zero-Copy Read-Only `mmap` Backing Storage for `LPCM0003` `.cbin` Files */
 
 #[cfg(all(unix, target_endian = "little"))]
 use std::fs::File;
@@ -82,7 +82,7 @@ impl MappedCompactBuf {
         {
             return Err(PokerError::InvalidFormat {
                 path: path.to_string(),
-                detail: "misaligned or truncated LPCM0002 payload".into(),
+                detail: "misaligned or truncated LPCM0003 payload".into(),
             });
         }
 
@@ -139,7 +139,7 @@ impl MappedCompactBuf {
     #[inline]
     pub(super) fn probs(&self) -> &[[u16; HOLDEM_NUM_ACTIONS]] {
         /* SAFETY: `self.ptr + self.probs_offset` is 2-byte aligned and valid for `self.count`
-         * little-endian `[u16; 6]` arrays within immutable `MAP_PRIVATE` memory. */
+         * little-endian `[u16; 8]` arrays within immutable `MAP_PRIVATE` memory. */
         unsafe {
             let p = self
                 .ptr

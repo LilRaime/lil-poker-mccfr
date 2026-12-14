@@ -10,7 +10,7 @@ use crate::{
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-            ROUND_FLOP, ROUND_PREFLOP,
+            RAISE_POT, ROUND_FLOP, ROUND_PREFLOP,
         },
         holdem::{Card, RoundHistory},
     },
@@ -306,6 +306,8 @@ impl OpponentTracker {
         let is_maniac = profile.is_known_maniac || profile.is_extreme_shove_bot;
         let shove_action = if req.legal_actions.contains(&ALL_IN) {
             Some(ALL_IN)
+        } else if req.legal_actions.contains(&RAISE_POT) {
+            Some(RAISE_POT)
         } else if req.legal_actions.contains(&RAISE_HALF_POT) {
             Some(RAISE_HALF_POT)
         } else if req.legal_actions.contains(&RAISE_MIN) {
@@ -420,7 +422,7 @@ fn purify_and_sample<R: Rng>(
     deep_allin_purify: bool,
     rng: &mut R,
 ) -> u8 {
-    /* Pre-clamp normalization & exploration noise clamping (< 2.5% when clear peak > 20%) */
+    /* Pre-clamp normalization & deep all-in noise trim */
     let pre_sum: f64 = probs.iter().sum();
     if pre_sum > 1e-12 {
         for p in probs.iter_mut() {
@@ -428,13 +430,6 @@ fn purify_and_sample<R: Rng>(
         }
     }
     let max_prob = probs.iter().copied().fold(0.0f64, f64::max);
-    if max_prob > 0.20 {
-        for p in probs.iter_mut() {
-            if *p < 0.025 {
-                *p = 0.0;
-            }
-        }
-    }
     if deep_allin_purify && max_prob >= 0.45 {
         for (i, p) in probs.iter_mut().enumerate() {
             if legal_actions[i] == ALL_IN && *p < 0.08 {
@@ -443,10 +438,98 @@ fn purify_and_sample<R: Rng>(
         }
     }
 
-    /* Mild Temperature Sharpening (T = 0.85 => power 1.18) & weighted sampling */
+    /* Hierarchical (split-invariant) macro clamping & T=0.85 sharpening over Fold / Call / Raise-Group
+     * so splitting aggression across 5-6 raise sizings never depresses total raise frequency. */
+    let mut p_fold = 0.0f64;
+    let mut p_call = 0.0f64;
+    let mut p_raise = 0.0f64;
+    let mut has_big_raise = false;
+    for (i, &p) in probs.iter().enumerate() {
+        let a = legal_actions[i];
+        if a == FOLD {
+            p_fold += p;
+        } else if a == CALL_CHECK {
+            p_call += p;
+        } else if a >= RAISE_MIN {
+            p_raise += p;
+            if p >= 0.025 {
+                has_big_raise = true;
+            }
+        }
+    }
+
+    let macro_max = p_fold.max(p_call).max(p_raise);
+    if macro_max > 0.20 {
+        if p_fold < 0.025 {
+            p_fold = 0.0;
+            for (i, p) in probs.iter_mut().enumerate() {
+                if legal_actions[i] == FOLD {
+                    *p = 0.0;
+                }
+            }
+        }
+        if p_call < 0.025 {
+            p_call = 0.0;
+            for (i, p) in probs.iter_mut().enumerate() {
+                if legal_actions[i] == CALL_CHECK {
+                    *p = 0.0;
+                }
+            }
+        }
+        if p_raise < 0.025 {
+            p_raise = 0.0;
+            for (i, p) in probs.iter_mut().enumerate() {
+                if legal_actions[i] >= RAISE_MIN {
+                    *p = 0.0;
+                }
+            }
+        } else if has_big_raise {
+            for (i, p) in probs.iter_mut().enumerate() {
+                if legal_actions[i] >= RAISE_MIN && *p < 0.025 {
+                    *p = 0.0;
+                }
+            }
+        }
+    }
+
     let temp_inv = 1.18;
-    for p in probs.iter_mut() {
-        if *p > 0.0 {
+    let w_fold = if p_fold > 0.0 {
+        p_fold.powf(temp_inv)
+    } else {
+        0.0
+    };
+    let w_call = if p_call > 0.0 {
+        p_call.powf(temp_inv)
+    } else {
+        0.0
+    };
+    let w_raise = if p_raise > 0.0 {
+        p_raise.powf(temp_inv)
+    } else {
+        0.0
+    };
+
+    let mut q_sum = 0.0f64;
+    if w_raise > 0.0 {
+        let inv_pr = 1.0 / p_raise;
+        for (i, p) in probs.iter_mut().enumerate() {
+            if legal_actions[i] >= RAISE_MIN && *p > 0.0 {
+                let q = (*p * inv_pr).powf(temp_inv);
+                *p = q;
+                q_sum += q;
+            }
+        }
+    }
+    let raise_scale = if q_sum > 1e-12 { w_raise / q_sum } else { 0.0 };
+    for (i, p) in probs.iter_mut().enumerate() {
+        let a = legal_actions[i];
+        if a == FOLD {
+            *p = w_fold;
+        } else if a == CALL_CHECK {
+            *p = w_call;
+        } else if a >= RAISE_MIN {
+            *p *= raise_scale;
+        } else if *p > 0.0 {
             *p = p.powf(temp_inv);
         }
     }

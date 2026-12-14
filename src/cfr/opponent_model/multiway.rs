@@ -6,7 +6,7 @@ use crate::{
         BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_FLUSH_MIN, BUCKET_TRIPS_MIN,
         BUCKET_TWO_PAIR_MIN, PostflopBucket, PreflopHand, preflop_strength_tier,
     },
-    game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, ROUND_RIVER},
+    game::config::{CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, ROUND_RIVER},
 };
 
 /** Approximate 6-max seat position (`0=UTG`, `1=MP`, `2=CO`, `3=BTN`) from active opponent count. */
@@ -259,7 +259,7 @@ impl OpponentTracker {
          *    poor fold equity when semi-bluff raising into multiple players. */
         let semibluff_damp = 0.35_f64.powi(extra_opps);
         let shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
-            if a == ALL_IN || (a >= RAISE_MIN && ctx.to_call > 0) {
+            if a >= RAISE_POT || (a >= RAISE_MIN && ctx.to_call > 0) {
                 1.0
             } else if a >= RAISE_MIN {
                 1.0 - semibluff_damp
@@ -293,7 +293,7 @@ impl OpponentTracker {
         /* 3) One-Pair & Low/Mid Overpair hands (30..55) in multi-way pots:
          *    Pot control! Avoid bloating pots or stacking off with a single pair against multiple opponents. */
         let mut shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
-            if a == ALL_IN || (a == RAISE_HALF_POT && ctx.bucket < BUCKET_OVERPAIR_MIN) {
+            if a >= RAISE_POT || (a == RAISE_HALF_POT && ctx.bucket < BUCKET_OVERPAIR_MIN) {
                 1.0
             } else if a >= RAISE_MIN
                 && (ctx.to_call > 0

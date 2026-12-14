@@ -19,8 +19,8 @@ use crate::{
             BIG_BLIND, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            RoundHistory, TexasHoldemGame,
+            ALL_IN, CALL_CHECK, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+            RAISE_POT, RAISE_THIRD_POT, RoundHistory, TexasHoldemGame,
         },
     },
 };
@@ -341,15 +341,21 @@ fn sample_station_action(c: &OppSpot<'_>, rng: &mut SmallRng) -> u8 {
 fn sample_maniac_action(c: &OppSpot<'_>, rng: &mut SmallRng) -> u8 {
     let r: f64 = rng.random();
     if c.to_call == 0 {
-        if r < 0.40 && c.legal.contains(&RAISE_HALF_POT) {
+        if r < 0.20 && c.legal.contains(&RAISE_OVERBET) {
+            RAISE_OVERBET
+        } else if r < 0.35 && c.legal.contains(&RAISE_POT) {
+            RAISE_POT
+        } else if r < 0.50 && c.legal.contains(&RAISE_HALF_POT) {
             RAISE_HALF_POT
-        } else if r < 0.65 && c.legal.contains(&RAISE_THIRD_POT) {
+        } else if r < 0.72 && c.legal.contains(&RAISE_THIRD_POT) {
             RAISE_THIRD_POT
-        } else if r < 0.80 && c.legal.contains(&RAISE_MIN) {
+        } else if r < 0.85 && c.legal.contains(&RAISE_MIN) {
             RAISE_MIN
         } else {
             CALL_CHECK
         }
+    } else if r < 0.25 && c.legal.contains(&RAISE_POT) {
+        RAISE_POT
     } else if r < 0.35 && c.legal.contains(&RAISE_HALF_POT) {
         RAISE_HALF_POT
     } else if r < 0.50 && c.legal.contains(&ALL_IN) {
@@ -472,12 +478,12 @@ fn sample_overbet_aggro_action(c: &OppSpot<'_>, rng: &mut SmallRng) -> u8 {
         let (has_fd, has_sd) = detect_draws(c.hole, c.board);
         if c.to_call == 0 {
             if c.round == ROUND_FLOP {
-                if rng.random_bool(0.75) && c.legal.contains(&RAISE_HALF_POT) {
-                    RAISE_HALF_POT
+                if rng.random_bool(0.75) && c.legal.contains(&RAISE_POT) {
+                    RAISE_POT
                 } else {
                     pick_preferred_action(
                         c.legal,
-                        &[RAISE_THIRD_POT, RAISE_HALF_POT, CALL_CHECK],
+                        &[RAISE_HALF_POT, RAISE_THIRD_POT, RAISE_POT, CALL_CHECK],
                         rng,
                     )
                 }
@@ -485,13 +491,19 @@ fn sample_overbet_aggro_action(c: &OppSpot<'_>, rng: &mut SmallRng) -> u8 {
             {
                 pick_preferred_action(
                     c.legal,
-                    &[RAISE_HALF_POT, ALL_IN, RAISE_THIRD_POT, CALL_CHECK],
+                    &[RAISE_OVERBET, RAISE_POT, RAISE_HALF_POT, ALL_IN, CALL_CHECK],
                     rng,
                 )
             } else if rng.random_bool(0.38) {
                 pick_preferred_action(
                     c.legal,
-                    &[RAISE_HALF_POT, RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                    &[
+                        RAISE_OVERBET,
+                        RAISE_POT,
+                        RAISE_HALF_POT,
+                        RAISE_THIRD_POT,
+                        CALL_CHECK,
+                    ],
                     rng,
                 )
             } else if c.round > ROUND_TURN && rng.random_bool(0.35) {
@@ -504,7 +516,11 @@ fn sample_overbet_aggro_action(c: &OppSpot<'_>, rng: &mut SmallRng) -> u8 {
             || (c.round == ROUND_FLOP && rng.random_bool(0.30))
             || (c.round > ROUND_FLOP && rng.random_bool(0.20) && bucket < BUCKET_WEAK_PAIR_MIN)
         {
-            pick_preferred_action(c.legal, &[RAISE_HALF_POT, ALL_IN, CALL_CHECK], rng)
+            pick_preferred_action(
+                c.legal,
+                &[RAISE_OVERBET, RAISE_POT, RAISE_HALF_POT, ALL_IN, CALL_CHECK],
+                rng,
+            )
         } else if bucket >= BUCKET_TOP_PAIR_MIN
             || ((bucket >= BUCKET_WEAK_PAIR_MIN || has_fd || has_sd)
                 && c.to_call <= (c.pot / 2).max(BIG_BLIND * 3))

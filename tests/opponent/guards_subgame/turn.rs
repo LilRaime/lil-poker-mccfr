@@ -1,6 +1,6 @@
 use crate::opponent::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, Spot, make_aggro_maniac,
-    make_overbet_bluffer,
+    make_overbet_bluffer, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, GuardSet, OpponentTracker},
@@ -15,8 +15,8 @@ use rand::rngs::SmallRng;
 #[test]
 fn test_subgame_turn_shove_and_overbet_folds() {
     type FoldCase<'a> = (Spot, &'a OpponentTracker, &'a [u8], &'a [f64], &'a str);
-    const CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.95, 0.0, 0.0, 0.0, 0.0];
-    const CALL_HEAVY_90: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
+    const CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
+    const CALL_HEAVY_90: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
@@ -165,12 +165,12 @@ fn test_subgame_turn_shove_and_overbet_folds() {
 #[test]
 fn test_subgame_turn_caps_and_pot_control() {
     type CapCase<'a> = (Spot, &'a OpponentTracker, &'a [u8], &'a [f64], u8, &'a str);
-    const RAW_ALLIN: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.05, 0.0, 0.90];
-    const SHOVE_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.05, 0.10, 0.0, 0.0, 0.25, 0.60];
-    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.10, 0.10, 0.40, 0.40, 0.0];
-    const RAISE_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.20, 0.30, 0.30, 0.20, 0.0];
-    const OVERBET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.05, 0.05, 0.75, 0.0];
-    const JAM_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.25, 0.25, 0.0, 0.0, 0.50];
+    const RAW_ALLIN: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.05, 0.0, 0.90]);
+    const SHOVE_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.10, 0.0, 0.0, 0.25, 0.60]);
+    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.10, 0.10, 0.40, 0.40, 0.0]);
+    const RAISE_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.20, 0.30, 0.30, 0.20, 0.0]);
+    const OVERBET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.05, 0.05, 0.75, 0.0]);
+    const JAM_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.25, 0.25, 0.0, 0.0, 0.50]);
 
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
@@ -292,8 +292,8 @@ fn test_subgame_turn_caps_and_pot_control() {
     }
 
     /* Deep Turn Top Pair >1.5x pot must cap ALL_IN; weak straight draw must strip 1.35x overbet vs maniac */
-    let deep_tp_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.26, 0.14, 0.0, 0.0, 0.60];
-    let weak_draw_donk: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.63, 0.04, 0.10, 0.23, 0.0];
+    let deep_tp_jam: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.26, 0.14, 0.0, 0.0, 0.60]);
+    let weak_draw_donk: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.63, 0.04, 0.10, 0.23, 0.0]);
     let (tp_open_counts, tp_open_reasons) = Spot::post("8c Jc", "Js 3s 5h 6h")
         .pot(0, 3000)
         .stacks(150, 6852)
@@ -317,7 +317,7 @@ fn test_subgame_turn_caps_and_pot_control() {
     );
 
     /* Clean unpaired dry Turn Overpair vs small bet must unlock raises without PostSubgameReraiseCap */
-    let clean_op_raise: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.20, 0.25, 0.35, 0.20, 0.0];
+    let clean_op_raise: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.20, 0.25, 0.35, 0.20, 0.0]);
     let (op_counts, op_reasons) = Spot::post("As Ah", "Kd 8c 3s 2h")
         .pot(400, 1200)
         .stacks(100, 8500)
@@ -330,7 +330,7 @@ fn test_subgame_turn_caps_and_pot_control() {
     );
 
     /* Subgame Turn Set with compact/passive policy must not force PostPolarizedValueSizing */
-    let compact_set: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.45, 0.35, 0.15, 0.05, 0.0];
+    let compact_set: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.45, 0.35, 0.15, 0.05, 0.0]);
     let (_, set_reasons) = Spot::post("8h 8c", "Ad 8s 3c 4h")
         .pot(0, 1000)
         .stacks(100, 8000)
@@ -345,9 +345,9 @@ fn test_subgame_turn_caps_and_pot_control() {
 #[test]
 fn test_subgame_turn_value_bet_floors() {
     type FloorCase<'a> = (Spot, &'a [f64], usize, usize, bool, &'a str);
-    const PASSIVE_88: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.88, 0.0, 0.12, 0.0, 0.0];
-    const PASSIVE_85: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.10, 0.05, 0.0, 0.0];
-    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.10, 0.10, 0.45, 0.35, 0.0];
+    const PASSIVE_88: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.88, 0.0, 0.12, 0.0, 0.0]);
+    const PASSIVE_85: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.10, 0.05, 0.0, 0.0]);
+    const BET_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.10, 0.10, 0.45, 0.35, 0.0]);
 
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_125);
@@ -404,7 +404,7 @@ fn test_subgame_turn_value_bet_floors() {
 
 #[test]
 fn test_subgame_turn_draw_and_overbet_bluffer_defense() {
-    const DRAW_CALL_PROBS: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.85, 0.05, 0.0, 0.0, 0.0];
+    const DRAW_CALL_PROBS: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.85, 0.05, 0.0, 0.0, 0.0]);
 
     let overbet = make_overbet_bluffer();
     let neutral = OpponentTracker::new();
@@ -543,7 +543,7 @@ fn test_turn_strong_draw_non_clobber_and_guard_set_all() {
     /* 2. Turn strong flush draw (bucket 20 in 15..=27) facing affordable bet must NOT fold in subgame or Tier-3 */
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(90_011);
-    let probs = [0.05, 0.90, 0.05, 0.0, 0.0, 0.0];
+    let probs = probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]);
     let draw_spot = Spot::post("As 5s", "Ks 9s 4d 2c")
         .pot(400, 1600)
         .stacks(100, 8000);
@@ -575,8 +575,10 @@ fn test_turn_strong_draw_non_clobber_and_guard_set_all() {
 
 #[test]
 fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
-    const SUBGAME_CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] = [0.13, 0.74, 0.05, 0.03, 0.03, 0.02];
-    const SUBGAME_MIXED_CONT: [f64; HOLDEM_NUM_ACTIONS] = [0.32, 0.38, 0.07, 0.12, 0.05, 0.06];
+    const SUBGAME_CALL_HEAVY: [f64; HOLDEM_NUM_ACTIONS] =
+        probs6([0.13, 0.74, 0.05, 0.03, 0.03, 0.02]);
+    const SUBGAME_MIXED_CONT: [f64; HOLDEM_NUM_ACTIONS] =
+        probs6([0.32, 0.38, 0.07, 0.12, 0.05, 0.06]);
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_205);
 
@@ -634,7 +636,7 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
     );
 
     /* 4. Turn dead-stack skip and high-pot-odds bluff-raise fold preservation */
-    let turn_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.0, 0.0, 0.0, 0.95];
+    let turn_jam: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.0, 0.0, 0.95]);
     let dead_stack_turn = Spot::post("Kc 9s", "Kd 7h 2c 4s")
         .pot(1_600, 3_200)
         .stacks(100, 1_720)
@@ -649,7 +651,8 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
         tr_dead_t.guard_reasons
     );
 
-    let turn_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] = [0.45, 0.05, 0.50, 0.0, 0.0, 0.0];
+    let turn_bluff_raise_not_call: [f64; HOLDEM_NUM_ACTIONS] =
+        probs6([0.45, 0.05, 0.50, 0.0, 0.0, 0.0]);
     let second_pair_turn = Spot::post("Qc Ts", "Kd Th 2c 4s")
         .pot(1_500, 2_500)
         .stacks(100, 8_000)

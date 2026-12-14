@@ -9,9 +9,9 @@ use crate::game::{
     holdem::{Card, evaluate_7cards},
 };
 
-use super::super::draws::{detect_draws_detailed, is_double_gutshot};
+use super::super::draws::{detect_draws_detailed, detect_flush_draw_only, is_double_gutshot};
 use super::super::texture::{FastBoardSummary, compute_board_summary};
-use super::high_card::detect_flop_backdoors;
+use super::high_card::has_nut_flop_bdfd;
 use super::{find_unseen_flush_rank, postflop_equity_bucket_with_summary};
 
 pub const BUCKET_EXTENDED_MIN: usize = 88;
@@ -154,7 +154,7 @@ fn bucket_extended_flop_turn(
     summary: FastBoardSummary,
 ) -> usize {
     if b0 == 49 {
-        return if detect_draws_detailed(&hole, board).is_nut_flush_draw {
+        return if detect_flush_draw_only(&hole, board).1 {
             BUCKET_TOP_PAIR_NUT_FD
         } else {
             b0
@@ -194,7 +194,7 @@ fn bucket_extended_flop_turn(
                 return BUCKET_PAIR_GUTSHOT;
             }
         }
-        if board.len() == 3 && detect_flop_backdoors(hole, board).1 {
+        if board.len() == 3 && has_nut_flop_bdfd(hole, board) {
             return BUCKET_FLOP_WEAK_PAIR_BDFD;
         }
         return b0;
@@ -208,10 +208,10 @@ fn bucket_extended_flop_turn(
                 b0
             };
         }
-        if (51..=55).contains(&b0) && detect_flop_backdoors(hole, board).1 {
+        if (51..=55).contains(&b0) && has_nut_flop_bdfd(hole, board) {
             return BUCKET_FLOP_OVERPAIR_BDFD;
         }
-        if (41..=47).contains(&b0) && detect_flop_backdoors(hole, board).1 {
+        if (41..=47).contains(&b0) && has_nut_flop_bdfd(hole, board) {
             return BUCKET_FLOP_TOP_PAIR_BDFD;
         }
     }

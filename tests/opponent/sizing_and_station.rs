@@ -1,10 +1,13 @@
 use super::{
     LEGAL_FULL, LEGAL_OPEN, Spot, board, make_aggro_maniac, make_calling_station,
-    make_passive_station,
+    make_passive_station, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{ExploitRequest, OpponentTracker},
-    game::holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+    game::holdem::{
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+        RAISE_THIRD_POT,
+    },
 };
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
@@ -16,7 +19,7 @@ fn test_exploit_guardrails_and_toggles() {
     assert_eq!(tracker.fold_count, 0);
     assert_eq!(tracker.call_count, 30);
 
-    let bp = vec![0.30, 0.40, 0.15, 0.10, 0.05, 0.0];
+    let bp = probs6([0.30, 0.40, 0.15, 0.10, 0.05, 0.0]);
     let legal = vec![FOLD, CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT];
 
     /* 1. When exploit is disabled: MUST return identical blueprint probabilities! */
@@ -86,7 +89,7 @@ fn test_limper_exploitation_and_float_probe() {
     assert!(tracker.flop_check_ratio() > 0.80);
 
     /* Test 1: Preflop ISO-raise against limper on BB (bucket 40, to_call = 0) */
-    let base_strat = [0.0, 0.60, 0.20, 0.20, 0.0, 0.0];
+    let base_strat = probs6([0.0, 0.60, 0.20, 0.20, 0.0, 0.0]);
     let legal = [CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT];
     let adj_limp = tracker.adjust_strategy(&ExploitRequest {
         blueprint_probs: &base_strat,
@@ -120,7 +123,7 @@ fn test_limper_exploitation_and_float_probe() {
 #[test]
 fn test_dynamic_bet_sizing_against_leaks() {
     let station_tracker = make_calling_station();
-    let base_strat = [0.10, 0.30, 0.15, 0.15, 0.15, 0.15];
+    let base_strat = probs6([0.10, 0.30, 0.15, 0.15, 0.15, 0.15]);
 
     /* 1. Strong hand (bucket 50) against calling station -> Total raises increase & overbets boosted more than RAISE_MIN */
     let adj_station_strong = station_tracker.adjust_strategy(&ExploitRequest {
@@ -189,7 +192,7 @@ fn test_dynamic_bet_sizing_against_leaks() {
 
     /* 4. High-VPIP aggro maniac -> call-down bluff catchers boosted, folds reduced */
     let maniac = make_aggro_maniac();
-    let bp = [0.20, 0.50, 0.15, 0.15, 0.0, 0.0];
+    let bp = probs6([0.20, 0.50, 0.15, 0.15, 0.0, 0.0]);
     let adj_maniac = maniac.adjust_strategy(&ExploitRequest {
         blueprint_probs: &bp,
         legal_actions: &LEGAL_FULL,
@@ -210,7 +213,7 @@ fn test_passive_station_value_extraction_boost() {
     let tracker = make_passive_station();
     let mut rng = rand::rngs::SmallRng::seed_from_u64(777);
     /* SubgameSolver / blueprint passive vector where CALL_CHECK is 90% and RAISE_HALF_POT is 0% */
-    let passive_solver_probs = [0.0, 0.90, 0.05, 0.05, 0.0, 0.0];
+    let passive_solver_probs = probs6([0.0, 0.90, 0.05, 0.05, 0.0, 0.0]);
     let safe_board = board("Ac 9d 4h Js 2c");
 
     /* 1. Turn (round 3) & River (round 4) with Top Pair Good Kicker (bucket 47) or Overpair (bucket 55):
@@ -223,7 +226,11 @@ fn test_passive_station_value_extraction_boost() {
                 .once(&tracker, &passive_solver_probs, &LEGAL_OPEN, &mut rng)
                 .0;
             assert!(
-                act == RAISE_HALF_POT || act == RAISE_THIRD_POT || (bucket >= 65 && act == ALL_IN),
+                act == RAISE_POT
+                    || act == RAISE_OVERBET
+                    || act == RAISE_HALF_POT
+                    || act == RAISE_THIRD_POT
+                    || (bucket >= 65 && act == ALL_IN),
                 "Against passive check/call station on round {round} with bucket {bucket}, bot must value-bet large instead of checking, got {act}"
             );
         }
@@ -283,7 +290,7 @@ fn test_additive_street_overfolder_stab_and_bb_limp_iso() {
         overfolder.record_action_street_detailed(turn_act, 4, true, 0, 1400);
         overfolder.end_hand();
     }
-    let passive_raw = [0.0, 0.92, 0.08, 0.0, 0.0, 0.0];
+    let passive_raw = probs6([0.0, 0.92, 0.08, 0.0, 0.0, 0.0]);
     let safe_board = board("Ts 4h 2d 7c 9s");
     let turn_spot = Spot::bucket_only(3, 4)
         .pot(0, 1200)
@@ -324,7 +331,7 @@ fn test_additive_street_overfolder_stab_and_bb_limp_iso() {
         }
         limper.end_hand();
     }
-    let limp_check_prior = [0.0, 0.90, 0.08, 0.02, 0.0, 0.0];
+    let limp_check_prior = probs6([0.0, 0.90, 0.08, 0.02, 0.0, 0.0]);
     let iso_spot = Spot::bucket_only(1, 24).pot(0, 200);
     let mut iso_raises = 0usize;
     for _ in 0..60 {

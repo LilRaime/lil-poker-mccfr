@@ -1,6 +1,6 @@
 use super::{assert_short_stack, pf_bucket, raise_count};
 use crate::opponent::{
-    LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac,
+    LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker, ShortStackRequest},
@@ -15,8 +15,8 @@ use rand::rngs::SmallRng;
 #[test]
 fn test_select_action_purified_defense() {
     let legal = [FOLD, CALL_CHECK];
-    let p_trash = [0.60, 0.40, 0.0, 0.0, 0.0, 0.0];
-    let p_monster = [0.05, 0.85, 0.10, 0.0, 0.0, 0.0];
+    let p_trash = probs6([0.60, 0.40, 0.0, 0.0, 0.0, 0.0]);
+    let p_monster = probs6([0.05, 0.85, 0.10, 0.0, 0.0, 0.0]);
     let p_clean = [0.02, 0.98];
     let cases = [
         (
@@ -49,7 +49,8 @@ fn test_select_action_purified_defense() {
     }
 
     /* Deep-stack non-premium 4-bet jam cap & low-frequency (< 8%) ALL_IN purification */
-    let call_dom_with_4pct_jam: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.90, 0.03, 0.0, 0.03, 0.04];
+    let call_dom_with_4pct_jam: [f64; HOLDEM_NUM_ACTIONS] =
+        probs6([0.0, 0.90, 0.03, 0.0, 0.03, 0.04]);
     let deep_aj = Spot::preflop("Ac Jd").pot(675, 1125).stacks(100, 9775);
     let (c_aj, _) = deep_aj.sample(
         &tracker,
@@ -83,7 +84,7 @@ fn test_select_action_purified_defense() {
         .stacks(100, 3000);
     let (c_shallow, _) = shallow_aa_flop.sample(
         &tracker,
-        &[0.0, 0.94, 0.0, 0.0, 0.0, 0.06],
+        &probs6([0.0, 0.94, 0.0, 0.0, 0.0, 0.06]),
         &LEGAL_SHOVE,
         400,
         &mut rng,
@@ -97,7 +98,7 @@ fn test_select_action_purified_defense() {
 #[test]
 fn test_short_stack_15bb_and_10bb_nash_calls() {
     let legal = [FOLD, CALL_CHECK];
-    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.92, 0.08, 0.0, 0.0, 0.0, 0.0];
+    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.92, 0.08, 0.0, 0.0, 0.0, 0.0]);
     let maniac = make_shove_maniac();
     let mut rng = SmallRng::seed_from_u64(101);
 
@@ -186,7 +187,7 @@ fn test_short_stack_nash_bb_min_raise_defends() {
 
 #[test]
 fn test_short_stack_effective_nash_push_call_and_sb_limp_elimination() {
-    let raw_limp = [0.10, 0.80, 0.10, 0.0, 0.0, 0.0];
+    let raw_limp = probs6([0.10, 0.80, 0.10, 0.0, 0.0, 0.0]);
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(4242);
 
@@ -224,7 +225,7 @@ fn test_short_stack_effective_nash_push_call_and_sb_limp_elimination() {
     let c_jj = s_jj
         .sample(
             &tracker,
-            &[0.0, 0.45, 0.55, 0.0, 0.0, 0.0],
+            &probs6([0.0, 0.45, 0.55, 0.0, 0.0, 0.0]),
             &LEGAL_FULL,
             40,
             &mut rng,
@@ -246,7 +247,7 @@ fn test_short_stack_effective_nash_push_call_and_sb_limp_elimination() {
 
 #[test]
 fn test_maniac_preflop_shove_defense() {
-    let call_heavy = [0.05, 0.90, 0.05, 0.0, 0.0, 0.0];
+    let call_heavy = probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]);
     let cases = [
         (
             77,
@@ -287,13 +288,13 @@ fn test_preflop_deep_and_multiway_shove_defense() {
     let cases = [
         (
             Spot::bucket_only(1, 6).pot(4000, 5000),
-            [0.20, 0.80, 0.0, 0.0, 0.0, 0.0],
+            probs6([0.20, 0.80, 0.0, 0.0, 0.0, 0.0]),
             FOLD,
             "Pocket 88 facing a 40 BB shove must fold!",
         ),
         (
             Spot::bucket_only(1, 0).pot(4000, 5000),
-            [0.40, 0.60, 0.0, 0.0, 0.0, 0.0],
+            probs6([0.40, 0.60, 0.0, 0.0, 0.0, 0.0]),
             CALL_CHECK,
             "Pocket Aces facing shove must call!",
         ),
@@ -303,7 +304,7 @@ fn test_preflop_deep_and_multiway_shove_defense() {
                 .active(2)
                 .pot(15490, 22160)
                 .stacks(800, 15490),
-            [0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+            probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]),
             FOLD,
             "KQs must fold to a 19.4 BB multiway cold 3-bet squeeze shove with no reads",
         ),
@@ -358,7 +359,7 @@ fn test_preflop_deep_and_multiway_shove_defense() {
             .stacks(100, my_chips)
             .once(
                 &extreme_shover,
-                &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+                &probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]),
                 &legal,
                 &mut rng,
             );
@@ -375,7 +376,7 @@ fn test_preflop_deep_and_multiway_shove_defense() {
         .stacks(100, 9750)
         .once(
             &tracker,
-            &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+            &probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]),
             &LEGAL_FULL,
             &mut rng,
         );
@@ -451,7 +452,7 @@ fn test_6max_short_stack_no_open_limp_and_64o_99_nash_bounds() {
     let act_99 = s_99
         .once(
             &tracker,
-            &[0.10, 0.85, 0.0, 0.0, 0.0, 0.05],
+            &probs6([0.10, 0.85, 0.0, 0.0, 0.0, 0.05]),
             &LEGAL_SHOVE,
             &mut rng,
         )

@@ -16,7 +16,8 @@ pub use benchmark::{
     run_holdem_lbr_benchmark, run_holdem_lbr_benchmark_preloaded, run_holdem_multiway_benchmark,
 };
 pub use compact::{
-    COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, QUANT_MAX, dequantize_probs, quantize_probs,
+    COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStrategy, QUANT_MAX,
+    dequantize_probs, quantize_probs,
 };
 pub use engine::{SimHandConfig, simulate_holdem_hand, simulate_holdem_hand_traced};
 pub use replay::{
@@ -24,9 +25,9 @@ pub use replay::{
     replay_match_log_str, replay_match_log_str_with_ev_audit, run_live_log_replay,
 };
 pub use strategy::{
-    HoldemStrategy, STRATEGY_BIN_MAGIC, estimate_strategy_ram_mb, find_strategy_or_fallback,
-    find_strategy_or_fallback_source, load_holdem_strategy, load_holdem_strategy_f32,
-    read_strategy_bin_f32, resolve_holdem_strategy_path, try_load_holdem_strategy,
-    try_load_holdem_strategy_f32, write_strategy_bin_entry, write_strategy_bin_header,
-    write_strategy_bin_map,
+    HoldemStrategy, STRATEGY_BIN_MAGIC, STRATEGY_BIN_MAGIC_V1, estimate_strategy_ram_mb,
+    find_strategy_or_fallback, find_strategy_or_fallback_source, load_holdem_strategy,
+    load_holdem_strategy_f32, read_strategy_bin_f32, remap_probs_6_to_8,
+    resolve_holdem_strategy_path, try_load_holdem_strategy, try_load_holdem_strategy_f32,
+    write_strategy_bin_entry, write_strategy_bin_header, write_strategy_bin_map,
 };

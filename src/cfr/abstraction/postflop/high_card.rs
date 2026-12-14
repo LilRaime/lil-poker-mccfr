@@ -44,6 +44,45 @@ pub(super) fn bucket_high_card_or_draw(hole: [Card; NUM_HOLE_CARDS], board: &[Ca
         .unwrap_or_else(|| bucket_unpaired_high_card(hole_high, hole_low, false))
 }
 
+/** Fast nut-backdoor-flush-draw check without computing straight backdoor LUTs. */
+#[inline(always)]
+pub(super) fn has_nut_flop_bdfd(hole: [Card; NUM_HOLE_CARDS], board: &[Card]) -> bool {
+    let r0 = hole[0].rank as usize;
+    let r1 = hole[1].rank as usize;
+    if r0 < 11 && r1 < 11 {
+        return false;
+    }
+    let s0 = hole[0].suit as usize;
+    let s1 = hole[1].suit as usize;
+    if s0 == s1 {
+        let mut board_suit_cnt = 0usize;
+        let mut board_has_ace = false;
+        for &c in board {
+            if c.suit as usize == s0 {
+                board_suit_cnt += 1;
+                if c.rank as usize == 12 {
+                    board_has_ace = true;
+                }
+            }
+        }
+        return board_suit_cnt == 1
+            && (r0 == 12 || r1 == 12 || ((r0 == 11 || r1 == 11) && board_has_ace));
+    }
+
+    let mut suit_cnt = [0u8; 4];
+    let mut ace_mask = 0u8;
+    for &c in board {
+        let cs = c.suit as usize;
+        suit_cnt[cs] += 1;
+        if c.rank as usize == 12 {
+            ace_mask |= 1u8 << cs;
+        }
+    }
+    let c0_nut = suit_cnt[s0] == 2 && (r0 == 12 || (r0 == 11 && (ace_mask & (1u8 << s0)) != 0));
+    let c1_nut = suit_cnt[s1] == 2 && (r1 == 12 || (r1 == 11 && (ace_mask & (1u8 << s1)) != 0));
+    c0_nut || c1_nut
+}
+
 pub(super) fn detect_flop_backdoors(
     hole: [Card; NUM_HOLE_CARDS],
     board: &[Card],

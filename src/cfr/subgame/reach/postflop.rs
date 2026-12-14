@@ -2,7 +2,9 @@ use super::ReachContext;
 use crate::{
     cfr::abstraction::detect_draws,
     game::{
-        config::{ALL_IN, RAISE_HALF_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
+        config::{
+            ALL_IN, RAISE_HALF_POT, RAISE_OVERBET, RAISE_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
+        },
         holdem::{Card, Rank, evaluate_7cards},
     },
 };
@@ -22,7 +24,7 @@ fn effective_category(cand: [Card; 2], street_board: &[Card], board_paired: bool
 
 #[inline]
 fn scaled_pair_raise_weight(base: f64, sizing: u8, bluff_mult: f64) -> f64 {
-    if bluff_mult > 1.2 && (sizing == ALL_IN || sizing == RAISE_HALF_POT) {
+    if bluff_mult > 1.2 && sizing >= RAISE_HALF_POT {
         (base * bluff_mult.sqrt().clamp(1.0, 1.8)).min(0.85)
     } else {
         base
@@ -31,7 +33,7 @@ fn scaled_pair_raise_weight(base: f64, sizing: u8, bluff_mult: f64) -> f64 {
 
 #[inline]
 fn scaled_air_raise_weight(base: f64, sizing: u8, ctx: &ReachContext) -> f64 {
-    let sizing_mult = if sizing == ALL_IN || sizing == RAISE_HALF_POT {
+    let sizing_mult = if sizing >= RAISE_HALF_POT {
         match ctx.overbet_value_rate {
             Some(vr) if vr >= 0.75 => 0.35,
             Some(vr) if vr <= 0.35 => 1.55,
@@ -47,9 +49,7 @@ fn scaled_air_raise_weight(base: f64, sizing: u8, ctx: &ReachContext) -> f64 {
 
 #[inline]
 fn scaled_value_raise_weight(sizing: u8, ctx: &ReachContext) -> f64 {
-    if (sizing == ALL_IN || sizing == RAISE_HALF_POT)
-        && ctx.overbet_value_rate.is_some_and(|vr| vr >= 0.75)
-    {
+    if sizing >= RAISE_HALF_POT && ctx.overbet_value_rate.is_some_and(|vr| vr >= 0.75) {
         1.20
     } else {
         1.0
@@ -106,6 +106,7 @@ pub(super) fn flop_likelihood(
         } else if f_cat == 1 {
             let base = match ctx.max_opp_raise_flop {
                 ALL_IN => 0.25,
+                RAISE_POT | RAISE_OVERBET => 0.38,
                 RAISE_HALF_POT => 0.55,
                 _ => 0.85,
             };
@@ -115,12 +116,14 @@ pub(super) fn flop_likelihood(
         } else if fd || sd {
             match ctx.max_opp_raise_flop {
                 ALL_IN => 0.40,
+                RAISE_POT | RAISE_OVERBET => 0.52,
                 RAISE_HALF_POT => 0.65,
                 _ => 0.75,
             }
         } else {
             let base = match ctx.max_opp_raise_flop {
                 ALL_IN => 0.03,
+                RAISE_POT | RAISE_OVERBET => 0.045,
                 RAISE_HALF_POT => 0.06,
                 _ => 0.08,
             };
@@ -174,6 +177,7 @@ pub(super) fn turn_likelihood(
         } else if t_cat == 1 {
             let base = match ctx.max_opp_raise_turn {
                 ALL_IN => 0.15,
+                RAISE_POT | RAISE_OVERBET => 0.28,
                 RAISE_HALF_POT => 0.45,
                 _ => 0.70,
             };
@@ -181,12 +185,14 @@ pub(super) fn turn_likelihood(
         } else if fd || sd {
             match ctx.max_opp_raise_turn {
                 ALL_IN => 0.30,
+                RAISE_POT | RAISE_OVERBET => 0.42,
                 RAISE_HALF_POT => 0.55,
                 _ => 0.65,
             }
         } else {
             let base = match ctx.max_opp_raise_turn {
                 ALL_IN => 0.02,
+                RAISE_POT | RAISE_OVERBET => 0.03,
                 RAISE_HALF_POT => 0.04,
                 _ => 0.05,
             };
@@ -236,6 +242,7 @@ pub(super) fn river_likelihood(
     } else if r_cat == 1 {
         let base = match ctx.max_opp_raise_river {
             ALL_IN => 0.12,
+            RAISE_POT | RAISE_OVERBET => 0.20,
             RAISE_HALF_POT => 0.30,
             _ => 0.60,
         };
@@ -243,6 +250,7 @@ pub(super) fn river_likelihood(
     } else {
         let base = match ctx.max_opp_raise_river {
             ALL_IN => 0.03,
+            RAISE_POT | RAISE_OVERBET => 0.045,
             RAISE_HALF_POT => 0.06,
             _ => 0.08,
         };

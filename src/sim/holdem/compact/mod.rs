@@ -1,9 +1,9 @@
 /*!
- * Compact Sorted Runtime Strategy Format (`LPCM0001` / `LPCM0002` `.cbin`).
- * Stores sorted `(u64 FNV-1a infoset hash, [u16; 6] quantized probabilities)`
- * in Structure-of-Arrays layout (~20 bytes per infoset, zero heap `String`s),
- * with embedded fallback `StrategyLookupIndex` tables (~11 KB) and 8-byte-aligned
- * `LPCM0002` payload sections for zero-copy read-only `mmap`.
+ * Compact Sorted Runtime Strategy Format (`LPCM0001` / `LPCM0002` / `LPCM0003` `.cbin`).
+ * Stores sorted `(u64 FNV-1a infoset hash, [u16; 8] quantized probabilities)`
+ * in Structure-of-Arrays layout (`24 bytes` per infoset, zero heap `String`s),
+ * with embedded fallback `StrategyLookupIndex` tables and 8-byte-aligned
+ * `LPCM0003` payload sections for zero-copy read-only `mmap`.
  */
 
 mod codec;
@@ -23,6 +23,7 @@ use crate::{
 
 pub const COMPACT_MAGIC: &[u8; 8] = b"LPCM0001";
 pub const COMPACT_MAGIC_V2: &[u8; 8] = b"LPCM0002";
+pub const COMPACT_MAGIC_V3: &[u8; 8] = b"LPCM0003";
 pub const QUANT_MAX: u16 = u16::MAX;
 pub(super) const MAX_COMPACT_ENTRIES: usize = 100_000_000;
 
@@ -70,7 +71,7 @@ pub fn quantize_probs(probs: &[f64; HOLDEM_NUM_ACTIONS]) -> [u16; HOLDEM_NUM_ACT
     floors
 }
 
-/** Dequantizes fixed-point `[u16; 6]` probabilities back to `[f64; 6]`. */
+/** Dequantizes fixed-point `[u16; 8]` probabilities back to `[f64; 8]`. */
 #[inline]
 pub fn dequantize_probs(q: [u16; HOLDEM_NUM_ACTIONS]) -> [f64; HOLDEM_NUM_ACTIONS] {
     let inv = 1.0 / f64::from(QUANT_MAX);
@@ -91,7 +92,7 @@ enum CompactStorage {
     Mapped(Arc<MappedCompactBuf>),
 }
 
-/** Cache-friendly sorted SoA runtime strategy (`20 bytes` per infoset, zero heap `String`s). */
+/** Cache-friendly sorted SoA runtime strategy (`24 bytes` per infoset, zero heap `String`s). */
 #[derive(Clone, Debug)]
 pub struct CompactStrategy {
     storage: CompactStorage,
@@ -161,7 +162,7 @@ impl CompactStrategy {
         self.ram_bytes() as f64 / (1024.0 * 1024.0)
     }
 
-    /** Iterates over quantized `[u16; 6]` probability rows in sorted hash order. */
+    /** Iterates over quantized `[u16; 8]` probability rows in sorted hash order. */
     pub fn iter_quantized(&self) -> impl Iterator<Item = &[u16; HOLDEM_NUM_ACTIONS]> + '_ {
         self.probs_slice().iter()
     }

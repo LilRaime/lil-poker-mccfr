@@ -18,7 +18,8 @@ use crate::{
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
+            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN,
+            SMALL_BLIND, STACK_SIZE,
         },
         holdem::{Card, Rank, RoundHistory, Suit},
     },
@@ -117,7 +118,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
     let has_uncallable_overbet = req.my_chips > 0 && req.to_call > req.my_chips;
     let round = board_len_to_round(req.board.len());
     let legal_flags = LegalActions::parse(req.legal);
-    let legal_u8 = derive_legal_u8(legal_flags, to_call);
+    let legal_u8 = derive_legal_u8(legal_flags, to_call, round, req.raises_this_round);
     let current_bucket = if round == ROUND_PREFLOP {
         preflop_bucket(req.hole[0], req.hole[1]).0
     } else {
@@ -260,8 +261,8 @@ fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32)
     }
 }
 
-fn derive_legal_u8(legal: LegalActions, to_call: i32) -> Vec<u8> {
-    let mut legal_u8: Vec<u8> = Vec::with_capacity(6);
+fn derive_legal_u8(legal: LegalActions, to_call: i32, round: u8, raises_this_round: u8) -> Vec<u8> {
+    let mut legal_u8: Vec<u8> = Vec::with_capacity(HOLDEM_NUM_ACTIONS);
     if to_call > 0 && legal.fold {
         legal_u8.push(FOLD);
     }
@@ -274,6 +275,12 @@ fn derive_legal_u8(legal: LegalActions, to_call: i32) -> Vec<u8> {
         legal_u8.push(RAISE_MIN);
         legal_u8.push(RAISE_THIRD_POT);
         legal_u8.push(RAISE_HALF_POT);
+        if round >= ROUND_FLOP && raises_this_round <= 1 {
+            legal_u8.push(RAISE_POT);
+        }
+        if round >= ROUND_TURN && raises_this_round == 0 {
+            legal_u8.push(RAISE_OVERBET);
+        }
         legal_u8.push(ALL_IN);
     }
     if legal.any_allin() && !legal_u8.contains(&ALL_IN) {

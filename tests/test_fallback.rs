@@ -24,19 +24,21 @@ use lil_poker_mccfr::{
         config::NUM_ROUNDS,
         holdem::{
             ALL_IN, CALL_CHECK, Card, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_THIRD_POT, RoundHistory,
+            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, RoundHistory,
         },
     },
 };
 use std::collections::HashMap;
 use temp_helper::TempFile;
 
-const LEGAL_ALL: [u8; 6] = [
+const LEGAL_ALL: [u8; HOLDEM_NUM_ACTIONS] = [
     FOLD,
     CALL_CHECK,
     RAISE_MIN,
     RAISE_THIRD_POT,
     RAISE_HALF_POT,
+    RAISE_POT,
+    RAISE_OVERBET,
     ALL_IN,
 ];
 
@@ -133,12 +135,21 @@ fn test_fallback_strategy_preflop_and_postflop() {
 fn test_strategy_lookup_index() {
     let hole_aa = hole("As Ah");
     let mut map = HashMap::new();
-    map.insert("P:AA/c".to_string(), vec![0.0, 0.2, 0.4, 0.2, 0.2, 0.0]);
-    map.insert("P:AA/r".to_string(), vec![0.0, 0.0, 0.2, 0.4, 0.3, 0.1]);
-    map.insert("F:B10/c".to_string(), vec![0.1, 0.5, 0.2, 0.1, 0.1, 0.0]);
+    map.insert(
+        "P:AA/c".to_string(),
+        vec![0.0, 0.2, 0.4, 0.2, 0.2, 0.0, 0.0, 0.0],
+    );
+    map.insert(
+        "P:AA/r".to_string(),
+        vec![0.0, 0.0, 0.2, 0.4, 0.3, 0.0, 0.0, 0.1],
+    );
+    map.insert(
+        "F:B10/c".to_string(),
+        vec![0.1, 0.5, 0.2, 0.1, 0.1, 0.0, 0.0, 0.0],
+    );
     map.insert(
         "P:c|F:B10/r".to_string(),
-        vec![0.1, 0.3, 0.2, 0.3, 0.1, 0.0],
+        vec![0.1, 0.3, 0.2, 0.3, 0.1, 0.0, 0.0, 0.0],
     );
 
     let index = StrategyLookupIndex::build_from_map(&map);
@@ -231,7 +242,7 @@ fn test_fallback_high_blinds_and_turn_owned_lookup() {
     let mut map: HashMap<String, Vec<f64>> = HashMap::new();
     map.insert(
         format!("P:rc|F:cc|T:B{bucket}/"),
-        vec![0.0, 0.2, 0.3, 0.3, 0.2, 0.0],
+        vec![0.0, 0.2, 0.3, 0.3, 0.2, 0.0, 0.0, 0.0],
     );
     let found = lookup_strategy_hierarchical_owned(
         |k| map.get(k).cloned(),
@@ -251,7 +262,7 @@ fn test_tier5_truncation_preserves_facing_bet_parity() {
     let mut map: HashMap<String, Vec<f64>> = HashMap::new();
     map.insert(
         format!("P:rc|F:B{bucket}/"),
-        vec![0.0, 0.90, 0.10, 0.0, 0.0, 0.0],
+        vec![0.0, 0.90, 0.10, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
     assert!(
         lookup_strategy_hierarchical_owned(|k| map.get(k).cloned(), &h, &b, 2, &history).is_none(),
@@ -271,8 +282,14 @@ fn test_unified_single_model_multi_stack_keys_and_lookup() {
     }
 
     let mut map: HashMap<String, Vec<f64>> = HashMap::new();
-    map.insert("S15|P:AKs/".to_string(), vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
-    map.insert("P:AKs/".to_string(), vec![0.0, 0.1, 0.5, 0.4, 0.0, 0.0]);
+    map.insert(
+        "S15|P:AKs/".to_string(),
+        vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    );
+    map.insert(
+        "P:AKs/".to_string(),
+        vec![0.0, 0.1, 0.5, 0.4, 0.0, 0.0, 0.0, 0.0],
+    );
 
     for (bb, idx, expected, msg) in [
         (15, ALL_IN as usize, 1.0, "15 BB lookup"),
@@ -305,11 +322,11 @@ fn test_board_texture_keys_hash_parity_and_fallback() {
     let mut map: HashMap<String, Vec<f64>> = HashMap::new();
     map.insert(
         format!("S15|P:rc|F:B{b_mono:02}m/"),
-        vec![0.0, 0.80, 0.20, 0.0, 0.0, 0.0],
+        vec![0.0, 0.80, 0.20, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
     map.insert(
         format!("P:rc|F:B{b_mono:02}/"),
-        vec![0.0, 0.10, 0.0, 0.90, 0.0, 0.0],
+        vec![0.0, 0.10, 0.0, 0.90, 0.0, 0.0, 0.0, 0.0],
     );
 
     let p15 = lookup_stack(&map, h, &mono_board, 2, &history, 15).expect("15 BB textured");
@@ -349,16 +366,16 @@ fn test_turn_texture_stacks_hash_parity_and_three_tier_compatibility() {
     let mut three_tier_map: HashMap<String, Vec<f64>> = HashMap::new();
     three_tier_map.insert(
         "S30|P:rc|F:cc|T:B49/".to_string(),
-        vec![0.0, 0.25, 0.75, 0.0, 0.0, 0.0],
+        vec![0.0, 0.25, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
     let p_3tier = lookup_stack(&three_tier_map, h, &turn_board, 3, &history, 25).expect("3-tier");
     assert!((p_3tier[RAISE_MIN as usize] - 0.75).abs() < 1e-6);
 
     let mut ext_map: HashMap<String, Vec<f64>> = HashMap::new();
-    ext_map.insert(ext_key, vec![0.0, 0.10, 0.0, 0.90, 0.0, 0.0]);
+    ext_map.insert(ext_key, vec![0.0, 0.10, 0.0, 0.90, 0.0, 0.0, 0.0, 0.0]);
     ext_map.insert(
         format!("S45|{}", append_texture_to_key(&base_key, turn_tex)),
-        vec![0.0, 0.50, 0.0, 0.50, 0.0, 0.0],
+        vec![0.0, 0.50, 0.0, 0.50, 0.0, 0.0, 0.0, 0.0],
     );
     let p_ext = lookup_stack(&ext_map, h, &turn_board, 3, &history, 25).expect("S25| + B109c");
     assert!((p_ext[RAISE_THIRD_POT as usize] - 0.90).abs() < 1e-6);

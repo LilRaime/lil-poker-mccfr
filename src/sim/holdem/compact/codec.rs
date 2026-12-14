@@ -1,16 +1,16 @@
-/*! Binary Serialization and Deserialization for `.cbin` (`LPCM0001` / `LPCM0002`) Strategy Files */
+/*! Binary Serialization and Deserialization for `.cbin` (`LPCM0001` / `LPCM0002` / `LPCM0003`) Strategy Files */
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 #[cfg(all(unix, target_endian = "little"))]
 use std::sync::Arc;
 
-use super::super::strategy::try_load_holdem_strategy_f32;
+use super::super::strategy::{remap_probs_6_to_8, try_load_holdem_strategy_f32};
 #[cfg(all(unix, target_endian = "little"))]
 use super::mmap::MappedCompactBuf;
 use super::{
-    COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStorage, CompactStrategy, MAX_COMPACT_ENTRIES,
-    dequantize_probs, quantize_probs,
+    COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStorage, CompactStrategy,
+    MAX_COMPACT_ENTRIES, dequantize_probs, quantize_probs,
 };
 use crate::{
     PokerError, PokerResult,
@@ -19,7 +19,7 @@ use crate::{
 };
 
 impl CompactStrategy {
-    /** Atomically writes aligned `.cbin` (`LPCM0002`) with optional embedded `StrategyLookupIndex`. */
+    /** Atomically writes aligned `.cbin` (`LPCM0003`) with optional embedded `StrategyLookupIndex`. */
     pub fn save_cbin_with_index(
         &self,
         path: &str,
@@ -36,7 +36,7 @@ impl CompactStrategy {
         {
             let file = File::create(&tmp_path)?;
             let mut writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
-            writer.write_all(COMPACT_MAGIC_V2)?;
+            writer.write_all(COMPACT_MAGIC_V3)?;
             let count = hashes.len() as u64;
             writer.write_all(&count.to_le_bytes())?;
             writer.write_all(&0u64.to_le_bytes())?;
@@ -71,13 +71,13 @@ impl CompactStrategy {
         self.save_cbin_with_index(path, None)
     }
 
-    /** Reads `.cbin` (`LPCM0001` or `LPCM0002`) into owned RAM and returns optional `StrategyLookupIndex`. */
+    /** Reads `.cbin` (`LPCM0001`, `LPCM0002`, or `LPCM0003`) into owned RAM and returns optional `StrategyLookupIndex`. */
     pub fn load_cbin_with_index(path: &str) -> PokerResult<(Self, Option<StrategyLookupIndex>)> {
         let file = File::open(path)?;
         let mut reader = BufReader::with_capacity(4 * 1024 * 1024, file);
         let (magic, count, hashes_offset, index_opt) =
             read_cbin_header_and_index(&mut reader, path)?;
-        if &magic == COMPACT_MAGIC_V2 {
+        if &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3 {
             reader.seek(SeekFrom::Start(hashes_offset))?;
         }
         let mut hashes = Vec::with_capacity(count);
@@ -85,12 +85,22 @@ impl CompactStrategy {
             hashes.push(read_u64_le(&mut reader)?);
         }
         let mut probs = Vec::with_capacity(count);
-        for _ in 0..count {
-            let mut row = [0u16; HOLDEM_NUM_ACTIONS];
-            for slot in &mut row {
-                *slot = read_u16_le(&mut reader)?;
+        if &magic == COMPACT_MAGIC_V3 {
+            for _ in 0..count {
+                let mut row = [0u16; HOLDEM_NUM_ACTIONS];
+                for slot in &mut row {
+                    *slot = read_u16_le(&mut reader)?;
+                }
+                probs.push(row);
             }
-            probs.push(row);
+        } else {
+            for _ in 0..count {
+                let mut old = [0u16; 6];
+                for slot in &mut old {
+                    *slot = read_u16_le(&mut reader)?;
+                }
+                probs.push(remap_probs_6_to_8(old));
+            }
         }
         Ok((
             Self {
@@ -103,7 +113,7 @@ impl CompactStrategy {
         ))
     }
 
-    /** Reads `.cbin` (`LPCM0002`) using zero-copy read-only `mmap` on Unix little-endian hosts, falling back transparently to owned reads for `LPCM0001` or empty tables. */
+    /** Reads `.cbin` (`LPCM0003`) using zero-copy read-only `mmap` on Unix little-endian hosts, falling back transparently to owned reads for legacy `LPCM0001`/`LPCM0002` or empty tables. */
     pub fn load_cbin_mmap_with_index(
         path: &str,
     ) -> PokerResult<(Self, Option<StrategyLookupIndex>)> {
@@ -114,7 +124,7 @@ impl CompactStrategy {
             let mut reader = BufReader::with_capacity(64 * 1024, &file);
             let (magic, count, hashes_offset, index_opt) =
                 read_cbin_header_and_index(&mut reader, path)?;
-            if &magic == COMPACT_MAGIC_V2 {
+            if &magic == COMPACT_MAGIC_V3 {
                 if count == 0 {
                     return Ok((Self::empty(), index_opt));
                 }
@@ -182,10 +192,10 @@ fn read_cbin_header_and_index<R: Read>(
 ) -> PokerResult<([u8; 8], usize, u64, Option<StrategyLookupIndex>)> {
     let mut magic = [0u8; 8];
     reader.read_exact(&mut magic)?;
-    if &magic != COMPACT_MAGIC && &magic != COMPACT_MAGIC_V2 {
+    if &magic != COMPACT_MAGIC && &magic != COMPACT_MAGIC_V2 && &magic != COMPACT_MAGIC_V3 {
         return Err(PokerError::InvalidFormat {
             path: path.to_string(),
-            detail: "Missing LPCM0001/LPCM0002 header magic".to_string(),
+            detail: "Missing LPCM0001/LPCM0002/LPCM0003 header magic".to_string(),
         });
     }
     let raw_count = read_u64_le(reader)?;
@@ -199,12 +209,17 @@ fn read_cbin_header_and_index<R: Read>(
             detail: format!("Unreasonable compact entry count: {count}"),
         });
     }
-    let hashes_offset = if &magic == COMPACT_MAGIC_V2 {
+    let hashes_offset = if &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3 {
         read_u64_le(reader)?
     } else {
         0
     };
-    let index_opt = read_optional_index(reader)?;
+    let file_actions = if &magic == COMPACT_MAGIC_V3 {
+        HOLDEM_NUM_ACTIONS
+    } else {
+        6
+    };
+    let index_opt = read_optional_index(reader, file_actions)?;
     Ok((magic, count, hashes_offset, index_opt))
 }
 
@@ -212,7 +227,9 @@ fn has_compact_magic(path: &str) -> PokerResult<bool> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 8];
     match file.read_exact(&mut magic) {
-        Ok(()) => Ok(&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2),
+        Ok(()) => {
+            Ok(&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(e) => Err(PokerError::Io(e)),
     }
@@ -246,16 +263,28 @@ fn write_opt_probs<W: Write>(
     Ok(())
 }
 
-fn read_opt_probs<R: Read>(reader: &mut R) -> PokerResult<Option<[f64; HOLDEM_NUM_ACTIONS]>> {
+fn read_opt_probs<R: Read>(
+    reader: &mut R,
+    file_actions: usize,
+) -> PokerResult<Option<[f64; HOLDEM_NUM_ACTIONS]>> {
     let mut tag = [0u8; 1];
     reader.read_exact(&mut tag)?;
     if tag[0] == 0 {
         return Ok(None);
     }
-    let mut q = [0u16; HOLDEM_NUM_ACTIONS];
-    for s in &mut q {
-        *s = read_u16_le(reader)?;
-    }
+    let q = if file_actions == HOLDEM_NUM_ACTIONS {
+        let mut q = [0u16; HOLDEM_NUM_ACTIONS];
+        for s in &mut q {
+            *s = read_u16_le(reader)?;
+        }
+        q
+    } else {
+        let mut old = [0u16; 6];
+        for s in &mut old {
+            *s = read_u16_le(reader)?;
+        }
+        remap_probs_6_to_8(old)
+    };
     Ok(Some(dequantize_probs(q)))
 }
 
@@ -280,27 +309,24 @@ fn write_optional_index<W: Write>(
     Ok(())
 }
 
-fn read_optional_index<R: Read>(reader: &mut R) -> PokerResult<Option<StrategyLookupIndex>> {
+fn read_optional_index<R: Read>(
+    reader: &mut R,
+    file_actions: usize,
+) -> PokerResult<Option<StrategyLookupIndex>> {
     let mut has = [0u8; 1];
     reader.read_exact(&mut has)?;
     if has[0] == 0 {
         return Ok(None);
     }
-    let mut preflop = [None; NUM_PREFLOP_BUCKETS];
-    for slot in &mut preflop {
-        *slot = read_opt_probs(reader)?;
+    let mut idx = StrategyLookupIndex::new();
+    for b in 0..NUM_PREFLOP_BUCKETS {
+        idx.set_preflop_slot(b, read_opt_probs(reader, file_actions)?);
     }
-    let mut check_streets = [[None; NUM_EXTENDED_EQUITY_BUCKETS]; 3];
-    let mut bet_streets = [[None; NUM_EXTENDED_EQUITY_BUCKETS]; 3];
     for street_idx in 0..3 {
         for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
-            check_streets[street_idx][b] = read_opt_probs(reader)?;
-            bet_streets[street_idx][b] = read_opt_probs(reader)?;
+            idx.set_street_slot(street_idx, false, b, read_opt_probs(reader, file_actions)?);
+            idx.set_street_slot(street_idx, true, b, read_opt_probs(reader, file_actions)?);
         }
     }
-    Ok(Some(StrategyLookupIndex::from_raw_parts(
-        preflop,
-        check_streets,
-        bet_streets,
-    )))
+    Ok(Some(idx))
 }

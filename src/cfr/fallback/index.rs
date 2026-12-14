@@ -5,38 +5,38 @@
 use super::heuristic::{FallbackRequest, get_holdem_fallback_strategy};
 use crate::{
     cfr::abstraction::{
-        postflop_equity_bucket_with_score, postflop_extended_bucket_from_base, preflop_bucket,
-        preflop_bucket_from_name, strip_stack_prefix,
+        char_to_action, postflop_equity_bucket_with_score, postflop_extended_bucket_from_base,
+        preflop_bucket, preflop_bucket_from_name, strip_stack_prefix,
     },
     game::{
         config::{
-            HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS, ROUND_FLOP,
-            ROUND_PREFLOP, ROUND_RIVER,
+            HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS, RAISE_MIN,
+            ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
         },
         holdem::{Card, evaluate_7cards},
     },
 };
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct StreetBucketTable {
-    check: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS],
-    bet: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS],
+    check: Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]>,
+    bet: Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]>,
 }
 
 impl Default for StreetBucketTable {
     fn default() -> Self {
         Self {
-            check: [None; NUM_EXTENDED_EQUITY_BUCKETS],
-            bet: [None; NUM_EXTENDED_EQUITY_BUCKETS],
+            check: vec![None; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
+            bet: vec![None; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct StrategyLookupIndex {
-    preflop_avg: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS],
-    streets: [StreetBucketTable; 3],
+    preflop_avg: Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]>,
+    streets: Box<[StreetBucketTable]>,
 }
 
 impl Default for StrategyLookupIndex {
@@ -48,8 +48,13 @@ impl Default for StrategyLookupIndex {
 impl StrategyLookupIndex {
     pub fn new() -> Self {
         StrategyLookupIndex {
-            preflop_avg: [None; NUM_PREFLOP_BUCKETS],
-            streets: [StreetBucketTable::default(); 3],
+            preflop_avg: vec![None; NUM_PREFLOP_BUCKETS].into_boxed_slice(),
+            streets: vec![
+                StreetBucketTable::default(),
+                StreetBucketTable::default(),
+                StreetBucketTable::default(),
+            ]
+            .into_boxed_slice(),
         }
     }
 
@@ -75,7 +80,7 @@ impl StrategyLookupIndex {
     }
 
     #[inline]
-    pub fn preflop_slots(&self) -> &[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS] {
+    pub fn preflop_slots(&self) -> &[Option<[f64; HOLDEM_NUM_ACTIONS]>] {
         &self.preflop_avg
     }
 
@@ -94,17 +99,26 @@ impl StrategyLookupIndex {
         }
     }
 
-    pub(crate) fn from_raw_parts(
-        preflop_avg: [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS],
-        check_streets: [[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS]; 3],
-        bet_streets: [[Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_EXTENDED_EQUITY_BUCKETS]; 3],
-    ) -> Self {
-        Self {
-            preflop_avg,
-            streets: std::array::from_fn(|i| StreetBucketTable {
-                check: check_streets[i],
-                bet: bet_streets[i],
-            }),
+    #[inline]
+    pub(crate) fn set_preflop_slot(&mut self, idx: usize, val: Option<[f64; HOLDEM_NUM_ACTIONS]>) {
+        if let Some(slot) = self.preflop_avg.get_mut(idx) {
+            *slot = val;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_street_slot(
+        &mut self,
+        street_idx: usize,
+        facing_bet: bool,
+        bucket: usize,
+        val: Option<[f64; HOLDEM_NUM_ACTIONS]>,
+    ) {
+        if let Some(t) = self.streets.get_mut(street_idx) {
+            let arr = if facing_bet { &mut t.bet } else { &mut t.check };
+            if let Some(slot) = arr.get_mut(bucket) {
+                *slot = val;
+            }
         }
     }
 
@@ -190,8 +204,8 @@ impl StrategyLookupIndex {
 
 /** Streaming builder constructing `StrategyLookupIndex` in one pass without intermediate maps. */
 pub struct StrategyIndexBuilder {
-    preflop_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
-    preflop_counts: [usize; NUM_PREFLOP_BUCKETS],
+    preflop_sums: Box<[[f64; HOLDEM_NUM_ACTIONS]]>,
+    preflop_counts: Box<[usize]>,
     street_accums: [StreetBucketAccum; 3],
 }
 
@@ -204,8 +218,9 @@ impl Default for StrategyIndexBuilder {
 impl StrategyIndexBuilder {
     pub fn new() -> Self {
         Self {
-            preflop_sums: [[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
-            preflop_counts: [0usize; NUM_PREFLOP_BUCKETS],
+            preflop_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS]
+                .into_boxed_slice(),
+            preflop_counts: vec![0usize; NUM_PREFLOP_BUCKETS].into_boxed_slice(),
             street_accums: [
                 StreetBucketAccum::new(),
                 StreetBucketAccum::new(),
@@ -216,8 +231,9 @@ impl StrategyIndexBuilder {
 
     pub fn observe(&mut self, key: &str, vals: &[f64; HOLDEM_NUM_ACTIONS]) {
         let acts = key.split('/').nth(1).unwrap_or("");
-        let facing_bet =
-            acts.contains('r') || acts.contains('t') || acts.contains('h') || acts.contains('a');
+        let facing_bet = acts
+            .bytes()
+            .any(|b| char_to_action(b).is_some_and(|a| a >= RAISE_MIN));
 
         if let Some(b) = parse_street_bucket(key, "F:B") {
             self.street_accums[0].add(b, facing_bet, vals);
@@ -233,29 +249,32 @@ impl StrategyIndexBuilder {
     pub fn build(self) -> StrategyLookupIndex {
         StrategyLookupIndex {
             preflop_avg: finalize_preflop_avg(&self.preflop_sums, &self.preflop_counts),
-            streets: [
+            streets: vec![
                 self.street_accums[0].finalize(),
                 self.street_accums[1].finalize(),
                 self.street_accums[2].finalize(),
-            ],
+            ]
+            .into_boxed_slice(),
         }
     }
 }
 
 struct StreetBucketAccum {
-    check_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    check_counts: [usize; NUM_EXTENDED_EQUITY_BUCKETS],
-    bet_sums: [[f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-    bet_counts: [usize; NUM_EXTENDED_EQUITY_BUCKETS],
+    check_sums: Box<[[f64; HOLDEM_NUM_ACTIONS]]>,
+    check_counts: Box<[usize]>,
+    bet_sums: Box<[[f64; HOLDEM_NUM_ACTIONS]]>,
+    bet_counts: Box<[usize]>,
 }
 
 impl StreetBucketAccum {
     fn new() -> Self {
         Self {
-            check_sums: [[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            check_counts: [0usize; NUM_EXTENDED_EQUITY_BUCKETS],
-            bet_sums: [[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS],
-            bet_counts: [0usize; NUM_EXTENDED_EQUITY_BUCKETS],
+            check_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS]
+                .into_boxed_slice(),
+            check_counts: vec![0usize; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
+            bet_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS]
+                .into_boxed_slice(),
+            bet_counts: vec![0usize; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
         }
     }
 
@@ -311,8 +330,8 @@ fn parse_street_bucket(key: &str, tag: &str) -> Option<usize> {
 fn accumulate_preflop_key(
     key: &str,
     vals: &[f64; HOLDEM_NUM_ACTIONS],
-    preflop_sums: &mut [[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
-    preflop_counts: &mut [usize; NUM_PREFLOP_BUCKETS],
+    preflop_sums: &mut [[f64; HOLDEM_NUM_ACTIONS]],
+    preflop_counts: &mut [usize],
 ) {
     let (_, base_key) = strip_stack_prefix(key);
     if !base_key.starts_with("P:") || base_key.contains('|') {
@@ -337,10 +356,10 @@ fn accumulate_preflop_key(
 }
 
 fn finalize_preflop_avg(
-    preflop_sums: &[[f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS],
-    preflop_counts: &[usize; NUM_PREFLOP_BUCKETS],
-) -> [Option<[f64; HOLDEM_NUM_ACTIONS]>; NUM_PREFLOP_BUCKETS] {
-    let mut preflop_avg = [None; NUM_PREFLOP_BUCKETS];
+    preflop_sums: &[[f64; HOLDEM_NUM_ACTIONS]],
+    preflop_counts: &[usize],
+) -> Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]> {
+    let mut preflop_avg = vec![None; NUM_PREFLOP_BUCKETS].into_boxed_slice();
     for idx in 0..NUM_PREFLOP_BUCKETS {
         let count = preflop_counts[idx];
         if count > 0 {

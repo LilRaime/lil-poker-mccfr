@@ -17,8 +17,8 @@ use crate::{
         BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
-        ROUND_RIVER, ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
+        ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -56,7 +56,7 @@ impl OpponentTracker {
                 probs,
                 ctx.legal_actions,
                 ALL_IN,
-                &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK],
+                &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK],
             ) > 0.0
         {
             reasons.insert(GuardId::PostAllinBluffCap);
@@ -204,9 +204,7 @@ impl OpponentTracker {
                     || (ctx.profile.is_sticky_caller && pb.is_high_card()));
             let mut changed = false;
             if allow_compact_hu_3bet_cbet {
-                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-                    a == RAISE_HALF_POT || a == ALL_IN
-                });
+                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
                 if oversized > 0.0 {
                     changed = true;
                     split_mass_with_small_raise(probs, ctx.legal_actions, oversized, 0.50);
@@ -215,7 +213,7 @@ impl OpponentTracker {
                 changed |= shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    |a| a >= RAISE_HALF_POT,
                     &[RAISE_MIN, RAISE_THIRD_POT, CALL_CHECK],
                 );
             } else if should_cap_flop {
@@ -228,9 +226,7 @@ impl OpponentTracker {
                     shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, floor);
             }
             if ctx.pot >= ctx.bb * 8 && pb.is_non_nut_draw() {
-                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| {
-                    a == RAISE_HALF_POT || a == ALL_IN
-                });
+                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
                 if oversized > 0.0 {
                     changed = true;
                     split_mass_with_small_raise(probs, ctx.legal_actions, oversized, 0.50);
@@ -349,14 +345,14 @@ impl OpponentTracker {
                 shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == ALL_IN || a == RAISE_HALF_POT,
+                    |a| a >= RAISE_HALF_POT,
                     &[CALL_CHECK],
                 )
             } else {
                 shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == ALL_IN,
+                    |a| a >= RAISE_POT,
                     &[RAISE_THIRD_POT, CALL_CHECK],
                 )
             };
@@ -369,9 +365,7 @@ impl OpponentTracker {
             && self.is_guard_enabled(GuardId::PostPairedFlushStraightCap)
         {
             if ctx.to_call == 0 {
-                let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
-                    a == RAISE_HALF_POT || a == ALL_IN
-                });
+                let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
                 if shifted > 0.0 {
                     split_mass_between(
                         probs,
@@ -387,7 +381,7 @@ impl OpponentTracker {
                 && shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    |a| a >= RAISE_HALF_POT,
                     &[CALL_CHECK],
                 )
             {
@@ -406,7 +400,7 @@ impl OpponentTracker {
             && shift_where_to(
                 probs,
                 ctx.legal_actions,
-                |a| a == RAISE_HALF_POT || a == ALL_IN,
+                |a| a >= RAISE_HALF_POT,
                 &[CALL_CHECK],
             )
         {
@@ -446,21 +440,21 @@ impl OpponentTracker {
                 shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    |a| a >= RAISE_HALF_POT,
                     &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
                 )
             } else if ctx.is_three_flush || ctx.is_four_board_danger {
                 shift_where_to_check_floor(
                     probs,
                     ctx.legal_actions,
-                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    |a| a >= RAISE_HALF_POT,
                     ctx.tuning.river_dangerous_check_floor,
                 )
             } else {
                 shift_where_to(
                     probs,
                     ctx.legal_actions,
-                    |a| a == RAISE_HALF_POT || a == ALL_IN,
+                    |a| a >= RAISE_HALF_POT,
                     &[RAISE_THIRD_POT, CALL_CHECK],
                 )
             };

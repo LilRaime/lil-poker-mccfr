@@ -20,7 +20,7 @@ pub use lookup::{
     lookup_strategy_stack_interpolated,
 };
 
-/** Action-probability slice conversion for strategy storage values (`[f64; 6]`, `[f32; 6]`, `Vec<f64>`). */
+/** Action-probability slice conversion for strategy storage values (`[f64; 8]`, `[f32; 8]`, `Vec<f64>`). */
 pub trait StrategyProbSlice {
     fn copy_to_action_array(&self) -> [f64; HOLDEM_NUM_ACTIONS];
 }

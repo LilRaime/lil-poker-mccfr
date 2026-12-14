@@ -1,11 +1,12 @@
 use super::super::{
     LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
+    probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
         config::HOLDEM_NUM_ACTIONS,
-        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT},
     },
 };
 use rand::SeedableRng;
@@ -30,8 +31,8 @@ fn raises(counts: &[usize; HOLDEM_NUM_ACTIONS]) -> usize {
 fn test_monotone_flop_and_paired_river_postflop_guards() {
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(2027);
-    let raise_heavy = [0.05, 0.25, 0.20, 0.20, 0.15, 0.15];
-    let call_heavy = [0.05, 0.90, 0.05, 0.0, 0.0, 0.0];
+    let raise_heavy = probs6([0.05, 0.25, 0.20, 0.20, 0.15, 0.15]);
+    let call_heavy = probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]);
 
     let s1 = board_spot(2, 16, "Jc 9c 2c").pot(400, 800).stacks(200, 0);
     let (act_oesd, _) = s1.once(&tracker, &call_heavy, &LEGAL_FULL, &mut rng);
@@ -58,8 +59,8 @@ fn test_monotone_flop_and_paired_river_postflop_guards() {
 fn test_flop_commit_draw_fold() {
     let mut rng = SmallRng::seed_from_u64(4242);
     let tracker = OpponentTracker::new();
-    let call_heavy = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
-    let half_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.05, 0.15, 0.55, 0.10];
+    let call_heavy = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
+    let half_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.05, 0.15, 0.55, 0.10]);
 
     let s1 = with_bucket(Spot::post("Kc 5c", "4c 8c 9s"), 21)
         .pot(2250, 3750)
@@ -96,7 +97,7 @@ fn test_flop_commit_draw_fold() {
 fn test_flop_wet_set_value_floor() {
     let mut rng = SmallRng::seed_from_u64(20_261_119);
     let tracker = OpponentTracker::new();
-    let passive: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.85, 0.0, 0.15, 0.0, 0.0];
+    let passive: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.0, 0.15, 0.0, 0.0]);
 
     let s1 = Spot::post("Jh Js", "5c 3d Jc")
         .pot(0, 1000)
@@ -125,9 +126,9 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
     let mut rng = SmallRng::seed_from_u64(20_261_123);
     let neutral = OpponentTracker::new();
     let overbet = make_overbet_bluffer();
-    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
-    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.85, 0.15, 0.0, 0.0, 0.0, 0.0];
-    let passive_open = [0.0, 0.85, 0.05, 0.10, 0.0, 0.0];
+    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
+    let fold_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.85, 0.15, 0.0, 0.0, 0.0, 0.0]);
+    let passive_open = probs6([0.0, 0.85, 0.05, 0.10, 0.0, 0.0]);
 
     /* 1. Single-raised pot flop floats (50%–60% pot, 2.5–3.0 BB) must NOT auto-fold */
     for (h, b, to_call, pot, bb) in [
@@ -172,15 +173,15 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         .stacks(100, 8000);
     let (c_pol, _) = s_pol.sample(
         &neutral,
-        &[0.0, 0.45, 0.35, 0.10, 0.10, 0.0],
+        &probs6([0.0, 0.45, 0.35, 0.10, 0.10, 0.0]),
         &LEGAL_OPEN,
         80,
         &mut rng,
     );
-    let polarized_bets = c_pol[RAISE_HALF_POT as usize];
+    let polarized_bets = c_pol[RAISE_POT as usize] + c_pol[RAISE_HALF_POT as usize];
     assert!(
-        polarized_bets >= 20,
-        "Set on dry Turn must shift weight into polarized RAISE_HALF_POT sizing (got {polarized_bets}/80)"
+        polarized_bets >= 20 && c_pol[RAISE_POT as usize] >= 15,
+        "Set on dry Turn must shift weight into polarized RAISE_POT/RAISE_HALF_POT sizing (got {c_pol:?})"
     );
 
     /* 4. Normal HU opponent (Fold ~20%, Flop FTC 50%) must not suppress IP Flop c-bets */
@@ -198,7 +199,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
     let s_cb = Spot::bucket_only(2, 3).pot(0, 500).stacks(100, 9700);
     let (c_cb, _) = s_cb.sample(
         &normal_hu,
-        &[0.0, 0.35, 0.65, 0.0, 0.0, 0.0],
+        &probs6([0.0, 0.35, 0.65, 0.0, 0.0, 0.0]),
         &LEGAL_OPEN,
         80,
         &mut rng,
@@ -215,7 +216,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         .stacks(100, 9010);
     let (c_tptk, _) = s_tptk.sample(
         &neutral,
-        &[0.0, 0.50, 0.10, 0.05, 0.05, 0.30],
+        &probs6([0.0, 0.50, 0.10, 0.05, 0.05, 0.30]),
         &LEGAL_FULL,
         80,
         &mut rng,
@@ -288,7 +289,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
 
     /* 10. Flop subgame >= 90% folds with sub-top-pair do not get overridden by OVERBET_BLUFF_CATCH,
      * while 61% subgame fold or 2%-fold combo draws keep bluff-catch rescues */
-    let subgame_pure_fold = [0.95, 0.01, 0.01, 0.02, 0.01, 0.0];
+    let subgame_pure_fold = probs6([0.95, 0.01, 0.01, 0.02, 0.01, 0.0]);
     let (act_33, tr_33) = Spot::post("3h 3d", "Td 6d 7s")
         .pot(750, 1250)
         .stacks(100, 9300)
@@ -299,7 +300,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         "Underpair 33 with 95% Flop subgame fold must respect solver fold (act={act_33}, reasons={:?})",
         tr_33.guard_reasons
     );
-    let subgame_borderline = [0.61, 0.17, 0.06, 0.08, 0.05, 0.03];
+    let subgame_borderline = probs6([0.61, 0.17, 0.06, 0.08, 0.05, 0.03]);
     let (c_4q, r_4q) = Spot::post("4c Qs", "9c 4d Th")
         .pot(1125, 1875)
         .stacks(150, 9007)
@@ -309,7 +310,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         r_4q.contains(GuardId::OverbetBluffCatch) && c_4q[CALL_CHECK as usize] >= 25,
         "Bottom pair with 61% Flop subgame fold vs overbet bluffer must keep bluff-catching ({c_4q:?}, {r_4q:?})"
     );
-    let subgame_draw_call = [0.02, 0.82, 0.03, 0.02, 0.06, 0.07];
+    let subgame_draw_call = probs6([0.02, 0.82, 0.03, 0.02, 0.06, 0.07]);
     let (c_6t, r_6t) = Spot::post("6h Th", "Jh 3s 9h")
         .pot(1200, 2000)
         .stacks(200, 3017)
@@ -353,7 +354,7 @@ fn test_flop_tpwk_vs_overbet_bluffer_caps_raise_and_3bet_jam() {
 fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
     let overbet_villain = make_overbet_bluffer();
     let mut rng = SmallRng::seed_from_u64(20_261_126);
-    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
+    let call_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
 
     /* 1. Underpair 99 on Kh Tc 5s facing 42.8 BB flop shove vs overbet_bluffer must fold */
     let s_99 = Spot::post("9s 9h", "Kh Tc 5s")
@@ -398,7 +399,7 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
         .stacks(100, 3990);
     let (war_counts, _) = s_war.sample(
         &neutral,
-        &[0.0, 0.25, 0.0, 0.20, 0.0, 0.55],
+        &probs6([0.0, 0.25, 0.0, 0.20, 0.0, 0.55]),
         &LEGAL_FULL,
         40,
         &mut rng,
@@ -414,7 +415,7 @@ fn test_flop_43bb_overbet_shove_underpair_fold_and_low_pfr_not_maniac() {
 fn test_clean_hu_flop_subgame_preserves_low_spr_cbet() {
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_213);
-    let bet_heavy = [0.0, 0.05, 0.15, 0.25, 0.35, 0.20];
+    let bet_heavy = probs6([0.0, 0.05, 0.15, 0.25, 0.35, 0.20]);
 
     let sg_flop = Spot::post("Ac Ks", "Qh 7d 2c")
         .pot(0, 1_200)
@@ -441,7 +442,7 @@ fn test_clean_hu_flop_subgame_preserves_low_spr_cbet() {
 fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_205);
-    let call_heavy = [0.05, 0.85, 0.05, 0.05, 0.0, 0.0];
+    let call_heavy = probs6([0.05, 0.85, 0.05, 0.05, 0.0, 0.0]);
     let nfd = Spot::post("As 5s", "Ks 9s 4d")
         .pot(300, 900)
         .stacks(100, 9_500);
@@ -453,7 +454,7 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
         "Flop NFD facing <= 4 BB bet must boost semi-bluff check-raises (counts: {counts:?}, reasons: {reasons:?})"
     );
 
-    let flop_sg_call = [0.24, 0.72, 0.04, 0.0, 0.0, 0.0];
+    let flop_sg_call = probs6([0.24, 0.72, 0.04, 0.0, 0.0, 0.0]);
     let sg_float = Spot::post("Jh Ts", "4d 6c 5d")
         .pot(1_040, 4_190)
         .stacks(200, 3_747)

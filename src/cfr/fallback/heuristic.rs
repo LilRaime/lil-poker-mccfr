@@ -16,7 +16,8 @@ use crate::{
             SMALL_BLIND,
         },
         holdem::{
-            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, Rank, Suit,
+            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT, Rank, Suit,
         },
     },
 };
@@ -243,27 +244,46 @@ fn postflop_checked_to_fallback(bucket: usize, round: u8) -> [f64; HOLDEM_NUM_AC
     let mut s = [0.0f64; HOLDEM_NUM_ACTIONS];
     if bucket >= BUCKET_SECOND_NUT_FLUSH {
         s[CALL_CHECK as usize] = 0.10;
-        s[RAISE_THIRD_POT as usize] = 0.20;
-        s[RAISE_HALF_POT as usize] = 0.45;
-        s[ALL_IN as usize] = 0.25;
+        s[RAISE_THIRD_POT as usize] = 0.10;
+        s[RAISE_HALF_POT as usize] = 0.25;
+        s[RAISE_POT as usize] = 0.25;
+        if round >= ROUND_TURN {
+            s[RAISE_OVERBET as usize] = 0.15;
+            s[ALL_IN as usize] = 0.15;
+        } else {
+            s[ALL_IN as usize] = 0.30;
+        }
     } else if bucket >= BUCKET_STRAIGHT_MIN {
         s[CALL_CHECK as usize] = 0.18;
-        s[RAISE_MIN as usize] = 0.07;
-        s[RAISE_THIRD_POT as usize] = 0.35;
-        s[RAISE_HALF_POT as usize] = 0.30;
-        s[ALL_IN as usize] = 0.10;
+        s[RAISE_MIN as usize] = 0.05;
+        s[RAISE_THIRD_POT as usize] = 0.27;
+        s[RAISE_HALF_POT as usize] = 0.25;
+        s[RAISE_POT as usize] = 0.15;
+        if round >= ROUND_TURN {
+            s[RAISE_OVERBET as usize] = 0.05;
+            s[ALL_IN as usize] = 0.05;
+        } else {
+            s[ALL_IN as usize] = 0.10;
+        }
     } else if bucket >= BUCKET_TRIPS_MIN {
         s[CALL_CHECK as usize] = 0.15;
         s[RAISE_MIN as usize] = 0.05;
-        s[RAISE_THIRD_POT as usize] = 0.30;
-        s[RAISE_HALF_POT as usize] = 0.35;
-        s[ALL_IN as usize] = 0.15;
+        s[RAISE_THIRD_POT as usize] = 0.25;
+        s[RAISE_HALF_POT as usize] = 0.25;
+        s[RAISE_POT as usize] = 0.15;
+        if round >= ROUND_TURN {
+            s[RAISE_OVERBET as usize] = 0.05;
+            s[ALL_IN as usize] = 0.10;
+        } else {
+            s[ALL_IN as usize] = 0.15;
+        }
     } else if bucket >= BUCKET_TWO_PAIR_MIN {
         s[CALL_CHECK as usize] = 0.18;
-        s[RAISE_MIN as usize] = 0.12;
-        s[RAISE_THIRD_POT as usize] = 0.35;
-        s[RAISE_HALF_POT as usize] = 0.27;
-        s[ALL_IN as usize] = 0.08;
+        s[RAISE_MIN as usize] = 0.10;
+        s[RAISE_THIRD_POT as usize] = 0.32;
+        s[RAISE_HALF_POT as usize] = 0.25;
+        s[RAISE_POT as usize] = 0.10;
+        s[ALL_IN as usize] = 0.05;
     } else if bucket >= BUCKET_TOP_PAIR_MIN {
         if round == ROUND_FLOP {
             s[CALL_CHECK as usize] = 0.30;
@@ -271,7 +291,7 @@ fn postflop_checked_to_fallback(bucket: usize, round: u8) -> [f64; HOLDEM_NUM_AC
             s[RAISE_THIRD_POT as usize] = 0.30;
             s[RAISE_HALF_POT as usize] = 0.15;
         } else {
-            /* Turn/River: RAISE_HALF_POT is a 150% overbet, so lean toward 33%/60% with 1-pair hands */
+            /* Turn/River: lean toward 33%/55% pot-control bets with one-pair hands */
             s[CALL_CHECK as usize] = 0.38;
             s[RAISE_MIN as usize] = 0.24;
             s[RAISE_THIRD_POT as usize] = 0.30;
@@ -318,8 +338,9 @@ fn postflop_facing_bet_fallback(
     let mut s = [0.0f64; HOLDEM_NUM_ACTIONS];
     if bucket >= BUCKET_SECOND_NUT_FLUSH {
         s[CALL_CHECK as usize] = 0.25;
-        s[RAISE_HALF_POT as usize] = 0.35;
-        s[ALL_IN as usize] = 0.40;
+        s[RAISE_HALF_POT as usize] = 0.20;
+        s[RAISE_POT as usize] = 0.20;
+        s[ALL_IN as usize] = 0.35;
     } else if bucket == BUCKET_STRAIGHT_MIN {
         if pot_odds <= 0.28 {
             s[CALL_CHECK as usize] = 0.85;
@@ -343,8 +364,9 @@ fn postflop_facing_bet_fallback(
         }
     } else if bucket >= BUCKET_TRIPS_MIN {
         s[CALL_CHECK as usize] = 0.45;
-        s[RAISE_HALF_POT as usize] = 0.30;
-        s[ALL_IN as usize] = 0.25;
+        s[RAISE_HALF_POT as usize] = 0.20;
+        s[RAISE_POT as usize] = 0.15;
+        s[ALL_IN as usize] = 0.20;
     } else if bucket >= BUCKET_TWO_PAIR_MIN {
         if pot_odds <= 0.35 {
             s[CALL_CHECK as usize] = 0.55;

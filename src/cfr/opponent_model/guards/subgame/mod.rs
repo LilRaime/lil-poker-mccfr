@@ -16,8 +16,8 @@ use crate::{
         BUCKET_WEAK_PAIR_MIN, PostflopBucket,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER,
-        ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
+        ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -222,7 +222,7 @@ impl OpponentTracker {
                 return;
             }
             let targets: &[u8] = if pb.as_u8() >= PostflopBucket::TRIPS_TOP_KICKER_MIN {
-                &[RAISE_HALF_POT, RAISE_THIRD_POT]
+                &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT]
             } else {
                 &[RAISE_THIRD_POT, RAISE_MIN]
             };
@@ -252,7 +252,10 @@ impl OpponentTracker {
         let target_idx = if ctx.is_four_straight_board {
             first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN])
         } else {
-            first_action_idx(ctx.legal_actions, &[RAISE_HALF_POT, RAISE_THIRD_POT])
+            first_action_idx(
+                ctx.legal_actions,
+                &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT],
+            )
         };
         if let Some(t_i) = target_idx {
             let shift = (probs[c_i] - keep_floor).max(0.0) * shift_frac;

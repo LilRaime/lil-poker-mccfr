@@ -1,4 +1,6 @@
-use super::super::{LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, Spot, board, hole, make_passive_station};
+use super::super::{
+    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, Spot, board, hole, make_passive_station, probs6,
+};
 use lil_poker_mccfr::{
     cfr::{GuardId, GuardSet, OpponentTracker, abstraction::detect_river_nut_blocker},
     game::{
@@ -34,7 +36,7 @@ fn test_river_blocker_detection_and_bluffing() {
 
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(123);
-    let raw_probs = [0.40, 0.40, 0.0, 0.10, 0.10, 0.0];
+    let raw_probs = probs6([0.40, 0.40, 0.0, 0.10, 0.10, 0.0]);
     let legal = [FOLD, CALL_CHECK, RAISE_THIRD_POT, RAISE_HALF_POT];
     let s1 = with_bucket(Spot::post("As 3c", "Ks 9s 4s 2h 7d"), 10).pot(0, 1000);
     let s2 = with_bucket(Spot::post("Qc 3c", "Ks 9s 4s 2h 7d"), 10).pot(0, 1000);
@@ -62,7 +64,7 @@ fn test_shove_defense_wet_turn_and_river_four_straight() {
     let s1 = with_bucket(Spot::post("Jh Jc", "4d 6d 7c 3c"), 43).pot(3661, 4500);
     let (chosen_jj_turn, _) = s1.once(
         &tracker,
-        &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]),
         &[FOLD, CALL_CHECK],
         &mut rng,
     );
@@ -76,7 +78,7 @@ fn test_shove_defense_wet_turn_and_river_four_straight() {
         .stacks(200, 0);
     let (act_set, _) = s2.once(
         &tracker,
-        &[0.05, 0.90, 0.05, 0.0, 0.0, 0.0],
+        &probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]),
         &LEGAL_SHOVE,
         &mut rng,
     );
@@ -94,7 +96,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
     let s1 = with_bucket(Spot::post("Jh Jc", "Qc Ks 3h Ad 6d"), 35).pot(3254, 4000);
     let (chosen_jj_river, _) = s1.once(
         &tracker,
-        &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]),
         &[FOLD, CALL_CHECK],
         &mut rng,
     );
@@ -107,7 +109,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
     let s2 = Spot::bucket_only(2, 6).pot(250, 500);
     let (act, _) = s2.once(
         &station,
-        &[0.05, 0.05, 0.20, 0.20, 0.20, 0.30],
+        &probs6([0.05, 0.05, 0.20, 0.20, 0.20, 0.30]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -122,7 +124,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
         .stacks(100, 9000);
     let (act_small_stab, _) = s3.once(
         &tracker,
-        &[0.05, 0.90, 0.05, 0.0, 0.0, 0.0],
+        &probs6([0.05, 0.90, 0.05, 0.0, 0.0, 0.0]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -137,7 +139,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
         .stacks(100, 8500)
         .once(
             &tracker,
-            &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+            &probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]),
             &LEGAL_FULL,
             &mut rng,
         );
@@ -152,7 +154,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
         .stacks(100, 3500)
         .once(
             &maniac,
-            &[0.10, 0.90, 0.0, 0.0, 0.0, 0.0],
+            &probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]),
             &LEGAL_SHOVE,
             &mut rng,
         );
@@ -177,7 +179,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
     let s4 = Spot::bucket_only(2, 4).pot(0, 300).stacks(100, 9000);
     let (counts, _) = s4.sample(
         &sticky,
-        &[0.0, 0.15, 0.35, 0.30, 0.20, 0.0],
+        &probs6([0.0, 0.15, 0.35, 0.30, 0.20, 0.0]),
         &LEGAL_OPEN,
         80,
         &mut rng,
@@ -193,7 +195,7 @@ fn test_shove_defense_river_overcards_and_flop_air_cap() {
 fn test_postflop_barrel_folds_and_turn_pot_commit() {
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(2026);
-    let call_heavy = [0.10, 0.90, 0.0, 0.0, 0.0, 0.0];
+    let call_heavy = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
 
     let s1 = board_spot(2, 30, "9h 7c 3h").pot(800, 2000).stacks(200, 0);
     let (act_bottom, _) = s1.once(&tracker, &call_heavy, &LEGAL_FULL, &mut rng);
@@ -226,7 +228,7 @@ fn test_postflop_barrel_folds_and_turn_pot_commit() {
         .stacks(200, 0);
     let (act_committed, _) = s3.once(
         &tracker,
-        &[0.95, 0.05, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.95, 0.05, 0.0, 0.0, 0.0, 0.0]),
         &LEGAL_SHOVE,
         &mut rng,
     );
@@ -241,7 +243,7 @@ fn test_postflop_barrel_folds_and_turn_pot_commit() {
         .stacks(200, 6682);
     let (act_3bp, _) = s4.once(
         &tracker,
-        &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -260,7 +262,7 @@ fn test_priority_tier_ordering_and_decision_trace_reasons() {
         .stacks(200, 0);
     let (act, trace) = spot.once(
         &station,
-        &[0.0, 0.85, 0.05, 0.05, 0.05, 0.0],
+        &probs6([0.0, 0.85, 0.05, 0.05, 0.05, 0.0]),
         &LEGAL_OPEN,
         &mut rng,
     );
@@ -288,7 +290,7 @@ fn test_river_set_overbet_cap_on_dangerous_board() {
         "Set on 3-straight river board should fall in set bucket 68..=72, got {bucket}"
     );
 
-    let policy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.15, 0.0, 0.30, 0.40];
+    let policy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.15, 0.0, 0.30, 0.40]);
     let legal = [FOLD, CALL_CHECK, RAISE_MIN, RAISE_HALF_POT, ALL_IN];
     let mut rng = SmallRng::seed_from_u64(4242);
     let (counts, reasons) = spot.sample(&tracker, &policy, &legal, 100, &mut rng);
@@ -299,7 +301,7 @@ fn test_river_set_overbet_cap_on_dangerous_board() {
 
     /* Checked to on dangerous 3-straight river with Two Pair (<= RIVER_DANGEROUS_OVERBET_CAP_MAX):
      * cap overbets into compact value bets without forcing a 60% check-back floor */
-    let open_overbet_heavy: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.05, 0.20, 0.40, 0.30];
+    let open_overbet_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.05, 0.20, 0.40, 0.30]);
     let two_pair_open = Spot::post("Jh Ts", "Jc Td 9s 4h 2s")
         .pot(0, 1500)
         .stacks(200, 10000);
@@ -349,7 +351,7 @@ fn test_queen_high_flush_no_fold_and_monotone_j_fd() {
     assert_eq!(s_flush.bucket, 81);
     let (act_flush, trace_flush) = s_flush.once(
         &tracker,
-        &[0.85, 0.15, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.85, 0.15, 0.0, 0.0, 0.0, 0.0]),
         &[FOLD, CALL_CHECK],
         &mut rng,
     );
@@ -369,7 +371,7 @@ fn test_queen_high_flush_no_fold_and_monotone_j_fd() {
     );
     let (act_fd, _) = s_fd.once(
         &tracker,
-        &[0.05, 0.85, 0.10, 0.0, 0.0, 0.0],
+        &probs6([0.05, 0.85, 0.10, 0.0, 0.0, 0.0]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -390,7 +392,7 @@ fn test_pair_plus_nfd_turn_no_fold_and_low_spr_river_nut_blocker() {
     assert_eq!(s_turn.bucket, 26);
     let (counts_turn, reasons_turn) = s_turn.sample(
         &tracker,
-        &[0.25, 0.70, 0.05, 0.0, 0.0, 0.0],
+        &probs6([0.25, 0.70, 0.05, 0.0, 0.0, 0.0]),
         &[FOLD, CALL_CHECK, RAISE_MIN, ALL_IN],
         60,
         &mut rng,
@@ -417,7 +419,7 @@ fn test_pair_plus_nfd_turn_no_fold_and_low_spr_river_nut_blocker() {
         .stacks(150, 3619);
     let (counts_river, reasons_river) = s_river.sample(
         &tracker,
-        &[0.0, 0.85, 0.05, 0.10, 0.0, 0.0],
+        &probs6([0.0, 0.85, 0.05, 0.10, 0.0, 0.0]),
         &LEGAL_OPEN,
         80,
         &mut rng,
@@ -436,7 +438,7 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
     let s1 = Spot::bucket_only(4, 85).pot(500, 2000);
     let (counts, _) = s1.sample(
         &tracker,
-        &[0.0, 0.05, 0.0, 0.0, 0.95, 0.0],
+        &probs6([0.0, 0.05, 0.0, 0.0, 0.95, 0.0]),
         &LEGAL_FULL,
         50,
         &mut rng,
@@ -450,7 +452,7 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
     let s2 = board_spot(4, 47, "As Td 6c 3h 2s").pot(500, 1500);
     let (act_tp, _) = s2.once(
         &tracker,
-        &[0.05, 0.95, 0.0, 0.0, 0.0, 0.0],
+        &probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]),
         &LEGAL_FULL,
         &mut rng,
     );
@@ -465,7 +467,7 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
         .stacks(150, 8844);
     let (tp_counts, _) = s_paired_tp.sample(
         &tracker,
-        &[0.0, 0.25, 0.0, 0.20, 0.0, 0.55],
+        &probs6([0.0, 0.25, 0.0, 0.20, 0.0, 0.55]),
         &LEGAL_FULL,
         40,
         &mut rng,
@@ -484,12 +486,12 @@ fn test_monster_value_raise_and_river_halfpot_tp() {
 #[test]
 fn test_pot_control_and_river_overbet_cap_ablation_and_noop_telemetry() {
     let mut rng = SmallRng::seed_from_u64(80_801);
-    let check_pure = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let check_pure = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
 
     /* 1. PostPotControlCap on Flop with weak pair & oversized pot bet: fires, ablatable, silent on no-op */
     let mut pot_ctrl_spot = board_spot(2, 30, "Ks 8d 2c").pot(0, 1000).stacks(100, 9000);
     pot_ctrl_spot.hole_cards = None;
-    let bet_heavy = [0.0, 0.05, 0.25, 0.35, 0.35, 0.0];
+    let bet_heavy = probs6([0.0, 0.05, 0.25, 0.35, 0.35, 0.0]);
     let neutral = OpponentTracker::new();
     let (_, tr_fired) = pot_ctrl_spot.once(&neutral, &bet_heavy, &LEGAL_OPEN, &mut rng);
     assert!(
@@ -517,7 +519,7 @@ fn test_pot_control_and_river_overbet_cap_ablation_and_noop_telemetry() {
     let river_spot = Spot::post("Ad Kd", "Ks 9s 4s 7c 2d")
         .pot(400, 1200)
         .stacks(100, 8000);
-    let reraise_heavy = [0.0, 0.25, 0.30, 0.45, 0.0, 0.0];
+    let reraise_heavy = probs6([0.0, 0.25, 0.30, 0.45, 0.0, 0.0]);
     let (_, tr_riv_fired) = river_spot.once(&neutral, &reraise_heavy, &LEGAL_FULL, &mut rng);
     assert!(
         tr_riv_fired
