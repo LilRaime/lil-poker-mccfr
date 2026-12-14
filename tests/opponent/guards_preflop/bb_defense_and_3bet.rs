@@ -166,6 +166,22 @@ fn test_preflop_four_bet_discipline_and_hu_bb_small_open_defense() {
         );
     }
 
+    let pure_fold = probs6([0.99, 0.01, 0.0, 0.0, 0.0, 0.0]);
+    for (cards, to_call, pot, label) in [
+        ("Jh 4d", 150, 350, "J4o vs 2.5x"),
+        ("2d Jc", 100, 300, "J2o vs 2x"),
+    ] {
+        let (act, tr) = Spot::preflop(cards)
+            .pot(to_call, pot)
+            .stacks(100, 10_000)
+            .once(&tracker, &pure_fold, &LEGAL_FULL, &mut rng);
+        assert_eq!(
+            act, FOLD,
+            "HU BB pure-fold trash {label} must fold instead of rescuing into call (reasons={:?})",
+            tr.guard_reasons
+        );
+    }
+
     /* Stack-committing preflop 4-bet with 88 (calling leaves SPR < 0.55) must push ALL_IN rather than flat-call OOP */
     let s_88 = Spot::preflop("8d 8c").pot(2679, 6801).stacks(300, 5887);
     let act_88 = s_88
@@ -179,6 +195,17 @@ fn test_preflop_four_bet_discipline_and_hu_bb_small_open_defense() {
     assert_eq!(
         act_88, ALL_IN,
         "88 facing stack-committing 4-bet (SPR < 0.55) must shove ALL_IN"
+    );
+
+    let maniac = make_shove_maniac();
+    let jam_heavy_t3 = probs6([0.0, 0.35, 0.0, 0.0, 0.0, 0.65]);
+    let (counts_aj, _) = Spot::preflop("As Jd")
+        .pot(900, 1_500)
+        .stacks(100, 8_000)
+        .sample(&maniac, &jam_heavy_t3, &LEGAL_FULL, 40, &mut rng);
+    assert_eq!(
+        counts_aj[FOLD as usize], 0,
+        "Tier-3 AJo facing 10 BB non-all-in 4-bet from maniac must not dump ALL_IN into FOLD (counts={counts_aj:?})"
     );
 }
 

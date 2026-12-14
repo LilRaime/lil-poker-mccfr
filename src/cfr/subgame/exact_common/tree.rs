@@ -11,9 +11,10 @@ use crate::{
     cfr::fallback::get_postflop_fallback_by_bucket,
     game::{
         config::{
-            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_POT, RAISE_THIRD_POT, ROUND_RIVER,
         },
-        holdem::{Board, Card, DeckRemaining, TexasHoldemGame},
+        holdem::{Board, Card, DeckRemaining, TexasHoldemGame, compute_action_contribution},
     },
 };
 
@@ -142,6 +143,111 @@ pub(in crate::cfr::subgame) fn filter_exact_tree_actions_buf(
 }
 
 #[inline]
+pub(in crate::cfr::subgame) fn compute_geometric_bet_fraction(
+    eff_rem: i32,
+    pot_after_call: i32,
+    streets_left: u32,
+) -> f64 {
+    if eff_rem <= 0 || pot_after_call <= 0 {
+        return 0.0;
+    }
+    let spr = eff_rem as f64 / pot_after_call as f64;
+    match streets_left {
+        0 | 1 => spr,
+        2 => ((1.0 + 2.0 * spr).sqrt() - 1.0) * 0.5,
+        _ => ((1.0 + 2.0 * spr).cbrt() - 1.0) * 0.5,
+    }
+}
+
+#[inline]
+fn action_raise_fraction(
+    game: &TexasHoldemGame,
+    cur_p: usize,
+    act: u8,
+    call_contrib: i32,
+    pot_after_call: i32,
+    stack_cap: i32,
+) -> f64 {
+    let (contrib, _) = compute_action_contribution(
+        act,
+        game.contributions,
+        cur_p,
+        game.round,
+        game.raises_this_round,
+        stack_cap,
+        game.is_wet_flop,
+    );
+    (contrib - call_contrib).max(0) as f64 / pot_after_call.max(1) as f64
+}
+
+fn pick_closest_raise_action(
+    game: &TexasHoldemGame,
+    cur_p: usize,
+    src_slice: &[u8],
+    target_frac: f64,
+    call_contrib: i32,
+    pot_after_call: i32,
+    stack_cap: i32,
+) -> Option<u8> {
+    let target = target_frac.max(0.05);
+    let mut best_act = None;
+    let mut best_dist = f64::INFINITY;
+    for &a in src_slice {
+        if a < RAISE_MIN {
+            continue;
+        }
+        let frac = action_raise_fraction(game, cur_p, a, call_contrib, pot_after_call, stack_cap)
+            .max(0.05);
+        let dist = (frac / target).ln().abs();
+        if dist < best_dist {
+            best_dist = dist;
+            best_act = Some(a);
+        }
+    }
+    best_act
+}
+
+fn pick_companion_raise(src_slice: &[u8], primary: u8, spr: f64) -> Option<u8> {
+    if primary <= RAISE_THIRD_POT {
+        if spr <= 1.75 && src_slice.contains(&ALL_IN) {
+            return Some(ALL_IN);
+        }
+        if primary == RAISE_THIRD_POT && src_slice.contains(&RAISE_POT) {
+            return Some(RAISE_POT);
+        }
+        if src_slice.contains(&RAISE_HALF_POT) && RAISE_HALF_POT > primary {
+            return Some(RAISE_HALF_POT);
+        }
+        return src_slice
+            .iter()
+            .copied()
+            .filter(|&a| a > primary && a >= RAISE_MIN)
+            .max();
+    }
+
+    if spr <= 1.50 || primary == RAISE_HALF_POT {
+        if src_slice.contains(&RAISE_MIN) {
+            return Some(RAISE_MIN);
+        }
+        if src_slice.contains(&RAISE_THIRD_POT) && RAISE_THIRD_POT < primary {
+            return Some(RAISE_THIRD_POT);
+        }
+    } else {
+        if src_slice.contains(&RAISE_THIRD_POT) && RAISE_THIRD_POT < primary {
+            return Some(RAISE_THIRD_POT);
+        }
+        if src_slice.contains(&RAISE_MIN) {
+            return Some(RAISE_MIN);
+        }
+    }
+    src_slice
+        .iter()
+        .copied()
+        .filter(|&a| a >= RAISE_MIN && a < primary)
+        .min()
+}
+
+#[inline]
 pub(in crate::cfr::subgame) fn filter_street_tree_actions_buf(
     game: &TexasHoldemGame,
     cur_p: usize,
@@ -155,17 +261,6 @@ pub(in crate::cfr::subgame) fn filter_street_tree_actions_buf(
     }
     let src = *buf;
     let src_slice = &src[..raw_len];
-    let mid_raise = if src_slice.contains(&RAISE_THIRD_POT) {
-        Some(RAISE_THIRD_POT)
-    } else {
-        src_slice.iter().copied().find(|&a| a >= RAISE_MIN)
-    };
-    let half_or_max = if src_slice.contains(&RAISE_HALF_POT) {
-        Some(RAISE_HALF_POT)
-    } else {
-        src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max()
-    };
-    let max_raise = src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max();
 
     let mut out_len = 0usize;
     if src_slice.contains(&FOLD) {
@@ -175,37 +270,60 @@ pub(in crate::cfr::subgame) fn filter_street_tree_actions_buf(
         push_unique_action(buf, &mut out_len, CALL_CHECK);
     }
 
-    if in_next_street {
-        if game.raises_this_round == 0 {
-            if let Some(m) = mid_raise {
-                push_unique_action(buf, &mut out_len, m);
+    let opp = 1 - cur_p;
+    let stack_cap = game.stack_size.max(BIG_BLIND * 2);
+    let to_call = (game.contributions[opp] - game.contributions[cur_p]).max(0);
+    let call_contrib = (game.contributions[cur_p] + to_call).min(stack_cap);
+    let pot = (game.contributions[0] + game.contributions[1]).max(1);
+    let pot_after_call = (pot + to_call).max(1);
+    let eff_rem = (stack_cap - call_contrib).max(0);
+    let spr = eff_rem as f64 / pot_after_call as f64;
+    let streets_left = (ROUND_RIVER.saturating_sub(game.round) + 1).max(1) as u32;
+    let max_geo_cap = if game.round >= ROUND_RIVER {
+        1.60
+    } else {
+        1.50
+    };
+    let geo_target =
+        compute_geometric_bet_fraction(eff_rem, pot_after_call, streets_left).min(max_geo_cap);
+
+    if game.raises_this_round == 0 {
+        if let Some(primary) = pick_closest_raise_action(
+            game,
+            cur_p,
+            src_slice,
+            geo_target,
+            call_contrib,
+            pot_after_call,
+            stack_cap,
+        ) {
+            if let Some(secondary) = pick_companion_raise(src_slice, primary, spr) {
+                let (lo, hi) = if primary <= secondary {
+                    (primary, secondary)
+                } else {
+                    (secondary, primary)
+                };
+                push_unique_action(buf, &mut out_len, lo);
+                push_unique_action(buf, &mut out_len, hi);
+            } else {
+                push_unique_action(buf, &mut out_len, primary);
             }
-            if let Some(h) = half_or_max {
-                push_unique_action(buf, &mut out_len, h);
-            }
-        } else if game.raises_this_round == 1
-            && let Some(mx) = max_raise
-        {
-            push_unique_action(buf, &mut out_len, mx);
         }
-    } else if game.raises_this_round == 0 {
-        let pot = (game.contributions[0] + game.contributions[1]).max(1);
-        let eff_rem = (game.stack_size - game.contributions[cur_p]).max(0);
-        if let Some(m) = mid_raise {
-            push_unique_action(buf, &mut out_len, m);
+    } else if game.raises_this_round == 1 {
+        let jam_spr = if in_next_street { 2.0 } else { 1.75 };
+        if spr <= jam_spr && src_slice.contains(&ALL_IN) {
+            push_unique_action(buf, &mut out_len, ALL_IN);
+        } else if let Some(geo_raise) = pick_closest_raise_action(
+            game,
+            cur_p,
+            src_slice,
+            geo_target.max(0.65),
+            call_contrib,
+            pot_after_call,
+            stack_cap,
+        ) {
+            push_unique_action(buf, &mut out_len, geo_raise);
         }
-        let second = if eff_rem <= pot * 2 {
-            max_raise
-        } else {
-            half_or_max
-        };
-        if let Some(s) = second {
-            push_unique_action(buf, &mut out_len, s);
-        }
-    } else if game.raises_this_round == 1
-        && let Some(h) = half_or_max
-    {
-        push_unique_action(buf, &mut out_len, h);
     }
     out_len
 }
@@ -472,5 +590,106 @@ pub(in crate::cfr::subgame) fn push_decision_node_tables(
             }
         }
         (data_offset, lock_offset)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{compute_geometric_bet_fraction, filter_street_tree_actions_buf};
+    use crate::game::{
+        config::{
+            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+            RAISE_POT, RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
+        },
+        holdem::{Board, Card, DeckRemaining, Rank, RoundHistory, Suit, TexasHoldemGame},
+    };
+
+    fn test_game(
+        round: u8,
+        contrib: [i32; 2],
+        raises_this_round: u8,
+        stack: i32,
+    ) -> TexasHoldemGame {
+        let b = [
+            Card::new(Rank::Ace, Suit::Spades),
+            Card::new(Rank::King, Suit::Hearts),
+            Card::new(Rank::Seven, Suit::Diamonds),
+            Card::new(Rank::Two, Suit::Clubs),
+            Card::new(Rank::Four, Suit::Spades),
+        ];
+        let b_len = if round == ROUND_TURN { 4 } else { 5 };
+        TexasHoldemGame {
+            hole: [
+                [
+                    Card::new(Rank::Queen, Suit::Clubs),
+                    Card::new(Rank::Jack, Suit::Clubs),
+                ],
+                [
+                    Card::new(Rank::Ten, Suit::Diamonds),
+                    Card::new(Rank::Nine, Suit::Diamonds),
+                ],
+            ],
+            board: Board::from_slice(&b[..b_len]),
+            deck_remaining: DeckRemaining::from_slice(&[]),
+            history: [RoundHistory::new(); 4],
+            contributions: contrib,
+            current_player: 0,
+            round,
+            raises_this_round,
+            stack_size: stack,
+            terminal: false,
+            returns: [0.0, 0.0],
+            showdown_outcome: i8::MIN,
+            is_wet_flop: false,
+        }
+    }
+
+    #[test]
+    fn test_geometric_bet_fraction_accuracy() {
+        assert!((compute_geometric_bet_fraction(1000, 1000, 1) - 1.0).abs() < 1e-6);
+        assert!((compute_geometric_bet_fraction(3500, 1000, 2) - 0.9142).abs() < 1e-3);
+        assert!((compute_geometric_bet_fraction(6000, 1000, 2) - 1.3028).abs() < 1e-3);
+        assert!((compute_geometric_bet_fraction(7000, 1000, 3) - 0.7331).abs() < 1e-3);
+    }
+
+    #[test]
+    fn test_filter_street_tree_actions_spr_adaptive() {
+        let mut buf = [0u8; HOLDEM_NUM_ACTIONS];
+
+        /* Turn child (raises=0): low SPR (~1.0) -> [CALL_CHECK, RAISE_MIN, ALL_IN] */
+        let g_turn_low = test_game(ROUND_TURN, [5_000, 5_000], 0, 10_000);
+        let len = filter_street_tree_actions_buf(&g_turn_low, 0, false, false, &mut buf);
+        assert_eq!(&buf[..len], &[CALL_CHECK, RAISE_MIN, ALL_IN]);
+
+        /* Turn child (raises=0): mid SPR (~3.5) -> [CALL_CHECK, RAISE_THIRD_POT, RAISE_POT] */
+        let g_turn_mid = test_game(ROUND_TURN, [1_111, 1_111], 0, 10_000);
+        let len = filter_street_tree_actions_buf(&g_turn_mid, 0, false, false, &mut buf);
+        assert_eq!(&buf[..len], &[CALL_CHECK, RAISE_THIRD_POT, RAISE_POT]);
+
+        /* Turn child (raises=0): deep SPR (~6.0) -> [CALL_CHECK, RAISE_THIRD_POT, RAISE_OVERBET] */
+        let g_turn_deep = test_game(ROUND_TURN, [714, 714], 0, 10_000);
+        let len = filter_street_tree_actions_buf(&g_turn_deep, 0, false, false, &mut buf);
+        assert_eq!(&buf[..len], &[CALL_CHECK, RAISE_THIRD_POT, RAISE_OVERBET]);
+
+        /* River child (in_next_street=true, raises=0): low SPR (~1.1) unlocks ALL_IN */
+        let g_river_low = test_game(ROUND_RIVER, [4_760, 4_760], 0, 10_000);
+        let len = filter_street_tree_actions_buf(&g_river_low, 0, false, true, &mut buf);
+        assert_eq!(&buf[..len], &[CALL_CHECK, RAISE_MIN, ALL_IN]);
+
+        /* River child (in_next_street=true, raises=0): SPR (~3.0) unlocks RAISE_OVERBET */
+        let g_river_over = test_game(ROUND_RIVER, [1_250, 1_250], 0, 10_000);
+        let len = filter_street_tree_actions_buf(&g_river_over, 0, false, true, &mut buf);
+        assert_eq!(&buf[..len], &[CALL_CHECK, RAISE_THIRD_POT, RAISE_OVERBET]);
+
+        /* Facing bet (raises=1): low SPR (~1.3) -> ALL_IN; deep SPR (~4.5) -> geometric pot/half */
+        let g_face_low = test_game(ROUND_TURN, [2_500, 4_200], 1, 10_000);
+        let len = filter_street_tree_actions_buf(&g_face_low, 0, false, false, &mut buf);
+        assert_eq!(&buf[..len], &[FOLD, CALL_CHECK, ALL_IN]);
+
+        let g_face_deep = test_game(ROUND_TURN, [800, 1_600], 1, 10_000);
+        let len = filter_street_tree_actions_buf(&g_face_deep, 0, false, false, &mut buf);
+        assert_eq!(len, 3);
+        assert!(buf[..len].starts_with(&[FOLD, CALL_CHECK]));
+        assert!(matches!(buf[2], RAISE_POT | RAISE_HALF_POT));
     }
 }

@@ -1,9 +1,16 @@
 use super::{board, card, combo_weight, hole, remaining_deck_excluding};
 use lil_poker_mccfr::{
-    cfr::subgame::{NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index},
-    game::holdem::{
-        ALL_52_CARDS, CALL_CHECK, Card, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, Rank, RoundHistory,
+    cfr::{
+        abstraction::{
+            BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR, NUM_EXTENDED_BUCKETS, postflop_extended_bucket,
+        },
+        subgame::{NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index},
     },
+    game::holdem::{
+        ALL_52_CARDS, CALL_CHECK, Card, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
+        RAISE_POT, Rank, RoundHistory,
+    },
+    sim::CompactStrategy,
 };
 use rand::SeedableRng;
 use std::collections::HashMap;
@@ -401,5 +408,97 @@ fn test_combo_index_bijection_and_cross_street_carryover() {
     assert!(
         (invalidated_turn_dist.total_weight - fresh_turn_dist.total_weight).abs() < 1e-9,
         "Stale action-tagged flop cache must invalidate and match fresh full build"
+    );
+}
+
+#[test]
+fn test_postflop_blueprint_driven_bayesian_reach_update() {
+    let h = hole("3c 5d");
+    let river = board("Ks 9s 4s 7d 2c");
+    let flop = &river[..3];
+    let rem_flop = used_rem(h, flop);
+    let rem_river = used_rem(h, &river);
+
+    let nut_blocker = hole("As Qh");
+    let mid_pair = hole("9d 8d");
+    let b_nfb = postflop_extended_bucket(&nut_blocker, &river);
+    let b_mid = postflop_extended_bucket(&mid_pair, &river);
+    assert_eq!(b_nfb, BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR);
+
+    let mut bp_map = HashMap::new();
+    for b in 0..NUM_EXTENDED_BUCKETS {
+        let probs = if b == b_nfb || b >= 82 {
+            vec![0.02, 0.08, 0.02, 0.03, 0.05, 0.65, 0.15, 0.0]
+        } else if b == b_mid {
+            vec![0.05, 0.90, 0.01, 0.01, 0.01, 0.01, 0.01, 0.0]
+        } else {
+            vec![0.20, 0.45, 0.05, 0.05, 0.05, 0.10, 0.05, 0.05]
+        };
+        bp_map.insert(format!("R:B{b:02}/"), probs.clone());
+        bp_map.insert(format!("P:rc|F:cc|T:B{b:02}c/"), probs);
+    }
+    let compact = CompactStrategy::from_string_map(&bp_map);
+
+    /* Target player (0) opens PF, checks Flop/Turn, and overbets/pot-bets River */
+    let hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![RAISE_POT],
+    ];
+    let req_river = reach_req(&rem_river, &river, 4, Some(0), Some(1));
+
+    let dist_heur = OpponentReachDistribution::build(&req_river, &hist);
+    let dist_map = OpponentReachDistribution::build_with_source(&req_river, &hist, Some(&bp_map));
+    let dist_compact =
+        OpponentReachDistribution::build_with_source(&req_river, &hist, Some(&compact));
+
+    let ratio = |d: &OpponentReachDistribution| -> f64 {
+        combo_weight(d, nut_blocker[0], nut_blocker[1])
+            / combo_weight(d, mid_pair[0], mid_pair[1]).max(1e-9)
+    };
+    let r_heur = ratio(&dist_heur);
+    let r_map = ratio(&dist_map);
+    let r_compact = ratio(&dist_compact);
+    assert!(
+        r_map > r_heur * 2.0 && r_compact > r_heur * 2.0,
+        "Blueprint-informed River reach must boost nut-flush-blocker pot-bet vs mid-pair: heur={r_heur:.4}, map={r_map:.4}, compact={r_compact:.4}"
+    );
+    assert!(
+        (r_map - r_compact).abs() < 1e-3,
+        "CompactStrategy hash lookup and HashMap lookup must match closely ({r_map:.5} vs {r_compact:.5})"
+    );
+
+    /* Cross-street Flop -> River carryover also applies blueprint Turn/River updates */
+    let flop_dist =
+        OpponentReachDistribution::build(&reach_req(&rem_flop, flop, 2, Some(0), Some(1)), &hist);
+    let cached_flop = flop_dist.to_cached_reach(2, 0, flop);
+    let carryover_compact = OpponentReachDistribution::build_with_source_prior(
+        &req_river,
+        &hist,
+        Some(&compact),
+        Some(&cached_flop),
+    );
+    let r_carry = ratio(&carryover_compact);
+    assert!(
+        r_carry > r_heur * 2.0 && carryover_compact.total_weight > 0.0,
+        "Carryover with CompactStrategy must apply blueprint likelihoods (r_carry={r_carry:.4} vs r_heur={r_heur:.4})"
+    );
+
+    /* Sparse/unseen Turn & River action sequences gracefully fall back without collapsing weights */
+    let sparse_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![RAISE_OVERBET, CALL_CHECK],
+        vec![RAISE_OVERBET, RAISE_POT],
+        vec![RAISE_OVERBET],
+    ];
+    let sparse_dist = OpponentReachDistribution::build_with_source(
+        &reach_req(&rem_river, &river, 4, Some(0), Some(1)),
+        &sparse_hist,
+        Some(&compact),
+    );
+    assert!(
+        sparse_dist.total_weight > 0.0 && sparse_dist.cdf.last().copied().unwrap_or(0.0) == 1.0,
+        "Unseen sparse lines must fall back cleanly"
     );
 }

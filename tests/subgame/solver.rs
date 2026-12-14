@@ -10,7 +10,7 @@ use lil_poker_mccfr::{
     game::config::{
         ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
         RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, SMALL_BLIND, SUBGAME_BET_PRESSURE,
-        SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
+        SUBGAME_FLOP_TRIGGER_BB, SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
     },
 };
 
@@ -287,7 +287,8 @@ fn test_subgame_street_profile_node_locking_and_carryover() {
 
 #[test]
 fn test_subgame_multi_policy_continuation_leaves_and_srp_flop() {
-    assert_eq!(SUBGAME_FLOP_TRIGGER_POT, BIG_BLIND * 8);
+    assert_eq!(SUBGAME_FLOP_TRIGGER_BB, 4);
+    assert_eq!(SUBGAME_FLOP_TRIGGER_POT, BIG_BLIND * 4);
 
     let hist_srp_flop = [
         vec![RAISE_MIN, CALL_CHECK],

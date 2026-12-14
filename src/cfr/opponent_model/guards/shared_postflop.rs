@@ -11,10 +11,10 @@ use crate::{
     },
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_RIVER,
-            ROUND_TURN,
+            ALL_IN, CALL_CHECK, FOLD, NUM_SUITS, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
+            ROUND_RIVER, ROUND_TURN,
         },
-        holdem::Card,
+        holdem::{Card, Rank},
     },
 };
 
@@ -97,6 +97,29 @@ pub(in crate::cfr::opponent_model) fn is_turn_overpriced_air(ctx: &GuardContext<
     }
 }
 
+/** Returns true when hero holds a King-high flush draw with two strict overcards to the board. */
+#[inline]
+fn has_king_high_fd_with_two_overcards(hole: Option<&[Card; 2]>, board: Option<&[Card]>) -> bool {
+    let (Some(h), Some(b)) = (hole, board) else {
+        return false;
+    };
+    let Some(max_board) = b.iter().map(|c| c.rank as u8).max() else {
+        return false;
+    };
+    if (h[0].rank as u8) <= max_board || (h[1].rank as u8) <= max_board {
+        return false;
+    }
+    let mut suit_counts = [0u8; NUM_SUITS];
+    for c in b {
+        suit_counts[c.suit as usize] += 1;
+    }
+    for c in h {
+        suit_counts[c.suit as usize] += 1;
+    }
+    h.iter()
+        .any(|c| c.rank == Rank::King && suit_counts[c.suit as usize] >= 4)
+}
+
 /** Shared `TURN_DRAW_ODDS_FOLD` guard across both subgame and blueprint postflop pipelines. */
 pub(in crate::cfr::opponent_model) fn apply_shared_turn_draw_odds_fold(
     tracker: &OpponentTracker,
@@ -126,6 +149,8 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_draw_odds_fold(
     } else if pb.as_u8() >= PostflopBucket::FLUSH_OESD_DRAW_MIN {
         if ctx.profile.is_overbet_bluffer {
             ctx.tuning.turn_draw_fold_pot_odds_min
+        } else if has_king_high_fd_with_two_overcards(ctx.hole, ctx.board) {
+            0.29
         } else if pb.as_u8() <= PostflopBucket::NON_NUT_DRAW_MAX && ctx.to_call >= ctx.bb * 6 {
             0.24
         } else {

@@ -248,6 +248,11 @@ impl StrategySource for CompactStrategy {
     }
 
     #[inline]
+    fn prefers_hash_lookup(&self) -> bool {
+        true
+    }
+
+    #[inline]
     fn is_empty(&self) -> bool {
         self.is_empty()
     }

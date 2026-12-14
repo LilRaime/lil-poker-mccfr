@@ -40,6 +40,7 @@ pub const BUCKET_TOP_PAIR_NUT_FD: usize = 109;
 pub const BUCKET_PAIRED_BOARD_NUT_FLUSH: usize = 110;
 pub const BUCKET_THREE_FLUSH_STRAIGHT: usize = 111;
 pub const BUCKET_EXTENDED_MAX: usize = 111;
+pub const NUM_EXTENDED_BUCKETS: usize = BUCKET_EXTENDED_MAX + 1;
 
 /** Returns `2` if holding the 1st-nut flush card on a 3-flush river,
  * `1` if holding the 2nd-nut flush card, or `0` otherwise. */
@@ -273,7 +274,7 @@ pub fn postflop_extended_bucket_from_base(
 }
 
 #[inline]
-fn postflop_extended_bucket_from_base_with_summary(
+pub(crate) fn postflop_extended_bucket_from_base_with_summary(
     b0: usize,
     hole: [Card; NUM_HOLE_CARDS],
     board: &[Card],

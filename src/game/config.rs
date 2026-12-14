@@ -84,8 +84,11 @@ pub const SUBGAME_BET_PRESSURE: i32 = BIG_BLIND * 10;
 
 pub use crate::game::domain::{BigBlinds, Chips, HoldemAction, LeducRound, Street};
 
-/** Pot threshold to activate flop subgame search (≈ 8× BB, aligned with live play). */
-pub const SUBGAME_FLOP_TRIGGER_POT: i32 = BIG_BLIND * 8;
+/** Pot threshold in Big Blinds to activate flop subgame search (`>= 4 BB` captures SRP flops). */
+pub const SUBGAME_FLOP_TRIGGER_BB: i32 = 4;
+
+/** Pot threshold to activate flop subgame search (`4× BB`, aligned with live play). */
+pub const SUBGAME_FLOP_TRIGGER_POT: i32 = BIG_BLIND * SUBGAME_FLOP_TRIGGER_BB;
 
 /* ── Opponent Model & Live Guard Multipliers ──────────────── */
 

@@ -238,7 +238,11 @@ impl OpponentTracker {
             && ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
                 && !allow_sub_tp_river_overbet_catch(self, ctx))
                 || (ctx.is_three_flush
-                    && ctx.bucket < BUCKET_TOP_PAIR_MIN
+                    && (pb.as_u8() < PostflopBucket::COUNTERFEITED_TOP_PAIR
+                        || (pb.is_counterfeited_top_pair()
+                            && (ctx.is_allin_call
+                                || ctx.pot_odds >= 0.31
+                                || ctx.raw_fold_prob >= 0.25)))
                     && !ctx.profile.is_overbet_bluffer
                     && !ctx.profile.is_known_maniac
                     && ctx.to_call >= ctx.bb * 5

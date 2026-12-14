@@ -299,6 +299,14 @@ fn test_river_set_overbet_cap_on_dangerous_board() {
         "Set facing a 6 BB river bet on dangerous 3-straight board must flat-call (reasons: {reasons:?})"
     );
 
+    /* Against maniac/overbet-bluffer, Sets on 3-straight river preserve value raises */
+    let maniac = crate::opponent::make_shove_maniac();
+    let (m_counts, _) = spot.sample(&maniac, &policy, &legal, 100, &mut rng);
+    assert!(
+        m_counts[RAISE_MIN as usize] + m_counts[RAISE_HALF_POT as usize] >= 35,
+        "Set facing 6 BB river bet from maniac on 3-straight board must preserve value raises (counts={m_counts:?})"
+    );
+
     /* Checked to on dangerous 3-straight river with Two Pair (<= RIVER_DANGEROUS_OVERBET_CAP_MAX):
      * cap overbets into compact value bets without forcing a 60% check-back floor */
     let open_overbet_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.05, 0.20, 0.40, 0.30]);

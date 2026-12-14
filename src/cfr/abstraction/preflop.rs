@@ -158,7 +158,7 @@ impl PreflopHand {
 
     #[inline(always)]
     pub const fn is_hu_min_open_playable_t8(self) -> bool {
-        matches!(self.0, 121..=123 | 128..=132 | 136..=138 | 144)
+        matches!(self.0, 121..=122 | 128 | 136 | 144)
     }
 
     #[inline(always)]

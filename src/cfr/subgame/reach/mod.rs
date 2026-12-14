@@ -6,7 +6,11 @@ mod postflop;
 mod preflop;
 
 use crate::{
-    cfr::{StrategySource, fallback::RefStrategyMap},
+    cfr::{
+        StrategySource,
+        abstraction::texture::{FastBoardSummary, compute_board_summary},
+        fallback::RefStrategyMap,
+    },
     game::{
         config::{CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
         holdem::{Card, Rank, Suit},
@@ -15,7 +19,10 @@ use crate::{
 use rand::RngExt;
 use std::collections::HashMap;
 
-use postflop::{flop_likelihood, monotone_texture_multiplier, river_likelihood, turn_likelihood};
+use postflop::{
+    StreetBpLikelihood, flop_likelihood, monotone_texture_multiplier, precompute_street_bp_table,
+    river_likelihood, turn_likelihood,
+};
 use preflop::{precompute_preflop_prior_table, style_width_multiplier};
 
 pub const NUM_HOLE_COMBOS: usize = 1326;
@@ -154,6 +161,7 @@ pub struct ReachRequest<'a> {
     pub opp_overbet_value_rate: Option<f64>,
     pub opp_small_bet_bluff_rate: Option<f64>,
     pub facing_bet_pot_ratio: Option<f64>,
+    pub eff_stack_bb: Option<i32>,
 }
 
 impl Default for ReachRequest<'_> {
@@ -170,6 +178,7 @@ impl Default for ReachRequest<'_> {
             opp_overbet_value_rate: None,
             opp_small_bet_bluff_rate: None,
             facing_bet_pot_ratio: None,
+            eff_stack_bb: None,
         }
     }
 }
@@ -202,21 +211,29 @@ pub(super) struct ReachContext {
     pub monotone_suit: Option<Suit>,
     pub has_flop_actions: bool,
     pub has_turn_actions: bool,
+    pub has_river_actions: bool,
     pub bluff_mult: f64,
     pub overbet_value_rate: Option<f64>,
     pub small_bet_bluff_rate: Option<f64>,
     pub facing_bet_pot_ratio: Option<f64>,
 }
 
-fn collect_target_actions(
+struct ExtractedReachContext {
+    ctx: ReachContext,
+    flop_indexed: Vec<(usize, u8)>,
+    turn_indexed: Vec<(usize, u8)>,
+    river_indexed: Vec<(usize, u8)>,
+}
+
+fn collect_target_indexed_actions(
     actions: &[u8],
     street: u8,
     round: u8,
     target_player: Option<usize>,
     active_player: Option<usize>,
-) -> Vec<u8> {
+) -> Vec<(usize, u8)> {
     let Some(tp) = target_player else {
-        return actions.to_vec();
+        return actions.iter().copied().enumerate().collect();
     };
     actions
         .iter()
@@ -231,7 +248,7 @@ fn collect_target_actions(
                 (1 - idx % 2) == tp || actions.len() == 1
             }
         })
-        .map(|(_, &a)| a)
+        .map(|(idx, &a)| (idx, a))
         .collect()
 }
 
@@ -266,7 +283,7 @@ fn find_monotone_suit(board: &[Card]) -> Option<Suit> {
 fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
     req: &ReachRequest<'_>,
     history: &H,
-) -> ReachContext {
+) -> ExtractedReachContext {
     let board = req.board;
     let round = req.round;
     let target_player = req.target_player;
@@ -315,7 +332,7 @@ fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
     };
 
     let collect_street = |round_idx: usize, street_round: u8| {
-        let acts = collect_target_actions(
+        let acts = collect_target_indexed_actions(
             history.actions_in_round(round_idx),
             street_round,
             round,
@@ -324,42 +341,51 @@ fn extract_reach_context<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
         );
         let max_raise = acts
             .iter()
-            .copied()
+            .map(|&(_, a)| a)
             .filter(|&a| a >= RAISE_MIN)
             .max()
             .unwrap_or(0);
         (acts, max_raise)
     };
-    let (flop_actions, max_opp_raise_flop) = collect_street(1, ROUND_FLOP);
-    let (turn_actions, max_opp_raise_turn) = collect_street(2, ROUND_TURN);
-    let (_, max_opp_raise_river) = collect_street(3, ROUND_RIVER);
+    let (flop_indexed, max_opp_raise_flop) = collect_street(1, ROUND_FLOP);
+    let (turn_indexed, max_opp_raise_turn) = collect_street(2, ROUND_TURN);
+    let (river_indexed, max_opp_raise_river) = collect_street(3, ROUND_RIVER);
 
     let flop_street_had_bet = history.actions_in_round(1).iter().any(|&a| a >= RAISE_MIN);
     let turn_street_had_bet = history.actions_in_round(2).iter().any(|&a| a >= RAISE_MIN);
+    let opp_called_flop = flop_street_had_bet && flop_indexed.iter().any(|&(_, a)| a == CALL_CHECK);
+    let opp_called_turn = turn_street_had_bet && turn_indexed.iter().any(|&(_, a)| a == CALL_CHECK);
 
-    ReachContext {
+    let ctx = ReachContext {
         opp_raised_pf,
         opp_called_pf,
         opp_3bet_pf,
         opp_limped_pf,
         max_opp_raise_flop,
         opp_raised_flop: max_opp_raise_flop >= RAISE_MIN,
-        opp_called_flop: flop_street_had_bet && flop_actions.contains(&CALL_CHECK),
+        opp_called_flop,
         max_opp_raise_turn,
         opp_raised_turn: max_opp_raise_turn >= RAISE_MIN,
-        opp_called_turn: turn_street_had_bet && turn_actions.contains(&CALL_CHECK),
+        opp_called_turn,
         max_opp_raise_river,
         opp_raised_river: max_opp_raise_river >= RAISE_MIN,
         flop_board_paired: is_prefix_paired(board, 3),
         turn_board_paired: is_prefix_paired(board, 4),
         river_board_paired: is_prefix_paired(board, 5),
         monotone_suit: find_monotone_suit(board),
-        has_flop_actions: !flop_actions.is_empty(),
-        has_turn_actions: !turn_actions.is_empty(),
+        has_flop_actions: !flop_indexed.is_empty(),
+        has_turn_actions: !turn_indexed.is_empty(),
+        has_river_actions: !river_indexed.is_empty(),
         bluff_mult: opp_aggression.unwrap_or(1.0).clamp(0.30, 4.5),
         overbet_value_rate: req.opp_overbet_value_rate,
         small_bet_bluff_rate: req.opp_small_bet_bluff_rate,
         facing_bet_pot_ratio: req.facing_bet_pot_ratio,
+    };
+    ExtractedReachContext {
+        ctx,
+        flop_indexed,
+        turn_indexed,
+        river_indexed,
     }
 }
 
@@ -431,8 +457,68 @@ impl OpponentReachDistribution {
         let num_combos = rem_len * (rem_len - 1) / 2;
         let mut combos = Vec::with_capacity(num_combos);
         let mut weights = Vec::with_capacity(num_combos);
-        let ctx = extract_reach_context(req, history);
-        let pf_priors = precompute_preflop_prior_table(strategy_source, req.target_player, &ctx);
+        let extracted = extract_reach_context(req, history);
+        let ctx = &extracted.ctx;
+        let pf_priors = precompute_preflop_prior_table(strategy_source, req.target_player, ctx);
+
+        let flop_active = req.board.len() >= 3 && (req.round >= ROUND_TURN || ctx.has_flop_actions);
+        let turn_active =
+            req.board.len() >= 4 && (req.round >= ROUND_RIVER || ctx.has_turn_actions);
+        let river_active =
+            req.round >= ROUND_RIVER && req.board.len() >= 5 && ctx.has_river_actions;
+
+        let flop_summary = if flop_active {
+            compute_board_summary(&req.board[..3])
+        } else {
+            FastBoardSummary::EMPTY
+        };
+        let turn_summary = if turn_active {
+            compute_board_summary(&req.board[..4])
+        } else {
+            FastBoardSummary::EMPTY
+        };
+        let river_summary = if river_active {
+            compute_board_summary(&req.board[..5])
+        } else {
+            FastBoardSummary::EMPTY
+        };
+
+        let flop_bp: Option<StreetBpLikelihood> = if flop_active {
+            precompute_street_bp_table(
+                strategy_source,
+                ROUND_FLOP,
+                req.board,
+                history,
+                &extracted.flop_indexed,
+                req.eff_stack_bb,
+            )
+        } else {
+            None
+        };
+        let turn_bp: Option<StreetBpLikelihood> = if turn_active {
+            precompute_street_bp_table(
+                strategy_source,
+                ROUND_TURN,
+                req.board,
+                history,
+                &extracted.turn_indexed,
+                req.eff_stack_bb,
+            )
+        } else {
+            None
+        };
+        let river_bp: Option<StreetBpLikelihood> = if river_active {
+            precompute_street_bp_table(
+                strategy_source,
+                ROUND_RIVER,
+                req.board,
+                history,
+                &extracted.river_indexed,
+                req.eff_stack_bb,
+            )
+        } else {
+            None
+        };
         let mut sum_w = 0.0f64;
 
         for i in 0..rem_len {
@@ -441,10 +527,31 @@ impl OpponentReachDistribution {
                 let (pf_idx, _) = preflop_bucket(cand[0], cand[1]);
 
                 let pf_weight = pf_priors[pf_idx];
-                let flop_weight = flop_likelihood(cand, req.board, req.round, &ctx);
-                let turn_weight = turn_likelihood(cand, req.board, req.round, &ctx);
-                let river_weight = river_likelihood(cand, req.board, req.round, &ctx);
-                let texture_mult = monotone_texture_multiplier(cand, &ctx);
+                let flop_weight = flop_likelihood(
+                    cand,
+                    req.board,
+                    req.round,
+                    ctx,
+                    flop_bp.as_ref(),
+                    flop_summary,
+                );
+                let turn_weight = turn_likelihood(
+                    cand,
+                    req.board,
+                    req.round,
+                    ctx,
+                    turn_bp.as_ref(),
+                    turn_summary,
+                );
+                let river_weight = river_likelihood(
+                    cand,
+                    req.board,
+                    req.round,
+                    ctx,
+                    river_bp.as_ref(),
+                    river_summary,
+                );
+                let texture_mult = monotone_texture_multiplier(cand, ctx);
 
                 let base_w = (pf_weight * flop_weight * turn_weight * river_weight * texture_mult)
                     .max(1e-5f64);
@@ -619,22 +726,81 @@ impl OpponentReachDistribution {
         let num_combos = rem_len * (rem_len - 1) / 2;
         let mut combos = Vec::with_capacity(num_combos);
         let mut weights = Vec::with_capacity(num_combos);
-        let ctx = extract_reach_context(req, history);
+        let extracted = extract_reach_context(req, history);
+        let ctx = &extracted.ctx;
         let prev_monotone = find_monotone_suit(&prev.board_prefix[..prev.board_len]).is_some();
+
+        let update_turn = prev.round < ROUND_TURN
+            && req.round >= ROUND_TURN
+            && req.board.len() >= 4
+            && (req.round >= ROUND_RIVER || ctx.has_turn_actions);
+        let update_river = prev.round < ROUND_RIVER
+            && req.round >= ROUND_RIVER
+            && req.board.len() >= 5
+            && ctx.has_river_actions;
+
+        let turn_summary = if update_turn {
+            compute_board_summary(&req.board[..4])
+        } else {
+            FastBoardSummary::EMPTY
+        };
+        let river_summary = if update_river {
+            compute_board_summary(&req.board[..5])
+        } else {
+            FastBoardSummary::EMPTY
+        };
+        let turn_bp = if update_turn {
+            precompute_street_bp_table(
+                strategy_source,
+                ROUND_TURN,
+                req.board,
+                history,
+                &extracted.turn_indexed,
+                req.eff_stack_bb,
+            )
+        } else {
+            None
+        };
+        let river_bp = if update_river {
+            precompute_street_bp_table(
+                strategy_source,
+                ROUND_RIVER,
+                req.board,
+                history,
+                &extracted.river_indexed,
+                req.eff_stack_bb,
+            )
+        } else {
+            None
+        };
         let mut sum_w = 0.0f64;
 
         for i in 0..rem_len {
             for j in (i + 1)..rem_len {
                 let cand = [req.remaining_deck[i], req.remaining_deck[j]];
                 let mut w = prev.weights[combo_index(cand[0], cand[1])].max(1e-6);
-                if prev.round < ROUND_TURN && req.round >= ROUND_TURN {
-                    w *= turn_likelihood(cand, req.board, req.round, &ctx);
+                if update_turn {
+                    w *= turn_likelihood(
+                        cand,
+                        req.board,
+                        req.round,
+                        ctx,
+                        turn_bp.as_ref(),
+                        turn_summary,
+                    );
                 }
-                if prev.round < ROUND_RIVER && req.round >= ROUND_RIVER {
-                    w *= river_likelihood(cand, req.board, req.round, &ctx);
+                if update_river {
+                    w *= river_likelihood(
+                        cand,
+                        req.board,
+                        req.round,
+                        ctx,
+                        river_bp.as_ref(),
+                        river_summary,
+                    );
                 }
                 if !prev_monotone && ctx.monotone_suit.is_some() {
-                    w *= monotone_texture_multiplier(cand, &ctx);
+                    w *= monotone_texture_multiplier(cand, ctx);
                 }
                 let final_w = w.max(1e-5f64);
                 combos.push(cand);

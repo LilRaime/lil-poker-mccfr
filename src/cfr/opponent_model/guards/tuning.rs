@@ -29,7 +29,7 @@ impl Default for GuardTuning {
             short_stack_max_bb: 25,
             passive_postflop_raise_rate_max: 0.24,
             overbet_allin_cap_pot_mult: 3,
-            river_dangerous_check_floor: 0.60,
+            river_dangerous_check_floor: 0.45,
             multiway_open_fold_pot_odds: 0.20,
             turn_draw_fold_pot_odds_min: 0.33,
             low_spr_bluff_suppress_ratio: 0.65,

@@ -179,6 +179,7 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
                     opp_overbet_value_rate: prof.and_then(|p| p.overbet_value_rate),
                     opp_small_bet_bluff_rate: prof.and_then(|p| p.small_bet_bluff_rate),
                     facing_bet_pot_ratio: None,
+                    eff_stack_bb: None,
                 },
                 req.history,
             )

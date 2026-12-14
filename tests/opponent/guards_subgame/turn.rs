@@ -446,6 +446,18 @@ fn test_subgame_turn_draw_and_overbet_bluffer_defense() {
         "Turn flush draw + 2 overcards facing 25% pot odds must not fold (reasons: {reasons_kj:?})"
     );
 
+    /* 2b. King-high flush draw + 2 overcards on paired 3-flush Turn facing ~27% pot odds keeps subgame continue */
+    let (act_kc, tr_kc) = Spot::post("Qs Kc", "5c 5d 3c 8c")
+        .pot(1274, 3398)
+        .stacks(100, 9463)
+        .subgame()
+        .once(&neutral, &DRAW_CALL_PROBS, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_kc != FOLD && !tr_kc.guard_reasons.contains(GuardId::TurnDrawOddsFold),
+        "Turn King-high FD + 2 overcards at 27% pot odds must not trigger TurnDrawOddsFold (reasons: {:?})",
+        tr_kc.guard_reasons
+    );
+
     /* 3. Turn OESD (1/3-pot probe) and Pair+OESD on 4-straight do not force-fold */
     let draw_cases = [
         (

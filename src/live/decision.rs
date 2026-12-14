@@ -19,7 +19,7 @@ use crate::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
             RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN,
-            SMALL_BLIND, STACK_SIZE,
+            SMALL_BLIND, STACK_SIZE, SUBGAME_FLOP_TRIGGER_BB,
         },
         holdem::{Card, Rank, RoundHistory, Suit},
     },
@@ -494,8 +494,8 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     tracker: &OpponentTracker,
     sp: LiveSubgameParams<'_, S>,
 ) -> ([f64; HOLDEM_NUM_ACTIONS], bool) {
-    /* 1. Real-time Subgame Search (Turn & River, or large 3-bet/multi-bet Flop pots >= 8 BB) */
-    let flop_trigger_pot = (s.bb * 8).max(1);
+    /* 1. Real-time Subgame Search (Turn & River, or SRP/3-bet Flop pots >= 4 BB) */
+    let flop_trigger_pot = (s.bb * SUBGAME_FLOP_TRIGGER_BB).max(1);
     let use_subgame = sp.subgame_search
         && s.active_opponents == 1
         && (s.round >= ROUND_TURN || (s.round == ROUND_FLOP && s.pot >= flop_trigger_pot));

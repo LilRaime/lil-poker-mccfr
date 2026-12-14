@@ -280,6 +280,16 @@ fn test_maniac_preflop_shove_defense() {
             "{msg}"
         );
     }
+
+    let (act_ato, tr_ato) = Spot::preflop("Ac Td")
+        .pot(1_900, 2_100)
+        .stacks(100, 9_900)
+        .once(&maniac, &call_heavy, &LEGAL_SHOVE, &mut rng);
+    assert!(
+        act_ato == CALL_CHECK && !tr_ato.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "HU non-connector Tier-4 ATo facing 20 BB shove from maniac must call (reasons={:?})",
+        tr_ato.guard_reasons
+    );
 }
 
 #[test]

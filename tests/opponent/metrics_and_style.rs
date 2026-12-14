@@ -567,6 +567,26 @@ fn test_zero_cost_guard_set_postflop_bucket_and_archetype_parsing() {
         post_station.is_passive_station(),
         "High-VPIP loose-passive postflop opponent must trigger is_passive_station() despite occasional preflop raises"
     );
+
+    let mut early_lag = OpponentTracker::new();
+    for i in 0..11 {
+        if i < 3 {
+            early_lag.record_action_street_detailed(RAISE_MIN, 1, false, 240, 150);
+        } else {
+            early_lag.record_action_street_detailed(CALL_CHECK, 1, true, 125, 300);
+        }
+        if i < 2 {
+            early_lag.record_action_street_detailed(RAISE_MIN, 2, false, 250, 500);
+        } else {
+            early_lag.record_action_street_detailed(CALL_CHECK, 2, false, 0, 500);
+        }
+        early_lag.record_action_street_detailed(CALL_CHECK, 3, true, 200, 700);
+        early_lag.end_hand();
+    }
+    assert!(
+        !early_lag.is_passive_station(),
+        "27%-PFR LAG with moderate postflop raises over 11 hands must not trigger is_passive_station()"
+    );
 }
 
 #[test]

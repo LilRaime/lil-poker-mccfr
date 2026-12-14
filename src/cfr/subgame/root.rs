@@ -210,6 +210,7 @@ pub(super) fn build_reach_ranges<H, S>(
     remaining_deck: &[Card],
     board_only_deck: &[Card],
     ctx: &SubgameContext,
+    eff_stack_bb: i32,
 ) -> (OpponentReachDistribution, OpponentReachDistribution)
 where
     H: HistoryActions + ?Sized,
@@ -233,6 +234,7 @@ where
         opp_overbet_value_rate: req.opp_profile.and_then(|p| p.overbet_value_rate),
         opp_small_bet_bluff_rate: req.opp_profile.and_then(|p| p.small_bet_bluff_rate),
         facing_bet_pot_ratio,
+        eff_stack_bb: Some(eff_stack_bb),
     };
     let opp_prior_storage = ctx
         .last_solved_posterior
@@ -252,6 +254,7 @@ where
         round: req.round,
         target_player: Some(req.my_player),
         active_player: Some(req.my_player),
+        eff_stack_bb: Some(eff_stack_bb),
         ..Default::default()
     };
     let hero_prior_storage = ctx

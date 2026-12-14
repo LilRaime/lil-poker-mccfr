@@ -14,6 +14,7 @@ use crate::game::{
 
 use super::draws::detect_flush_draw_only;
 use super::texture::{FastBoardSummary, compute_board_summary};
+pub(crate) use extended::postflop_extended_bucket_from_base_with_summary;
 pub use extended::*;
 use high_card::bucket_high_card_or_draw;
 use pairs::{bucket_one_pair, bucket_two_pair_or_paired_board};

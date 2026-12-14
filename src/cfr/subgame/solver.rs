@@ -325,6 +325,7 @@ impl SubgameSolver {
         }
 
         let effective_iterations = self.compute_budget(req.round, req.contributions, req.my_player);
+        let eff_stack_bb = self.stack_size / BIG_BLIND.max(1);
         let (reach_dist, hero_reach) = build_reach_ranges(
             req,
             history,
@@ -332,8 +333,8 @@ impl SubgameSolver {
             &remaining_deck,
             &board_only_deck,
             ctx,
+            eff_stack_bb,
         );
-        let eff_stack_bb = self.stack_size / BIG_BLIND.max(1);
         let blueprint_root_opt = lookup_blueprint_root(
             strategy_source,
             req.hole,

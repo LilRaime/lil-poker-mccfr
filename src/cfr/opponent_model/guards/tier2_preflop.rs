@@ -96,7 +96,7 @@ impl OpponentTracker {
                 && let Some(r_i) = action_idx(ctx.legal_actions, RAISE_MIN)
                 && let Some(f_i) = action_idx(ctx.legal_actions, FOLD)
             {
-                let cut = probs[r_i] * 0.65;
+                let cut = probs[r_i] * 0.35;
                 probs[r_i] -= cut;
                 probs[f_i] += cut;
             }
@@ -231,9 +231,9 @@ impl OpponentTracker {
             && pf_tier == 7
             && ctx.bucket < PreflopHand::T7O;
         let is_hu_min_open_playable_t8 = ctx.active_opponents == 1
-            && ctx.to_call * 2 <= ctx.bb * 3
+            && ctx.to_call * 4 <= ctx.bb * 5
             && ctx.pot <= ctx.bb * 4
-            && ctx.pot_odds <= 0.305
+            && ctx.pot_odds <= 0.28
             && pf.is_hu_min_open_playable_t8();
         let is_offsuit_trash_vs_3bet =
             ctx.pot >= ctx.bb * 6 && ctx.to_call >= ctx.bb * 2 && pf.is_offsuit();
@@ -329,7 +329,15 @@ impl OpponentTracker {
         if ctx.to_call >= ctx.bb * 3 && pf_tier >= 6 {
             reasons.insert(GuardId::PfDisciplineGuard);
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-            if ctx.pot_odds > 0.28 && !ctx.profile.is_extreme_shove_bot {
+            let allow_hu_t6_open_defend = ctx.active_opponents == 1
+                && pf_tier == 6
+                && ctx.pot < ctx.bb * 6
+                && ctx.to_call <= ctx.bb * 3;
+            if allow_hu_t6_open_defend {
+                if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
+                    probs[c_i] += shifted;
+                }
+            } else if ctx.pot_odds > 0.28 && !ctx.profile.is_extreme_shove_bot {
                 force_fold_min(probs, ctx.legal_actions, shifted, 0.95);
             } else if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
                 probs[c_i] += shifted;
@@ -339,9 +347,12 @@ impl OpponentTracker {
             let nash_ok =
                 (ctx.is_allin_call || !ctx.can_raise) && ctx.to_call <= max_nash_bb * ctx.bb;
             let defer_to_hu_shove_defense = ctx.active_opponents == 1
-                && (ctx.is_allin_call || !ctx.can_raise || ctx.is_short_stack)
-                && ((ctx.profile.is_extreme_shove_bot && pf_tier <= 5)
-                    || (ctx.profile.is_known_maniac && pf_tier == 4));
+                && (((ctx.is_allin_call || !ctx.can_raise || ctx.is_short_stack)
+                    && ((ctx.profile.is_extreme_shove_bot && pf_tier <= 5)
+                        || (ctx.profile.is_known_maniac && pf_tier == 4)))
+                    || ((ctx.profile.is_extreme_shove_bot || ctx.profile.is_known_maniac)
+                        && pf_tier == 4
+                        && !pf.is_suited_connector_tier4()));
             if !nash_ok && !defer_to_hu_shove_defense {
                 reasons.insert(GuardId::PfDisciplineGuard);
                 let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
@@ -350,6 +361,10 @@ impl OpponentTracker {
         } else if !ctx.is_allin_call
             && ctx.pot >= ctx.bb * 15
             && !ctx.profile.is_extreme_shove_bot
+            && !(ctx.active_opponents == 1
+                && ctx.profile.is_known_maniac
+                && pf_tier == 5
+                && ctx.pot_odds <= 0.30)
             && ((ctx.to_call >= ctx.bb * 5 && ctx.pot_odds > 0.18 && pf_tier >= 5)
                 || (ctx.to_call >= ctx.bb * 6
                     && ctx.pot_odds >= 0.24
@@ -440,11 +455,12 @@ impl OpponentTracker {
         }
         if ctx.eff_stack_bb > 20
             && !ctx.is_allin_call
+            && !ctx.is_preflop_commit_call
             && (pf_tier >= 4
                 || (pf_tier >= 3
                     && (ctx.profile.is_known_maniac || ctx.profile.is_extreme_shove_bot)))
         {
-            let target = if ctx.pot_odds <= 0.34 && pf_tier <= 4 {
+            let target = if pf_tier <= 3 || (ctx.pot_odds <= 0.34 && pf_tier <= 4) {
                 CALL_CHECK
             } else {
                 FOLD
@@ -536,6 +552,11 @@ impl OpponentTracker {
                     && (ctx.bucket <= 7
                         || ctx.profile.is_known_maniac
                         || ctx.profile.is_extreme_shove_bot))
+                || ((ctx.profile.is_extreme_shove_bot || ctx.profile.is_known_maniac)
+                    && ctx.active_opponents == 1
+                    && pf_tier == 4
+                    && !ctx.preflop_hand.is_suited_connector_tier4()
+                    && ctx.eff_stack_bb <= 40)
                 || (ctx.eff_stack_bb <= 22 && pf_tier <= 4 && ctx.eff_stack_bb <= raw_nash_call);
             if push_rescue {
                 if let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN) {

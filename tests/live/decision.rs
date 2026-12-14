@@ -98,6 +98,37 @@ fn test_live_decide_action_with_real_contributions() {
     r2.solver = Some(&solver);
     let (act2, amt2) = decide_action(&r2, &strategy_map, &tracker, Some(&mut ctx));
     assert!(!act2.is_empty() && act2 != "fold" && amt2 >= 0);
+
+    let mut rng = SmallRng::seed_from_u64(42);
+    let mut r_srp = p1_req(
+        base_req(h, &b, &legal_chk, 450, 0),
+        [225, 225],
+        (100, 10_000, 0, 0),
+    );
+    r_srp.subgame_search = true;
+    r_srp.strategy_index = Some(&index);
+    r_srp.solver = Some(&solver);
+    let (_, _, tr_srp) =
+        decide_action_traced_with_rng(&r_srp, &strategy_map, &tracker, Some(&mut ctx), &mut rng);
+    assert!(
+        tr_srp.used_subgame,
+        "4.5 BB SRP flop pot must trigger Flop SubgameSolver"
+    );
+
+    let mut r_limp = p1_req(
+        base_req(h, &b, &legal_chk, 300, 0),
+        [150, 150],
+        (100, 10_000, 0, 0),
+    );
+    r_limp.subgame_search = true;
+    r_limp.strategy_index = Some(&index);
+    r_limp.solver = Some(&solver);
+    let (_, _, tr_limp) =
+        decide_action_traced_with_rng(&r_limp, &strategy_map, &tracker, Some(&mut ctx), &mut rng);
+    assert!(
+        !tr_limp.used_subgame,
+        "3 BB limped flop pot (< 4 BB) must stay on blueprint/fallback"
+    );
 }
 
 #[test]

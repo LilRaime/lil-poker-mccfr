@@ -89,6 +89,26 @@ fn test_subgame_river_paired_and_four_flush_folds() {
         &CALL_HEAVY_95,
         "Baby flush (bucket 79) on 4-flush river must fold to 75% pot bet",
     );
+    check_fold(
+        Spot::post("Qd 5h", "8c Qh 6c 8s Tc")
+            .pot(3200, 6400)
+            .stacks(150, 7716),
+        &neutral,
+        &CALL_HEAVY_95,
+        "Counterfeited-kicker Top Pair on 3-flush river facing >= 33% pot odds must still fold",
+    );
+
+    let tp_counterfeited = Spot::post("Qd 5h", "8c Qh 6c 8s Tc")
+        .pot(1964, 5238)
+        .stacks(150, 7716)
+        .subgame();
+    let (act_tp_cf, tr_tp_cf) =
+        tp_counterfeited.once(&neutral, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+    assert_eq!(
+        act_tp_cf, CALL_CHECK,
+        "Counterfeited-kicker Top Pair on 3-flush river facing affordable 27% subgame call must call (reasons={:?})",
+        tr_tp_cf.guard_reasons
+    );
 }
 
 #[test]

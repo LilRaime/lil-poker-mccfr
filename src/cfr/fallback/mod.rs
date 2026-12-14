@@ -63,6 +63,10 @@ pub trait StrategySource: Sync {
         None
     }
 
+    fn prefers_hash_lookup(&self) -> bool {
+        false
+    }
+
     fn is_empty(&self) -> bool;
 }
 
@@ -112,6 +116,11 @@ impl<S: StrategySource + Send + Sync + ?Sized> StrategySource for std::sync::Arc
     #[inline]
     fn lookup_hash(&self, hash: u64) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
         (**self).lookup_hash(hash)
+    }
+
+    #[inline]
+    fn prefers_hash_lookup(&self) -> bool {
+        (**self).prefers_hash_lookup()
     }
 
     #[inline]

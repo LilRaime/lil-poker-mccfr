@@ -27,12 +27,12 @@ impl OpponentTracker {
             && self.raise_ratio() < 0.12
             && (self.call_ratio() > 0.50 || self.fold_ratio() < 0.22);
         let post_total = self.postflop_total_actions();
-        let postflop_station = self.total_hands >= 8
-            && post_total >= 10
+        let postflop_station = self.total_hands >= 10
+            && post_total >= 14
             && self.vpip_ratio() >= 0.65
-            && self.pfr_ratio() <= 0.30
-            && self.postflop_raise_rate() < 0.15
-            && self.fold_ratio() < 0.30;
+            && self.pfr_ratio() <= 0.24
+            && self.postflop_raise_rate() < 0.12
+            && self.fold_ratio() < 0.28;
         overall_station || postflop_station
     }
 

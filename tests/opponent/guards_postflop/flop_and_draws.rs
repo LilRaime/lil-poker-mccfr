@@ -487,4 +487,21 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
         r_paired.contains(GuardId::PostAirGutshotGuard) && c_paired[FOLD as usize] == 80,
         "Paired-board Flop SubgameSolver air must still fold via PostAirGutshotGuard (counts={c_paired:?}, reasons={r_paired:?})"
     );
+
+    let flop_combo_shove = Spot::post("6s 7s", "8c 4s Js")
+        .pot(7_230, 11_670)
+        .stacks(100, 7_230)
+        .opp(Some(0))
+        .subgame();
+    let (act_combo, tr_combo) = flop_combo_shove.once(
+        &neutral,
+        &probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+        &LEGAL_SHOVE,
+        &mut rng,
+    );
+    assert!(
+        act_combo != FOLD && !tr_combo.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Flop 12-out combo draw facing ~38% pot-odds shove must call (reasons={:?})",
+        tr_combo.guard_reasons
+    );
 }

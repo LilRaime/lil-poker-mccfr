@@ -208,6 +208,7 @@ fn main() {
         opp_overbet_value_rate: None,
         opp_small_bet_bluff_rate: None,
         facing_bet_pot_ratio: None,
+        eff_stack_bb: None,
     };
     let (reach_samples, reach_iters) = if cfg!(debug_assertions) {
         (4, 10)
@@ -222,6 +223,37 @@ fn main() {
             black_box(OpponentReachDistribution::build(
                 black_box(&reach_req),
                 black_box(&reach_history),
+            ));
+        },
+    );
+
+    let mut reach_bp_map: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::with_capacity(512);
+    for b in 0..112usize {
+        let p = (b as f64 / 111.0).clamp(0.05, 0.90);
+        let row = [
+            0.05,
+            (1.0 - p) * 0.65,
+            0.10,
+            0.10,
+            p * 0.6,
+            p * 0.25,
+            0.05,
+            0.02,
+        ];
+        reach_bp_map.insert(format!("P:rc|F:B{b:02}d/c"), row);
+        reach_bp_map.insert(format!("P:rc|F:crc|T:B{b:02}c/c"), row);
+        reach_bp_map.insert(format!("R:B{b:02}/"), row);
+    }
+    let reach_compact = CompactStrategy::from_string_map(&reach_bp_map);
+    bench_case(
+        "opponent_reach_build_river_compact",
+        reach_samples,
+        reach_iters,
+        || {
+            black_box(OpponentReachDistribution::build_with_source(
+                black_box(&reach_req),
+                black_box(&reach_history),
+                Some(&reach_compact),
             ));
         },
     );

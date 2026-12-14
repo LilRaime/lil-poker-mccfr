@@ -14,7 +14,8 @@ use super::shared_postflop::{
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        BUCKET_STRONG_FLUSH_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
@@ -364,28 +365,40 @@ impl OpponentTracker {
             && (ctx.is_four_flush_board || (ctx.is_three_flush && ctx.is_paired_board))
             && self.is_guard_enabled(GuardId::PostPairedFlushStraightCap)
         {
+            let is_aggro_opp = ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer;
             if ctx.to_call == 0 {
-                let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
+                let shifted = if is_aggro_opp && !ctx.is_four_flush_board {
+                    zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_POT)
+                } else {
+                    zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT)
+                };
                 if shifted > 0.0 {
+                    let target_bet = if is_aggro_opp && !ctx.is_four_flush_board {
+                        RAISE_HALF_POT
+                    } else {
+                        RAISE_THIRD_POT
+                    };
                     split_mass_between(
                         probs,
                         ctx.legal_actions,
                         shifted,
-                        RAISE_THIRD_POT,
+                        target_bet,
                         CALL_CHECK,
                         0.70,
                     );
                     reasons.insert(GuardId::PostPairedFlushStraightCap);
                 }
-            } else if (ctx.is_four_flush_board || ctx.to_call >= ctx.bb * 8)
-                && shift_where_to(
-                    probs,
-                    ctx.legal_actions,
-                    |a| a >= RAISE_HALF_POT,
-                    &[CALL_CHECK],
-                )
-            {
-                reasons.insert(GuardId::PostPairedFlushStraightCap);
+            } else {
+                let cap_limit = if is_aggro_opp && !ctx.is_four_flush_board {
+                    RAISE_POT
+                } else {
+                    RAISE_HALF_POT
+                };
+                if (ctx.is_four_flush_board || ctx.to_call >= ctx.bb * 8)
+                    && shift_where_to(probs, ctx.legal_actions, |a| a >= cap_limit, &[CALL_CHECK])
+                {
+                    reasons.insert(GuardId::PostPairedFlushStraightCap);
+                }
             }
         } else if pb.in_range(
             BUCKET_WEAK_PAIR_MIN as u8,
@@ -400,7 +413,13 @@ impl OpponentTracker {
             && shift_where_to(
                 probs,
                 ctx.legal_actions,
-                |a| a >= RAISE_HALF_POT,
+                |a| {
+                    if ctx.bucket >= BUCKET_STRONG_FLUSH_MIN {
+                        a >= RAISE_POT
+                    } else {
+                        a >= RAISE_HALF_POT
+                    }
+                },
                 &[CALL_CHECK],
             )
         {
@@ -423,12 +442,20 @@ impl OpponentTracker {
         if !is_dangerous && !cap_paired_river_non_trips {
             return;
         }
-        if ctx.to_call > 0
-            && (cap_paired_river_non_trips
-                || ctx.post_bucket.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
-                || ctx.to_call >= ctx.bb * 4)
-        {
-            if shift_where_to(probs, ctx.legal_actions, |a| a >= RAISE_MIN, &[CALL_CHECK]) {
+        let is_aggro_opp = ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer;
+        if ctx.to_call > 0 {
+            let aggro_strong_value_exempt = is_aggro_opp
+                && !ctx.is_four_board_danger
+                && (ctx.bucket >= BUCKET_TRIPS_MIN
+                    || (ctx.post_bucket.as_u8() >= PostflopBucket::CLEAN_TWO_PAIR_MIN
+                        && !ctx.is_three_flush
+                        && !ctx.is_paired_board));
+            if !aggro_strong_value_exempt
+                && (cap_paired_river_non_trips
+                    || ctx.post_bucket.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
+                    || ctx.to_call >= ctx.bb * 4)
+                && shift_where_to(probs, ctx.legal_actions, |a| a >= RAISE_MIN, &[CALL_CHECK])
+            {
                 reasons.insert(GuardId::PostRiverOverbetCap);
             }
         } else if is_dangerous
@@ -437,12 +464,21 @@ impl OpponentTracker {
             && ctx.post_bucket.as_u8() <= PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX
         {
             let changed = if ctx.bucket >= BUCKET_TWO_PAIR_MIN && !ctx.is_four_board_danger {
-                shift_where_to(
-                    probs,
-                    ctx.legal_actions,
-                    |a| a >= RAISE_HALF_POT,
-                    &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
-                )
+                if is_aggro_opp {
+                    shift_where_to(
+                        probs,
+                        ctx.legal_actions,
+                        |a| a >= RAISE_POT,
+                        &[RAISE_HALF_POT, RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                    )
+                } else {
+                    shift_where_to(
+                        probs,
+                        ctx.legal_actions,
+                        |a| a >= RAISE_HALF_POT,
+                        &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
+                    )
+                }
             } else if ctx.is_three_flush || ctx.is_four_board_danger {
                 shift_where_to_check_floor(
                     probs,
