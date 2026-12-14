@@ -6,7 +6,10 @@ use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
         config::HOLDEM_NUM_ACTIONS,
-        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT,
+        },
     },
 };
 use rand::SeedableRng;
@@ -187,6 +190,22 @@ fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
         !r_mid.contains(GuardId::ShoveDefenseFold) && c_mid[CALL_CHECK as usize] >= 35,
         "Clean dry River middle pair with 5% solver fold must continue (counts: {c_mid:?}, reasons: {r_mid:?})"
     );
+
+    /* Paired non-dangerous river facing affordable (< 15 BB, <= pot) all-in with 98% solver call preserves CALL */
+    let (act_paired_catch, tr_paired_catch) = Spot::post("Ks Ts", "Tc Qc 5s Qs 2d")
+        .pot(2968, 8728)
+        .stacks(200, 11272)
+        .opp(Some(0))
+        .subgame()
+        .once(&neutral, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_paired_catch == CALL_CHECK
+            && !tr_paired_catch
+                .guard_reasons
+                .contains(GuardId::ShoveDefenseFold),
+        "Affordable paired-river all-in with confident solver call must preserve CALL (act={act_paired_catch}, reasons={:?})",
+        tr_paired_catch.guard_reasons
+    );
 }
 
 #[test]
@@ -312,6 +331,21 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
     assert!(
         bp_raises == 0 && bp_reasons.contains(GuardId::PostSubgameReraiseCap),
         "River bottom pair facing 3 BB half-pot bet must cap raises/all-in (counts: {bp_counts:?}, reasons: {bp_reasons:?})"
+    );
+
+    /* Deep river one-pair must cap ALL_IN/RAISE_OVERBET/RAISE_POT when my_chips > pot */
+    let tp_jam_raw = [0.0, 0.39, 0.04, 0.0, 0.0, 0.0, 0.0, 0.57];
+    let (tp_counts, _) = Spot::post("Ad 6h", "4s 3h As Qd 8d")
+        .pot(0, 6400)
+        .stacks(150, 8809)
+        .subgame()
+        .sample(&neutral, &tp_jam_raw, &LEGAL_OPEN, 80, &mut rng);
+    assert_eq!(
+        tp_counts[RAISE_POT as usize]
+            + tp_counts[RAISE_OVERBET as usize]
+            + tp_counts[ALL_IN as usize],
+        0,
+        "River weak top pair with my_chips > pot must cap ALL_IN/RAISE_OVERBET/RAISE_POT (counts={tp_counts:?})"
     );
 }
 

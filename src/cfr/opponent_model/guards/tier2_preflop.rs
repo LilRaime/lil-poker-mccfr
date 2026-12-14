@@ -375,6 +375,19 @@ impl OpponentTracker {
             reasons.insert(GuardId::PfDisciplineGuard);
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
             force_fold_min(probs, ctx.legal_actions, shifted, 0.95);
+        } else if !ctx.is_allin_call
+            && !ctx.profile.is_extreme_shove_bot
+            && ctx.my_chips > 0
+            && ctx.eff_stack_bb <= 30
+            && ctx.to_call >= ctx.bb * 5
+            && ctx.to_call * 4 >= ctx.my_chips
+            && ctx.pot_odds >= 0.33
+            && pf_tier >= 5
+            && pf.is_offsuit()
+        {
+            reasons.insert(GuardId::PfDisciplineGuard);
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
+            force_fold_min(probs, ctx.legal_actions, shifted, 0.95);
         }
     }
 
@@ -475,18 +488,72 @@ impl OpponentTracker {
         pf_tier: u8,
         reasons: &mut GuardSet,
     ) {
-        if ctx.to_call >= ctx.bb
-            && ctx.to_call <= ctx.bb * 3
-            && ctx.pot < ctx.bb * 6
-            && ctx.eff_stack_bb > 25
-            && pf_tier >= 5
-            && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
-        {
-            let s = probs[hp_i];
-            if s > 0.0 {
-                reasons.insert(GuardId::PfDisciplineGuard);
-                probs[hp_i] = 0.0;
-                split_mass_with_small_raise(probs, ctx.legal_actions, s, 0.50);
+        if ctx.to_call >= ctx.bb && ctx.to_call <= ctx.bb * 3 && ctx.pot < ctx.bb * 6 {
+            if ctx.my_chips > 0 && ctx.eff_stack_bb <= 20 && pf_tier <= 2 {
+                let s = zero_and_sum(probs, ctx.legal_actions, |a| {
+                    a == RAISE_THIRD_POT || a == RAISE_HALF_POT
+                });
+                if s > 0.0
+                    && let Some(t_i) = first_action_idx(ctx.legal_actions, &[ALL_IN, RAISE_MIN])
+                {
+                    reasons.insert(GuardId::PfDisciplineGuard);
+                    probs[t_i] += s;
+                }
+            } else if ctx.my_chips > 0 && ctx.eff_stack_bb <= 22 && pf_tier >= 3 {
+                let s = zero_and_sum(probs, ctx.legal_actions, |a| {
+                    a == RAISE_THIRD_POT || a == RAISE_HALF_POT
+                });
+                if s > 0.0 {
+                    reasons.insert(GuardId::PfDisciplineGuard);
+                    if pf_tier >= 4 {
+                        if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
+                            probs[c_i] += s;
+                        }
+                    } else {
+                        split_mass_between(
+                            probs,
+                            ctx.legal_actions,
+                            s,
+                            CALL_CHECK,
+                            RAISE_MIN,
+                            0.70,
+                        );
+                    }
+                }
+            } else if ctx.my_chips > 0 && ctx.eff_stack_bb <= 35 {
+                let cap_third = pf_tier >= 4 && ctx.to_call >= ctx.bb * 2;
+                let s = zero_and_sum(probs, ctx.legal_actions, |a| {
+                    a == RAISE_HALF_POT || (cap_third && a == RAISE_THIRD_POT)
+                });
+                if s > 0.0 {
+                    reasons.insert(GuardId::PfDisciplineGuard);
+                    if pf_tier <= 3 {
+                        if let Some(m_i) =
+                            first_action_idx(ctx.legal_actions, &[RAISE_MIN, CALL_CHECK])
+                        {
+                            probs[m_i] += s;
+                        }
+                    } else {
+                        split_mass_between(
+                            probs,
+                            ctx.legal_actions,
+                            s,
+                            RAISE_MIN,
+                            CALL_CHECK,
+                            0.50,
+                        );
+                    }
+                }
+            } else if ctx.eff_stack_bb > 25
+                && pf_tier >= 5
+                && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT)
+            {
+                let s = probs[hp_i];
+                if s > 0.0 {
+                    reasons.insert(GuardId::PfDisciplineGuard);
+                    probs[hp_i] = 0.0;
+                    split_mass_with_small_raise(probs, ctx.legal_actions, s, 0.50);
+                }
             }
         }
         if ctx.eff_stack_bb > 35

@@ -101,7 +101,11 @@ impl OpponentTracker {
             } else if ctx.active_opponents == 1
                 && ctx.to_call > steal_max_call
                 && ctx.to_call <= ctx.bb * 3
-                && ctx.eff_stack_bb > 20
+                && (ctx.eff_stack_bb > 20 || pf_tier_now <= 2)
+                && !(ctx.eff_stack_bb <= 24
+                    && ctx.to_call * 2 >= ctx.bb * 3
+                    && pf_tier_now >= 3
+                    && pf.is_offsuit())
                 && self.total_hands >= 8
                 && (self.smoothed_pfr() >= 0.36
                     || (self.sb_total_hands >= 6 && self.sb_pfr_ratio() >= 0.55))
@@ -284,7 +288,12 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        let Some(r_i) = first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN]) else {
+        let sizing_order: &[u8] = if ctx.eff_stack_bb > 0 && ctx.eff_stack_bb <= 35 {
+            &[RAISE_MIN, RAISE_THIRD_POT]
+        } else {
+            &[RAISE_THIRD_POT, RAISE_MIN]
+        };
+        let Some(r_i) = first_action_idx(ctx.legal_actions, sizing_order) else {
             return;
         };
         let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) else {

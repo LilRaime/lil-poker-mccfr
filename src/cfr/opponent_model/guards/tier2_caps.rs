@@ -225,6 +225,17 @@ impl OpponentTracker {
                 };
                 changed |=
                     shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, floor);
+            } else if ctx.from_subgame && ctx.pot < ctx.bb * 8 && pb.is_high_card() {
+                let cap_min_act = if pb.is_pure_rag_air() {
+                    RAISE_HALF_POT
+                } else {
+                    RAISE_POT
+                };
+                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| a >= cap_min_act);
+                if oversized > 0.0 {
+                    changed = true;
+                    split_mass_with_small_raise(probs, ctx.legal_actions, oversized, 0.50);
+                }
             }
             if ctx.pot >= ctx.bb * 8 && pb.is_non_nut_draw() {
                 let oversized = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);

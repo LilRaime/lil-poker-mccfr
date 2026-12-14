@@ -6,7 +6,10 @@ use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
         config::HOLDEM_NUM_ACTIONS,
-        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT},
+        holdem::{
+            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+            RAISE_THIRD_POT,
+        },
     },
 };
 use rand::SeedableRng;
@@ -435,6 +438,22 @@ fn test_clean_hu_flop_subgame_preserves_low_spr_cbet() {
     assert!(
         r_bp.contains(GuardId::PostPotControlCap) && c_bp[CALL_CHECK as usize] >= 65,
         "Blueprint low-SPR air on dry Flop must keep PostPotControlCap active (counts={c_bp:?}, reasons={r_bp:?})"
+    );
+
+    let srp_pot_bet = [0.0, 0.20, 0.05, 0.05, 0.0, 0.70, 0.0, 0.0];
+    let srp_air = Spot::post("6h 7d", "5h 2d Jh")
+        .pot(0, 676)
+        .stacks(150, 12_000)
+        .subgame();
+    let (c_srp, r_srp) = srp_air.sample(&neutral, &srp_pot_bet, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        r_srp.contains(GuardId::PostPotControlCap)
+            && c_srp[RAISE_HALF_POT as usize]
+                + c_srp[RAISE_POT as usize]
+                + c_srp[RAISE_OVERBET as usize]
+                + c_srp[ALL_IN as usize]
+                == 0,
+        "SRP Flop pure rag air must cap >=HALF_POT/POT c-bets (counts={c_srp:?}, reasons={r_srp:?})"
     );
 }
 

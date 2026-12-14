@@ -5,11 +5,12 @@ use super::guard_id::{GuardId, GuardSet};
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket,
     },
     game::config::{
-        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
-        ROUND_RIVER, ROUND_TURN,
+        ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
+        RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -255,11 +256,19 @@ pub(super) fn apply_overbet_allin_cap(
         && ctx.bucket < BUCKET_TWO_PAIR_MIN
         && rem_after_call >= ctx.bb * 25
         && rem_after_call > (pot_after_call * 3) / 2;
+    let is_river_one_pair_jam = ctx.round == ROUND_RIVER
+        && ctx.to_call == 0
+        && ctx.bucket < BUCKET_TWO_PAIR_MIN
+        && rem_after_call > pot_after_call;
     let is_four_flush_non_nut_jam = ctx.round >= ROUND_TURN
         && ctx.is_four_flush_board
         && ctx.bucket <= BUCKET_SECOND_NUT_FLUSH
         && rem_after_call > pot_after_call;
-    if !is_extreme_overbet && !is_deep_one_pair_jam && !is_four_flush_non_nut_jam {
+    if !is_extreme_overbet
+        && !is_deep_one_pair_jam
+        && !is_river_one_pair_jam
+        && !is_four_flush_non_nut_jam
+    {
         return;
     }
     let targets: &[u8] = if ctx.to_call == 0 {
@@ -271,8 +280,12 @@ pub(super) fn apply_overbet_allin_cap(
             }
         } else if ctx.bucket < BUCKET_TRIPS_MIN && ctx.is_wet_or_paired_board() {
             &[RAISE_THIRD_POT, CALL_CHECK]
-        } else if is_deep_one_pair_jam {
-            &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
+        } else if is_deep_one_pair_jam || is_river_one_pair_jam {
+            if ctx.bucket >= BUCKET_TOP_PAIR_MIN {
+                &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
+            } else {
+                &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
+            }
         } else {
             &[RAISE_POT, RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK]
         }
@@ -365,6 +378,30 @@ pub(super) fn apply_river_bluff_cap(
                     RAISE_THIRD_POT,
                     call_share,
                 );
+            }
+        } else if ctx.bucket < BUCKET_TWO_PAIR_MIN
+            && !is_low_spr_value_exempt
+            && (ctx.my_chips == 0 || ctx.my_chips > ctx.pot)
+        {
+            let capped = if pb.as_u8() <= PostflopBucket::DRY_WEAK_TOP_PAIR
+                && !ctx.profile.is_passive_station
+            {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a >= RAISE_POT,
+                    &[RAISE_THIRD_POT, CALL_CHECK],
+                )
+            } else {
+                shift_where_to(
+                    probs,
+                    ctx.legal_actions,
+                    |a| a >= RAISE_OVERBET,
+                    &[RAISE_HALF_POT, RAISE_THIRD_POT, CALL_CHECK],
+                )
+            };
+            if capped {
+                reasons.insert(GuardId::PostRiverBluffCap);
             }
         }
     }

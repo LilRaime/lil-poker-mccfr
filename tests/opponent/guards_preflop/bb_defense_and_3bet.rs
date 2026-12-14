@@ -255,6 +255,52 @@ fn test_preflop_non_allin_3bet_fold_and_low_offsuit_bb_discipline() {
             tr_gap.guard_reasons
         );
     }
+
+    /* 4. 16-35 BB oversized non-all-in 3-bet caps and offsuit Tier-5 3-bet fold */
+    let bloat_3bet: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.15, 0.0, 0.25, 0.60, 0.0]);
+    let (c_kjo, r_kjo) = Spot::preflop("Ks Jd")
+        .pot(600, 1200)
+        .stacks(300, 5700)
+        .sample(&maniac, &bloat_3bet, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        r_kjo.contains(GuardId::PfDisciplineGuard)
+            && c_kjo[RAISE_HALF_POT as usize] == 0
+            && c_kjo[RAISE_THIRD_POT as usize] == 0,
+        "19 BB KJo facing 3 BB open must cap bloated 3-bet sizes (counts={c_kjo:?})"
+    );
+
+    let (act_aqs, tr_aqs) = Spot::preflop("Ad Qd")
+        .pot(400, 1200)
+        .stacks(400, 6341)
+        .once(&maniac, &bloat_3bet, &LEGAL_FULL, &mut rng);
+    assert!(
+        tr_aqs.guard_reasons.contains(GuardId::PfDisciplineGuard) && act_aqs == ALL_IN,
+        "16 BB premium AQs converting oversized 3-bet must shove ALL_IN (act={act_aqs})"
+    );
+
+    let mut man_59_43 = OpponentTracker::new();
+    for i in 0..14 {
+        if i < 6 {
+            man_59_43.record_action_street_detailed(RAISE_HALF_POT, 1, false, 600, 300);
+        } else if i < 8 {
+            man_59_43.record_action_street(CALL_CHECK, 1, false);
+        } else {
+            man_59_43.record_action_street(FOLD, 1, true);
+        }
+        man_59_43.end_hand();
+    }
+    assert!(!man_59_43.tactical_profile().is_extreme_shove_bot);
+    for (opp, label) in [(&tracker, "neutral"), (&man_59_43, "non-shove maniac")] {
+        let (act_jto, tr_jto) = Spot::preflop("Ts Jc")
+            .pot(2250, 4050)
+            .stacks(400, 8137)
+            .once(opp, &call_heavy, &LEGAL_FULL, &mut rng);
+        assert_eq!(
+            act_jto, FOLD,
+            "20 BB offsuit Tier-5 JTo facing >=25%-stack non-all-in 3-bet vs {label} must fold (reasons={:?})",
+            tr_jto.guard_reasons
+        );
+    }
 }
 
 #[test]

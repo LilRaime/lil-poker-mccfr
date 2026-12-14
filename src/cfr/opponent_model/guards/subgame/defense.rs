@@ -87,7 +87,18 @@ impl OpponentTracker {
         let pb = ctx.post_bucket;
         let is_clean_moderate_river =
             ctx.is_clean_board() && !ctx.is_dangerous_board && ctx.to_call < ctx.bb * 25;
-        let river_one_pair_floor = if ctx.is_dry_short_spr_river_bet
+        let is_affordable_paired_river_catch = ctx.is_paired_board
+            && !ctx.is_three_flush
+            && !ctx.is_four_board_danger
+            && !ctx.is_dangerous_board
+            && !ctx.profile.is_tight_passive_postflop
+            && ctx.to_call < ctx.bb * 15
+            && ctx.to_call <= pre_pot
+            && ctx.pot_odds <= 0.31
+            && ctx.raw_fold_prob < 0.20;
+        let river_one_pair_floor = if is_affordable_paired_river_catch {
+            PostflopBucket::MID_UNDERPAIR_MIN as usize
+        } else if ctx.is_dry_short_spr_river_bet
             || (is_clean_moderate_river && ctx.raw_fold_prob < 0.45)
         {
             PostflopBucket::CLEAN_MID_PAIR_MIN as usize
