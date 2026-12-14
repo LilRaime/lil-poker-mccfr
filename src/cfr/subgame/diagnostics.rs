@@ -23,6 +23,9 @@ pub struct SubgameExploitabilityReport {
     pub best_response_ev_chips: f64,
     pub root_regret_bb: f64,
     pub root_probs: [f64; HOLDEM_NUM_ACTIONS],
+    pub root_action_evs: [f64; HOLDEM_NUM_ACTIONS],
+    pub root_legal: [u8; HOLDEM_NUM_ACTIONS],
+    pub root_legal_len: usize,
     pub iterations: usize,
     pub solve_ms: f64,
 }
@@ -36,6 +39,9 @@ fn build_convergence_report(
 ) -> SubgameExploitabilityReport {
     let mut best_response_ev_chips = f64::NEG_INFINITY;
     let mut prob_sum = 0.0f64;
+    let mut root_legal = [0u8; HOLDEM_NUM_ACTIONS];
+    let root_legal_len = legal.len().min(HOLDEM_NUM_ACTIONS);
+    root_legal[..root_legal_len].copy_from_slice(&legal[..root_legal_len]);
     for &a in legal {
         let ev = action_evs[a as usize];
         if ev > best_response_ev_chips {
@@ -60,6 +66,9 @@ fn build_convergence_report(
         best_response_ev_chips,
         root_regret_bb,
         root_probs: *root_probs,
+        root_action_evs: *action_evs,
+        root_legal,
+        root_legal_len,
         iterations,
         solve_ms,
     }
@@ -87,6 +96,7 @@ impl SubgameSolver {
 
         let saved_opp_reach = ctx_ref.last_opp_reach.clone();
         let saved_hero_reach = ctx_ref.last_hero_reach.clone();
+        let saved_posterior = ctx_ref.last_solved_posterior.clone();
         let effective_iterations = self.compute_budget(req.round, req.contributions, req.my_player);
 
         if is_exact_street_eligible(req) {
@@ -101,7 +111,10 @@ impl SubgameSolver {
                 };
             };
             cache_reach_ranges(ctx_ref, req, history, &prepared);
-            if let Some(exact) = try_solve_exact(req, &prepared, true) {
+            if let Some(exact) = try_solve_exact(self, req, &prepared, true) {
+                if exact.solved_posterior.is_some() {
+                    ctx_ref.last_solved_posterior = exact.solved_posterior;
+                }
                 let iter_ctx = prepared.iter_ctx(req);
                 let legal = &exact.root_legal[..exact.root_legal_len];
                 let root_probs = finalize_root_strategy(
@@ -125,6 +138,7 @@ impl SubgameSolver {
             /* Restore prior reach state before falling back to generic path */
             ctx_ref.last_opp_reach = saved_opp_reach.clone();
             ctx_ref.last_hero_reach = saved_hero_reach.clone();
+            ctx_ref.last_solved_posterior = saved_posterior.clone();
         }
 
         let solve_start = std::time::Instant::now();
@@ -134,6 +148,7 @@ impl SubgameSolver {
         let eval_ctx_reach = SubgameContext {
             last_opp_reach: saved_opp_reach,
             last_hero_reach: saved_hero_reach,
+            last_solved_posterior: saved_posterior,
             ..SubgameContext::new()
         };
         let Some(prepared) =

@@ -4,9 +4,9 @@
  */
 
 pub use super::diagnostics::SubgameExploitabilityReport;
-use super::exact_common::ExactSolveResult;
+use super::exact_common::{ExactSolveParams, ExactSolveResult};
 use super::flop::solve_exact_flop;
-use super::reach::OpponentReachDistribution;
+use super::reach::{OpponentReachDistribution, SolvedStreetPosterior};
 use super::river::solve_exact_river;
 use super::root::{
     build_reach_ranges, build_root_legal_actions, build_subgame_decks, compute_opp_prior_bias,
@@ -82,6 +82,7 @@ pub struct SubgameSolver {
     pub threads: usize,
     pub max_depth_streets: u8,
     pub stack_size: i32,
+    pub safe_gadget: bool,
 }
 
 /** Street-level opponent behavioral frequencies for fine-grained `SubgameSolver` node-locking. */
@@ -141,6 +142,7 @@ pub struct SubgameContext {
     pub nodes: SubgameNodeMap,
     pub last_opp_reach: Option<super::reach::CachedStreetReach>,
     pub last_hero_reach: Option<super::reach::CachedStreetReach>,
+    pub last_solved_posterior: Option<SolvedStreetPosterior>,
 }
 
 impl SubgameContext {
@@ -149,6 +151,7 @@ impl SubgameContext {
             nodes: HashMap::with_capacity_and_hasher(512, BuildIdentityHasher),
             last_opp_reach: None,
             last_hero_reach: None,
+            last_solved_posterior: None,
         }
     }
 
@@ -163,6 +166,7 @@ impl SubgameContext {
         self.clear();
         self.last_opp_reach = None;
         self.last_hero_reach = None;
+        self.last_solved_posterior = None;
     }
 }
 
@@ -226,6 +230,7 @@ impl SubgameSolver {
             threads: default_threads,
             max_depth_streets: 2,
             stack_size: STACK_SIZE,
+            safe_gadget: true,
         }
     }
 
@@ -246,6 +251,11 @@ impl SubgameSolver {
 
     pub fn with_max_depth_streets(mut self, max_depth_streets: u8) -> Self {
         self.max_depth_streets = max_depth_streets.max(1);
+        self
+    }
+
+    pub fn with_safe_gadget(mut self, safe_gadget: bool) -> Self {
+        self.safe_gadget = safe_gadget;
         self
     }
 
@@ -408,7 +418,10 @@ impl SubgameSolver {
         cache_reach_ranges(ctx, req, history, &prepared);
 
         let iter_ctx = prepared.iter_ctx(req);
-        if let Some(exact) = try_solve_exact(req, &prepared, false) {
+        if let Some(exact) = try_solve_exact(self, req, &prepared, false) {
+            if exact.solved_posterior.is_some() {
+                ctx.last_solved_posterior = exact.solved_posterior;
+            }
             return finalize_root_strategy(
                 Some(exact.root_strategy),
                 prepared.blueprint_root_opt.as_ref(),
@@ -506,40 +519,29 @@ pub(super) fn is_exact_street_eligible(req: &SubgameRequest<'_>) -> bool {
 }
 
 pub(super) fn try_solve_exact(
+    solver: &SubgameSolver,
     req: &SubgameRequest<'_>,
     prepared: &PreparedSubgameState,
     compute_root_evs: bool,
 ) -> Option<ExactSolveResult> {
+    let available_threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let params = ExactSolveParams {
+        opp_prior_bias: prepared.opp_prior_bias,
+        opp_profile: req.opp_profile,
+        blueprint_root_opt: prepared.blueprint_root_opt.as_ref(),
+        effective_max_depth: prepared.effective_max_depth,
+        effective_iterations: prepared.effective_iterations,
+        threads: solver.threads.min(available_threads),
+        safe_gadget: solver.safe_gadget,
+        compute_root_evs,
+    };
     let iter_ctx = prepared.iter_ctx(req);
     if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {
-        solve_exact_river(
-            &iter_ctx,
-            prepared.opp_prior_bias,
-            req.opp_profile,
-            prepared.blueprint_root_opt.as_ref(),
-            prepared.effective_iterations,
-            compute_root_evs,
-        )
+        solve_exact_river(&iter_ctx, &params)
     } else if req.round == ROUND_TURN && req.board.len() == 4 {
-        solve_exact_turn(
-            &iter_ctx,
-            prepared.opp_prior_bias,
-            req.opp_profile,
-            prepared.blueprint_root_opt.as_ref(),
-            prepared.effective_max_depth,
-            prepared.effective_iterations,
-            compute_root_evs,
-        )
+        solve_exact_turn(&iter_ctx, &params)
     } else if req.round == ROUND_FLOP && req.board.len() == 3 {
-        solve_exact_flop(
-            &iter_ctx,
-            prepared.opp_prior_bias,
-            req.opp_profile,
-            prepared.blueprint_root_opt.as_ref(),
-            prepared.effective_max_depth,
-            prepared.effective_iterations,
-            compute_root_evs,
-        )
+        solve_exact_flop(&iter_ctx, &params)
     } else {
         None
     }

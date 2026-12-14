@@ -6,8 +6,9 @@ use super::tuning::GuardTuning;
 use crate::{
     cfr::abstraction::{
         BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN,
-        BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, compute_board_summary,
-        detect_river_nut_blocker, nash_call_shove_max_bb, preflop_strength_tier,
+        BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand,
+        compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
+        preflop_strength_tier,
     },
     game::{
         config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
@@ -37,7 +38,9 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
 pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub input: GuardInput<'a>,
     pub tuning: GuardTuning,
+    pub preflop_hand: PreflopHand,
     pub post_bucket: PostflopBucket,
+    pub rem_after_call: i32,
     pub is_preflop: bool,
     pub is_allin_call: bool,
     pub eff_stack_bb: i32,
@@ -89,6 +92,58 @@ fn is_dominated_straight(hole: [Card; 2], board: &[Card]) -> bool {
     false
 }
 
+fn has_turn_one_card_flush_draw(input: &GuardInput<'_>, is_four_flush: bool) -> bool {
+    input.round == ROUND_TURN
+        && input.is_three_flush
+        && !is_four_flush
+        && input.bucket < BUCKET_STRONG_DRAW_MIN
+        && input.hole.zip(input.board).is_some_and(|(h, b)| {
+            let mut suit_counts = [0u8; NUM_SUITS];
+            for c in b {
+                suit_counts[c.suit as usize] += 1;
+            }
+            suit_counts
+                .iter()
+                .position(|&cnt| cnt == 3)
+                .is_some_and(|fs| {
+                    h.iter().any(|c| {
+                        c.suit as usize == fs && (c.rank as usize) >= (Rank::Jack as usize)
+                    })
+                })
+        })
+}
+
+fn compute_effective_nash_call_bb(input: &GuardInput<'_>, profile: &TacticalProfile) -> i32 {
+    if input.round != ROUND_PREFLOP {
+        return 0;
+    }
+    let is_multiway = input.active_opponents >= 2 && input.pot > input.to_call + input.bb * 3;
+    let raw_nash = nash_call_shove_max_bb(
+        input.bucket,
+        input.active_opponents,
+        profile.is_known_maniac || profile.is_extreme_shove_bot,
+    );
+    if is_multiway {
+        (raw_nash * 2) / 3
+    } else {
+        raw_nash
+    }
+}
+
+fn compute_is_preflop_commit_call(
+    input: &GuardInput<'_>,
+    is_allin_call: bool,
+    eff_stack_bb: i32,
+    rem_after_call: i32,
+) -> bool {
+    let new_pot_pf = input.pot + input.to_call;
+    input.round == ROUND_PREFLOP
+        && !is_allin_call
+        && input.my_chips > input.to_call
+        && (rem_after_call * 20 < new_pot_pf * 11
+            || (eff_stack_bb <= 25 && input.to_call * 5 >= input.my_chips * 2))
+}
+
 impl<'a> std::ops::Deref for GuardContext<'a> {
     type Target = GuardInput<'a>;
 
@@ -99,9 +154,22 @@ impl<'a> std::ops::Deref for GuardContext<'a> {
 }
 
 impl<'a> GuardContext<'a> {
+    /** Whether the board has no pair, no 3-flush, and no 4-card straight/flush danger. */
+    #[inline(always)]
+    pub(in crate::cfr::opponent_model) const fn is_clean_board(&self) -> bool {
+        !self.is_paired_board && !self.input.is_three_flush && !self.is_four_board_danger
+    }
+
+    /** Inverse of [`Self::is_clean_board`]: board is paired, 3-flush, or 4-straight/4-flush. */
+    #[inline(always)]
+    pub(in crate::cfr::opponent_model) const fn is_wet_or_paired_board(&self) -> bool {
+        !self.is_clean_board()
+    }
+
     pub(super) fn new(tracker: &OpponentTracker, input: GuardInput<'a>) -> Self {
         let is_preflop = input.round == ROUND_PREFLOP;
         let is_allin_call = input.my_chips > 0 && input.to_call >= input.my_chips;
+        let rem_after_call = (input.my_chips - input.to_call).max(0);
         let eff_stack_bb = if input.my_chips > 0 {
             input.my_chips / input.bb.max(1)
         } else {
@@ -135,6 +203,11 @@ impl<'a> GuardContext<'a> {
             });
         let is_four_board_danger = is_four_straight || is_four_flush;
 
+        let preflop_hand = if is_preflop {
+            PreflopHand(input.bucket)
+        } else {
+            PreflopHand(0)
+        };
         let post_bucket = if is_preflop {
             PostflopBucket(0)
         } else {
@@ -163,50 +236,12 @@ impl<'a> GuardContext<'a> {
                 .zip(input.board)
                 .is_some_and(|(h, b)| detect_river_nut_blocker(h, b));
 
-        let has_turn_one_card_fd = input.round == ROUND_TURN
-            && input.is_three_flush
-            && !is_four_flush
-            && input.bucket < BUCKET_STRONG_DRAW_MIN
-            && input.hole.zip(input.board).is_some_and(|(h, b)| {
-                let mut suit_counts = [0u8; NUM_SUITS];
-                for c in b {
-                    suit_counts[c.suit as usize] += 1;
-                }
-                suit_counts
-                    .iter()
-                    .position(|&cnt| cnt == 3)
-                    .is_some_and(|fs| {
-                        h.iter().any(|c| {
-                            c.suit as usize == fs && (c.rank as usize) >= (Rank::Jack as usize)
-                        })
-                    })
-            });
-        let has_priced_turn_one_card_fd = has_turn_one_card_fd
+        let has_priced_turn_one_card_fd = has_turn_one_card_flush_draw(&input, is_four_flush)
             && (input.pot_odds <= 0.28 || (profile.is_overbet_bluffer && input.pot_odds <= 0.34));
+        let effective_nash_call_bb = compute_effective_nash_call_bb(&input, &profile);
+        let is_preflop_commit_call =
+            compute_is_preflop_commit_call(&input, is_allin_call, eff_stack_bb, rem_after_call);
 
-        let effective_nash_call_bb = if is_preflop {
-            let is_multiway =
-                input.active_opponents >= 2 && input.pot > input.to_call + input.bb * 3;
-            let raw_nash = nash_call_shove_max_bb(
-                input.bucket,
-                input.active_opponents,
-                profile.is_known_maniac || profile.is_extreme_shove_bot,
-            );
-            if is_multiway {
-                (raw_nash * 2) / 3
-            } else {
-                raw_nash
-            }
-        } else {
-            0
-        };
-        let rem_pf = input.my_chips.saturating_sub(input.to_call);
-        let new_pot_pf = input.pot + input.to_call;
-        let is_preflop_commit_call = is_preflop
-            && !is_allin_call
-            && input.my_chips > input.to_call
-            && (rem_pf * 20 < new_pot_pf * 11
-                || (eff_stack_bb <= 25 && input.to_call * 5 >= input.my_chips * 2));
         let pre_pot = (input.pot - input.to_call).max(1);
         let is_dry_short_spr_river_bet = input.round == ROUND_RIVER
             && input.to_call < input.bb * 10
@@ -227,7 +262,9 @@ impl<'a> GuardContext<'a> {
         Self {
             input,
             tuning,
+            preflop_hand,
             post_bucket,
+            rem_after_call,
             is_preflop,
             is_allin_call,
             eff_stack_bb,

@@ -16,6 +16,20 @@ fn beta_smooth(num: u64, den: u64, prior: f64, pseudo: f64) -> f64 {
     ((num as f64 + prior * pseudo) / (den as f64 + pseudo)).clamp(0.0, 1.0)
 }
 
+#[inline(always)]
+fn blend_recency(lifetime: f64, recent: f64, ewma_weight: f64, min_weight: f64) -> f64 {
+    if ewma_weight <= min_weight {
+        return lifetime;
+    }
+    /* Ramp recency weight strongly only on material regime divergence from lifetime stats;
+     * keep low-noise weighting against stationary opponents. */
+    let maturity = ((ewma_weight - min_weight) / 8.0).clamp(0.0, 1.0);
+    let delta = (recent - lifetime).abs();
+    let shift_gate = ((delta - 0.14) / 0.14).clamp(0.0, 1.0);
+    let rw = maturity * (0.08 + 0.67 * shift_gate);
+    ((1.0 - rw) * lifetime + rw * recent).clamp(0.0, 1.0)
+}
+
 impl OpponentTracker {
     pub fn total_actions(&self) -> u64 {
         self.fold_count + self.call_count + self.raise_count
@@ -224,40 +238,137 @@ impl OpponentTracker {
         }
     }
 
-    /** Bayesian Beta-prior smoothed estimators (population prior + pseudo-count k)
-     * to prevent abrupt archetype flips on small samples (5–20 hands). */
+    /** EWMA recent VPIP rate (falls back to `0.50` when no recency mass has accumulated). */
+    pub fn recent_vpip_ratio(&self) -> f64 {
+        if self.ewma_hands > 1e-6 {
+            (self.ewma_vpip / self.ewma_hands).clamp(0.0, 1.0)
+        } else {
+            0.50
+        }
+    }
+
+    /** EWMA recent PFR rate (falls back to `0.25` when no recency mass has accumulated). */
+    pub fn recent_pfr_ratio(&self) -> f64 {
+        if self.ewma_hands > 1e-6 {
+            (self.ewma_pfr / self.ewma_hands).clamp(0.0, 1.0)
+        } else {
+            0.25
+        }
+    }
+
+    /** EWMA recent fold action frequency. */
+    pub fn recent_fold_ratio(&self) -> f64 {
+        if self.ewma_actions > 1e-6 {
+            (self.ewma_folds / self.ewma_actions).clamp(0.0, 1.0)
+        } else {
+            0.33
+        }
+    }
+
+    /** EWMA recent call/check action frequency. */
+    pub fn recent_call_ratio(&self) -> f64 {
+        if self.ewma_actions > 1e-6 {
+            (self.ewma_calls / self.ewma_actions).clamp(0.0, 1.0)
+        } else {
+            0.42
+        }
+    }
+
+    /** EWMA recent raise/bet action frequency. */
+    pub fn recent_raise_ratio(&self) -> f64 {
+        if self.ewma_actions > 1e-6 {
+            (self.ewma_raises / self.ewma_actions).clamp(0.0, 1.0)
+        } else {
+            0.25
+        }
+    }
+
+    /** EWMA recent flop fold-to-cbet frequency. */
+    pub fn recent_flop_fold_to_cbet_ratio(&self) -> f64 {
+        if self.ewma_flop_cbet_faced > 1e-6 {
+            (self.ewma_flop_fold_cbet / self.ewma_flop_cbet_faced).clamp(0.0, 1.0)
+        } else {
+            0.42
+        }
+    }
+
+    /** EWMA recent turn/river fold-to-bet frequency. */
+    pub fn recent_late_fold_to_bet_ratio(&self) -> f64 {
+        if self.ewma_late_faced > 1e-6 {
+            (self.ewma_late_fold / self.ewma_late_faced).clamp(0.0, 1.0)
+        } else {
+            0.38
+        }
+    }
+
+    /** Bayesian Beta-prior smoothed estimators blended with EWMA recency on larger samples. */
     pub fn smoothed_vpip(&self) -> f64 {
-        beta_smooth(
+        let life = beta_smooth(
             self.vpip_hands,
             self.total_hands.max(self.vpip_hands),
             0.55,
             8.0,
-        )
+        );
+        if self.total_hands >= 60 {
+            blend_recency(life, self.recent_vpip_ratio(), self.ewma_hands, 8.0)
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_pfr(&self) -> f64 {
-        beta_smooth(
+        let life = beta_smooth(
             self.pfr_hands,
             self.total_hands.max(self.pfr_hands),
             0.32,
             8.0,
-        )
+        );
+        if self.total_hands >= 60 {
+            blend_recency(life, self.recent_pfr_ratio(), self.ewma_hands, 8.0)
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_fold_ratio(&self) -> f64 {
-        beta_smooth(self.fold_count, self.total_actions(), 0.33, 12.0)
+        let life = beta_smooth(self.fold_count, self.total_actions(), 0.33, 12.0);
+        if self.total_hands >= 60 && self.total_actions() >= 60 {
+            blend_recency(life, self.recent_fold_ratio(), self.ewma_actions, 10.0)
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_call_ratio(&self) -> f64 {
-        beta_smooth(self.call_count, self.total_actions(), 0.42, 12.0)
+        let life = beta_smooth(self.call_count, self.total_actions(), 0.42, 12.0);
+        if self.total_hands >= 60 && self.total_actions() >= 60 {
+            blend_recency(life, self.recent_call_ratio(), self.ewma_actions, 10.0)
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_raise_ratio(&self) -> f64 {
-        beta_smooth(self.raise_count, self.total_actions(), 0.25, 12.0)
+        let life = beta_smooth(self.raise_count, self.total_actions(), 0.25, 12.0);
+        if self.total_hands >= 60 && self.total_actions() >= 60 {
+            blend_recency(life, self.recent_raise_ratio(), self.ewma_actions, 10.0)
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_flop_fold_to_cbet(&self) -> f64 {
-        beta_smooth(self.flop_fold_to_cbet, self.flop_cbet_faced, 0.42, 5.0)
+        let life = beta_smooth(self.flop_fold_to_cbet, self.flop_cbet_faced, 0.42, 5.0);
+        if self.total_hands >= 60 && self.flop_cbet_faced >= 6 {
+            blend_recency(
+                life,
+                self.recent_flop_fold_to_cbet_ratio(),
+                self.ewma_flop_cbet_faced,
+                3.0,
+            )
+        } else {
+            life
+        }
     }
 
     pub fn smoothed_turn_fold_to_cbet(&self) -> f64 {
@@ -367,10 +478,21 @@ impl OpponentTracker {
         if self.total_hands < 3 {
             return (OpponentStyle::Unknown, 0.0);
         }
-        let vpip = self.vpip_ratio();
-        let pfr = self.pfr_ratio();
-        let fold = self.fold_ratio();
-        let raise = self.raise_ratio();
+        let (vpip, pfr, fold, raise) = if self.total_hands >= 60 && self.ewma_hands >= 8.0 {
+            (
+                self.smoothed_vpip(),
+                self.smoothed_pfr(),
+                self.smoothed_fold_ratio(),
+                self.smoothed_raise_ratio(),
+            )
+        } else {
+            (
+                self.vpip_ratio(),
+                self.pfr_ratio(),
+                self.fold_ratio(),
+                self.raise_ratio(),
+            )
+        };
 
         let conf = (self.total_hands as f64 / (self.total_hands as f64 + 7.0)).min(0.95);
 

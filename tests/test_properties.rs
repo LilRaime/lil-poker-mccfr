@@ -298,6 +298,7 @@ fn prop_guard_pipeline_simplex_and_legality_invariants() {
             from_subgame: round >= ROUND_TURN && rng.random_bool(0.4),
             my_player: Some(rng.random_range(0..=1usize)),
             history: None,
+            icm_bubble_factor: None,
         };
 
         let (chosen, trace) = tracker.select_action_traced(&req, &mut rng);

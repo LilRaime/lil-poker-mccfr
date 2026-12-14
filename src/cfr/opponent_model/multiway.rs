@@ -270,7 +270,10 @@ impl OpponentTracker {
         if shifted <= 0.0 {
             return false;
         }
-        if ctx.to_call > 0 && ctx.pot_odds > 0.32 && ctx.bucket < 25 {
+        if ctx.to_call > 0
+            && ctx.pot_odds > 0.32
+            && ctx.post_bucket.as_u8() < PostflopBucket::FLUSH_OESD_COMBO_DRAW_MIN
+        {
             /* Non-nut draw facing expensive multi-way bet -> fold */
             if let Some(f_i) = fold_idx {
                 probs[f_i] += shifted;
@@ -292,7 +295,10 @@ impl OpponentTracker {
         let mut shifted = drain_where_frac(probs, ctx.legal_actions, |_, a, _| {
             if a == ALL_IN || (a == RAISE_HALF_POT && ctx.bucket < BUCKET_OVERPAIR_MIN) {
                 1.0
-            } else if a >= RAISE_MIN && (ctx.to_call > 0 || ctx.bucket < 46) {
+            } else if a >= RAISE_MIN
+                && (ctx.to_call > 0
+                    || ctx.post_bucket.as_u8() < PostflopBucket::GOOD_DRY_TOP_PAIR_MIN)
+            {
                 0.75
             } else {
                 0.0

@@ -312,6 +312,38 @@ fn test_subgame_reach_aggression_bluff_multiplier() {
         w_small_bluff > w_small_neutral * 1.3,
         "Small-bet bluff tell must raise small-bet air weight ({w_small_bluff:.5} vs {w_small_neutral:.5})"
     );
+
+    /* Continuous facing_bet_pot_ratio refines active-street value vs 1-pair likelihood */
+    let build_with_ratio = |ratio: Option<f64>| {
+        OpponentReachDistribution::build(
+            &ReachRequest {
+                facing_bet_pot_ratio: ratio,
+                ..reach_req(&rem, &b, 4, Some(0), Some(1))
+            },
+            &history,
+        )
+    };
+    let (tp_c1, tp_c2) = (card("Ac"), card("Kh"));
+    let (op_c1, op_c2) = (card("Kc"), card("Jc"));
+    let dist_none = build_with_ratio(None);
+    let dist_default =
+        OpponentReachDistribution::build(&reach_req(&rem, &b, 4, Some(0), Some(1)), &history);
+    let dist_overbet = build_with_ratio(Some(1.8));
+    let dist_small = build_with_ratio(Some(0.25));
+
+    assert!(
+        (combo_weight(&dist_none, tp_c1, tp_c2) - combo_weight(&dist_default, tp_c1, tp_c2)).abs()
+            < 1e-12,
+        "facing_bet_pot_ratio=None must match default weights"
+    );
+    let w_tp_ob = combo_weight(&dist_overbet, tp_c1, tp_c2);
+    let w_tp_sm = combo_weight(&dist_small, tp_c1, tp_c2);
+    let w_op_ob = combo_weight(&dist_overbet, op_c1, op_c2);
+    let w_op_sm = combo_weight(&dist_small, op_c1, op_c2);
+    assert!(
+        w_tp_ob > w_tp_sm && w_op_ob < w_op_sm,
+        "Large facing_bet_pot_ratio must boost 2-pair+ ({w_tp_ob:.5} > {w_tp_sm:.5}) and trim 1-pair ({w_op_ob:.5} < {w_op_sm:.5})"
+    );
 }
 
 #[test]

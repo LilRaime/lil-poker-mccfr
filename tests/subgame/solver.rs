@@ -494,3 +494,242 @@ fn test_subgame_root_convergence_diagnostics() {
         "Nut flush blocker As2d must differ from Ac2d on 3-spade river (L1={l1_blk:.5})"
     );
 }
+
+#[test]
+fn test_subgame_mt_bit_identical_safe_gadget_and_posterior_carryover() {
+    /* 1. Bit-identical 1-thread vs 4-thread Flop SRP and Turn 2-street root strategies */
+    let solver_1t = SubgameSolver::new(800).with_adaptive(false).with_threads(1);
+    let solver_4t = SubgameSolver::new(800).with_adaptive(false).with_threads(4);
+
+    let flop_spot = SubgameSpot::new("As Kc", "Ah Ts 4c").contribs(250, 250);
+    let flop_hist = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![], vec![]];
+    let p_flop_1t = flop_spot.solve(&solver_1t, &flop_hist, None);
+    let p_flop_4t = flop_spot.solve(&solver_4t, &flop_hist, None);
+    assert_valid_probs(&p_flop_1t, 1e-6, "Flop 1T");
+    assert_eq!(
+        p_flop_1t, p_flop_4t,
+        "1T vs 4T Flop solve must be bit-identical"
+    );
+
+    let turn_spot = SubgameSpot::new("As Kc", "Ah Ts 4c 2s").contribs(400, 400);
+    let turn_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+        vec![],
+    ];
+    let p_turn_1t = turn_spot.solve(&solver_1t, &turn_hist, None);
+    let p_turn_4t = turn_spot.solve(&solver_4t, &turn_hist, None);
+    assert_valid_probs(&p_turn_1t, 1e-6, "Turn 1T");
+    assert_eq!(
+        p_turn_1t, p_turn_4t,
+        "1T vs 4T Turn solve must be bit-identical"
+    );
+
+    /* 2. Safe Gadget default toggle & bounded root regret on Turn and River */
+    let default_solver = SubgameSolver::default();
+    assert!(
+        default_solver.safe_gadget,
+        "SubgameSolver::default() must enable safe_gadget"
+    );
+    let river_spot = SubgameSpot::new("As Kc", "Ah Ts 4c 2s 7d")
+        .player(1)
+        .contribs(BIG_BLIND * 10, BIG_BLIND * 5)
+        .raises(1);
+    let river_hist = [vec![RAISE_MIN, CALL_CHECK], vec![], vec![RAISE_MIN], vec![]];
+    for safe_gadget in [true, false] {
+        let gs = SubgameSolver::new(1600)
+            .with_adaptive(false)
+            .with_safe_gadget(safe_gadget);
+        let turn_probs = turn_spot.solve(&gs, &turn_hist, None);
+        assert_valid_probs(&turn_probs, 1e-6, "SafeGadget Turn");
+        let turn_rep = turn_spot.eval_convergence(&gs, &turn_hist, None);
+        assert!(
+            turn_rep.root_regret_bb < 1.0,
+            "Turn root regret (safe_gadget={safe_gadget}) must be < 1.0 BB, got {:.3}",
+            turn_rep.root_regret_bb
+        );
+
+        let river_probs = river_spot.solve(&gs, &river_hist, None);
+        assert_valid_probs(&river_probs, 1e-6, "SafeGadget River");
+        let river_rep = river_spot.eval_convergence(&gs, &river_hist, None);
+        assert!(
+            river_rep.root_regret_bb < 1.0,
+            "River root regret (safe_gadget={safe_gadget}) must be < 1.0 BB, got {:.3}",
+            river_rep.root_regret_bb
+        );
+    }
+
+    /* 3. Exact cross-street Flop -> Turn posterior carryover */
+    let mut ctx = SubgameContext::new();
+    let p_flop = flop_spot.solve(&solver_1t, &flop_hist, Some(&mut ctx));
+    assert_valid_probs(&p_flop, 1e-6, "Flop posterior seed");
+    let posterior = ctx
+        .last_solved_posterior
+        .as_ref()
+        .expect("Exact Flop solve must populate last_solved_posterior");
+
+    let turn_board = board("Ah Ts 4c 2s");
+    let rem = remaining_deck_excluding(&[
+        card("As"),
+        card("Kc"),
+        turn_board[0],
+        turn_board[1],
+        turn_board[2],
+        turn_board[3],
+    ]);
+    let proj_req = ReachRequest {
+        remaining_deck: &rem,
+        board: &turn_board,
+        round: 3,
+        target_player: Some(1),
+        active_player: Some(0),
+        ..Default::default()
+    };
+    assert!(
+        posterior
+            .project_for_next_street(&proj_req, &turn_hist)
+            .is_some(),
+        "Solved Flop suffix [CALL_CHECK, CALL_CHECK] must project to Turn prior"
+    );
+    let unmatched_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, RAISE_MIN],
+        vec![],
+        vec![],
+    ];
+    assert!(
+        posterior
+            .project_for_next_street(&proj_req, &unmatched_hist)
+            .is_none(),
+        "Unclosed Flop suffix must return None from project_for_next_street"
+    );
+
+    let p_turn_carry = turn_spot.solve(&solver_1t, &turn_hist, Some(&mut ctx));
+    assert_valid_probs(&p_turn_carry, 1e-6, "Turn with Flop posterior carryover");
+}
+
+#[test]
+fn test_multiway_range_equity_and_fold_equity_invariants() {
+    use lil_poker_mccfr::{
+        cfr::{MultiwayEquityRequest, OpponentTracker, solve_multiway_postflop},
+        game::{
+            config::{ALL_IN, CALL_CHECK, FOLD, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP},
+            holdem::RoundHistory,
+        },
+        live::{LiveDecisionRequest, decide_action_traced_with_rng},
+    };
+    use rand::SeedableRng;
+    use rand::rngs::SmallRng;
+    use std::collections::HashMap;
+
+    let flop = board("Kh 7d 2c");
+    let hist = [
+        vec![RAISE_MIN, CALL_CHECK, CALL_CHECK],
+        vec![],
+        vec![],
+        vec![],
+    ];
+    let hist_arr: [RoundHistory; NUM_ROUNDS] = std::array::from_fn(|i| {
+        let mut rh = RoundHistory::new();
+        for &a in &hist[i] {
+            rh.push(a);
+        }
+        rh
+    });
+    let legal = [
+        FOLD,
+        CALL_CHECK,
+        RAISE_MIN,
+        RAISE_THIRD_POT,
+        RAISE_HALF_POT,
+        ALL_IN,
+    ];
+
+    let solve_for = |h_str: &str, active_opps: usize, trackers: &[&OpponentTracker]| {
+        solve_multiway_postflop(&MultiwayEquityRequest {
+            hole: hole(h_str),
+            board: &flop,
+            round: ROUND_FLOP,
+            history: &hist_arr,
+            to_call: 200,
+            pot: 600,
+            my_chips: 9_000,
+            active_opponents: active_opps,
+            legal_actions: &legal,
+            opp_trackers: trackers,
+            icm_bubble_factor: None,
+            trials: 320,
+        })
+        .expect("multiway spot solves")
+    };
+
+    let t_default = OpponentTracker::new();
+    let trackers_2 = [&t_default, &t_default];
+    let res_set = solve_for("Ks Kd", 2, &trackers_2);
+    let res_tp = solve_for("Ah Kd", 2, &trackers_2);
+    let res_air = solve_for("4s 3s", 2, &trackers_2);
+
+    assert_valid_probs(&res_set.action_probs, 1e-6, "Multiway top set probs");
+    assert_valid_probs(&res_tp.action_probs, 1e-6, "Multiway top pair probs");
+    assert_valid_probs(&res_air.action_probs, 1e-6, "Multiway air probs");
+    assert!(
+        res_set.win_tie_equity > res_tp.win_tie_equity
+            && res_tp.win_tie_equity > res_air.win_tie_equity,
+        "Multiway equity must be monotonic: set={:.3} > tp={:.3} > air={:.3}",
+        res_set.win_tie_equity,
+        res_tp.win_tie_equity,
+        res_air.win_tie_equity
+    );
+
+    /* Equity and geometric fold equity shrink as more active opponents remain in the pot */
+    let trackers_4 = [&t_default, &t_default, &t_default, &t_default];
+    let res_tp_5way = solve_for("Ah Kd", 4, &trackers_4);
+    assert!(
+        res_tp_5way.win_tie_equity < res_tp.win_tie_equity,
+        "5-way equity ({:.3}) must be lower than 3-way equity ({:.3})",
+        res_tp_5way.win_tie_equity,
+        res_tp.win_tie_equity
+    );
+    assert!(
+        res_tp_5way.fold_equity_bet < res_tp.fold_equity_bet,
+        "5-way geometric fold equity ({:.3}) must be lower than 3-way ({:.3})",
+        res_tp_5way.fold_equity_bet,
+        res_tp.fold_equity_bet
+    );
+
+    /* Determinism check */
+    let res_repeat = solve_for("Ah Kd", 2, &trackers_2);
+    assert_eq!(res_tp.win_tie_equity, res_repeat.win_tie_equity);
+    assert_eq!(res_tp.action_probs, res_repeat.action_probs);
+
+    /* Live decision multi-way tracker integration with top set */
+    let live_legal = vec![
+        "fold".to_string(),
+        "call".to_string(),
+        "raise".to_string(),
+        "allin".to_string(),
+    ];
+    let t_list = [&t_default, &t_default, &t_default];
+    let live_req = LiveDecisionRequest {
+        hole: hole("Ks Kd"),
+        board: &flop,
+        legal: &live_legal,
+        pot: 800,
+        to_call: 200,
+        history: hist_arr,
+        my_chips: 9_000,
+        active_opponents: 3,
+        active_opp_trackers: &t_list,
+        big_blind: BIG_BLIND,
+        ..Default::default()
+    };
+    let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let mut rng = SmallRng::seed_from_u64(1337);
+    let (chosen, _, _) =
+        decide_action_traced_with_rng(&live_req, &strategy_map, &t_default, None, &mut rng);
+    assert!(
+        chosen == "call" || chosen == "raise" || chosen == "allin",
+        "Top set in 4-way pot must continue, got {chosen}"
+    );
+}

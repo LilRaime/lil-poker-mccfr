@@ -8,7 +8,8 @@ use super::tracker::OpponentTracker;
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,
-        BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
+        BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand,
+        preflop_strength_tier,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP,
@@ -66,7 +67,7 @@ impl OpponentTracker {
                 probs[t_i] = (probs[t_i] + shifted).max(0.80);
             }
         } else if pf_tier <= 5
-            && ctx.bucket <= 105
+            && ctx.bucket <= PreflopHand::KTO
             && let Some(t_i) = first_action_idx(
                 ctx.legal_actions,
                 &[RAISE_THIRD_POT, RAISE_HALF_POT, RAISE_MIN],
@@ -215,7 +216,7 @@ impl OpponentTracker {
                 && ctx.is_three_flush
                 && ctx.to_call >= ctx.bb
                 && ctx.pot_odds >= 0.18
-                && ctx.bucket <= 18
+                && pb.as_u8() <= PostflopBucket::STRAIGHT_DRAW_MAX
                 && !ctx.has_priced_turn_one_card_fd;
             if fold_three_flush_air && force_action(probs, ctx.legal_actions, FOLD) {
                 reasons.insert(GuardId::PostBarrelFold);

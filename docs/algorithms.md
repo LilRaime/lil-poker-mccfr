@@ -55,24 +55,8 @@ All blueprint training optimizations are **lossless**—hand evaluation, abstrac
 * **Shared River Evaluation**: `EpisodeCtx` caches `river_scores: [Cell<u64>; 2]` and shares them between `ROUND_RIVER` equity bucketing (`postflop_equity_bucket_with_score` / `postflop_extended_bucket_with_score`) and terminal showdown resolution.
 * **Collision-Free Base-5 Preflop Slot Cache**: Sequences of up to 4 preflop actions encode bijectively into `pf_seq` (`0..781`). `FlatInfosetTable::get_or_insert_preflop` caches resolved flat indices in `pf_slot_cache: Box<[AtomicU32]>` across `5 × 169 × 781` entries (~2.5 MB across the `Deep`, `S15|`, `S30|`, `S25|`, and `S45|` stack banks, L3-resident on modern desktop/laptop CPUs), bypassing FNV-1a hashing and open-addressing probes on repeated preflop visits while populating identically from `.ckpt` warm-starts.
 
-### Optional Profile-Guided Optimization (PGO) Build
-For multi-hour training runs, a local PGO + `-Ctarget-cpu=native` build of `train_holdem` optimizes branch layout using runtime profile counters:
-
-```bash
-rustup component add llvm-tools-preview
-
-rm -rf /tmp/pgo-data /tmp/pgo_warmup*
-RUSTFLAGS="-Ctarget-cpu=native -Cprofile-generate=/tmp/pgo-data" cargo build --release --bin train_holdem
-
-./target/release/train_holdem -i 25000000 --threads 16 --log-every 25000000 \
-  --extended --resume models/holdem_abstract_strategy.bin.ckpt --save-path /tmp/pgo_warmup.bin
-
-"$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata" merge \
-  -o /tmp/pgo-data/merged.profdata /tmp/pgo-data
-
-RUSTFLAGS="-Ctarget-cpu=native -Cprofile-use=/tmp/pgo-data/merged.profdata" \
-  cargo build --release --bin train_holdem
-```
+### Release Compiler Configuration (`.cargo/config.toml`, `Cargo.toml`)
+Local `cargo build --release` enables `-C target-cpu=native` via `.cargo/config.toml` together with `opt-level = 3`, `lto = true`, and `codegen-units = 1` in `Cargo.toml`. Controlled A/B/A/B benchmarks on 16 threads showed that standard LTO + `-C target-cpu=native` already outperforms PGO on `train_holdem` (`+4–6%`) and tight Turn/River `exact_cfr` SIMD loops (`+9–11%`), so plain `--release` is the recommended local build configuration.
 
 ---
 

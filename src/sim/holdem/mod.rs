@@ -8,18 +8,20 @@ pub mod strategy;
 pub use benchmark::{
     BlindScheduleConfig, BlindScheduleLevel, DEFAULT_BLIND_SCHEDULE, EloEntry, EloTournamentConfig,
     GauntletConfig, GuardTunerConfig, GuardTunerResult, HoldemBenchmarkConfig,
-    HoldemBenchmarkResult, MultiwayBenchmarkConfig, run_guard_tuning_optimizer,
-    run_holdem_ablation_benchmark, run_holdem_benchmark, run_holdem_benchmark_preloaded,
-    run_holdem_blind_schedule_benchmark, run_holdem_blind_schedule_benchmark_preloaded,
-    run_holdem_elo_tournament, run_holdem_gauntlet_benchmark,
-    run_holdem_gauntlet_benchmark_preloaded, run_holdem_multiway_benchmark,
+    HoldemBenchmarkResult, LbrConfig, LbrResult, MultiwayBenchmarkConfig,
+    run_guard_tuning_optimizer, run_holdem_ablation_benchmark, run_holdem_benchmark,
+    run_holdem_benchmark_preloaded, run_holdem_blind_schedule_benchmark,
+    run_holdem_blind_schedule_benchmark_preloaded, run_holdem_elo_tournament,
+    run_holdem_gauntlet_benchmark, run_holdem_gauntlet_benchmark_preloaded,
+    run_holdem_lbr_benchmark, run_holdem_lbr_benchmark_preloaded, run_holdem_multiway_benchmark,
 };
 pub use compact::{
     COMPACT_MAGIC, COMPACT_MAGIC_V2, CompactStrategy, QUANT_MAX, dequantize_probs, quantize_probs,
 };
 pub use engine::{SimHandConfig, simulate_holdem_hand, simulate_holdem_hand_traced};
 pub use replay::{
-    ReplayConfig, ReplaySpotDiff, ReplaySummary, replay_match_log_str, run_live_log_replay,
+    ReplayAuditOpts, ReplayConfig, ReplayEvLeak, ReplaySpotDiff, ReplaySummary,
+    replay_match_log_str, replay_match_log_str_with_ev_audit, run_live_log_replay,
 };
 pub use strategy::{
     HoldemStrategy, STRATEGY_BIN_MAGIC, estimate_strategy_ram_mb, find_strategy_or_fallback,

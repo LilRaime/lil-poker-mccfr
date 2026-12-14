@@ -16,11 +16,12 @@ pub use holdem_mccfr::{HoldemMCCFRSolver, StepResult, TrainState};
 pub use mccfr::MCCFRSolver;
 pub use node::InfosetNode;
 pub use opponent_model::{
-    DecisionTrace, ExploitRequest, GuardId, GuardSet, GuardTuning, OpponentTracker, PolicyRequest,
-    ShortStackRequest,
+    BubbleFactorRequest, DecisionTrace, ExploitRequest, GuardId, GuardSet, GuardTuning,
+    OpponentTracker, PolicyRequest, ShortStackRequest, compute_bubble_factor, compute_icm_equities,
+    icm_adjusted_pot_odds, parse_icm_payouts,
 };
 pub use subgame::{
-    OppStreetProfile, OpponentReachDistribution, ReachRequest, SubgameContext, SubgameRequest,
-    SubgameSolver,
+    MultiwayEquityRequest, MultiwayEvalResult, OppStreetProfile, OpponentReachDistribution,
+    ReachRequest, SubgameContext, SubgameRequest, SubgameSolver, solve_multiway_postflop,
 };
 pub use vanilla::VanillaCFRSolver;

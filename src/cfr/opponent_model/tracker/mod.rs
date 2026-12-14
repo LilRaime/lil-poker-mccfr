@@ -19,6 +19,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+const EWMA_DECAY_ACT: f64 = 0.95;
+const EWMA_DECAY_STREET: f64 = 0.88;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpponentTracker {
     pub total_hands: u64,
@@ -99,6 +102,30 @@ pub struct OpponentTracker {
     pub bb_total_hands: u64,
     pub faced_3bet_count: u64,
     pub fold_to_3bet_count: u64,
+
+    /* Continuous exponential moving averages (EWMA) for fast mid-session regime adaptation */
+    #[serde(default)]
+    pub ewma_hands: f64,
+    #[serde(default)]
+    pub ewma_vpip: f64,
+    #[serde(default)]
+    pub ewma_pfr: f64,
+    #[serde(default)]
+    pub ewma_actions: f64,
+    #[serde(default)]
+    pub ewma_folds: f64,
+    #[serde(default)]
+    pub ewma_calls: f64,
+    #[serde(default)]
+    pub ewma_raises: f64,
+    #[serde(default)]
+    pub ewma_flop_cbet_faced: f64,
+    #[serde(default)]
+    pub ewma_flop_fold_cbet: f64,
+    #[serde(default)]
+    pub ewma_late_faced: f64,
+    #[serde(default)]
+    pub ewma_late_fold: f64,
 
     /* Exploitation guardrails & configuration */
     pub exploit_enabled: bool,
@@ -193,6 +220,17 @@ impl OpponentTracker {
             bb_total_hands: 0,
             faced_3bet_count: 0,
             fold_to_3bet_count: 0,
+            ewma_hands: 0.0,
+            ewma_vpip: 0.0,
+            ewma_pfr: 0.0,
+            ewma_actions: 0.0,
+            ewma_folds: 0.0,
+            ewma_calls: 0.0,
+            ewma_raises: 0.0,
+            ewma_flop_cbet_faced: 0.0,
+            ewma_flop_fold_cbet: 0.0,
+            ewma_late_faced: 0.0,
+            ewma_late_fold: 0.0,
             exploit_enabled: true,
             exploit_factor: 0.70,
             hand_vpip_recorded: false,
@@ -309,6 +347,12 @@ impl OpponentTracker {
             RAISE_MIN..ALL_IN => self.raise_count += 1,
             _ => {}
         }
+
+        self.ewma_actions = self.ewma_actions * EWMA_DECAY_ACT + 1.0;
+        self.ewma_folds = self.ewma_folds * EWMA_DECAY_ACT + f64::from(action == FOLD);
+        self.ewma_calls = self.ewma_calls * EWMA_DECAY_ACT + f64::from(action == CALL_CHECK);
+        self.ewma_raises =
+            self.ewma_raises * EWMA_DECAY_ACT + f64::from((RAISE_MIN..=ALL_IN).contains(&action));
     }
 
     fn record_preflop_street_action(&mut self, action: u8, act_cat: usize) {
@@ -368,6 +412,9 @@ impl OpponentTracker {
                     if action == FOLD {
                         self.flop_fold_to_cbet += 1;
                     }
+                    self.ewma_flop_cbet_faced = self.ewma_flop_cbet_faced * EWMA_DECAY_STREET + 1.0;
+                    self.ewma_flop_fold_cbet =
+                        self.ewma_flop_fold_cbet * EWMA_DECAY_STREET + f64::from(action == FOLD);
                 }
             }
             ROUND_TURN => {
@@ -387,6 +434,9 @@ impl OpponentTracker {
                     if action == FOLD {
                         self.turn_fold_to_cbet += 1;
                     }
+                    self.ewma_late_faced = self.ewma_late_faced * EWMA_DECAY_STREET + 1.0;
+                    self.ewma_late_fold =
+                        self.ewma_late_fold * EWMA_DECAY_STREET + f64::from(action == FOLD);
                 }
             }
             ROUND_RIVER => {
@@ -399,6 +449,9 @@ impl OpponentTracker {
                     if action == FOLD {
                         self.river_fold_to_bet += 1;
                     }
+                    self.ewma_late_faced = self.ewma_late_faced * EWMA_DECAY_STREET + 1.0;
+                    self.ewma_late_fold =
+                        self.ewma_late_fold * EWMA_DECAY_STREET + f64::from(action == FOLD);
                 }
             }
             _ => {}
@@ -428,6 +481,10 @@ impl OpponentTracker {
     pub fn end_hand(&mut self) {
         const SLIDING_WINDOW_MAX_HANDS: u64 = 80;
         const SLIDING_WINDOW_DECAY: f64 = 0.85;
+        const DECAY_HAND: f64 = 0.94;
+        self.ewma_hands = self.ewma_hands * DECAY_HAND + 1.0;
+        self.ewma_vpip = self.ewma_vpip * DECAY_HAND + f64::from(self.hand_vpip_recorded);
+        self.ewma_pfr = self.ewma_pfr * DECAY_HAND + f64::from(self.hand_pfr_recorded);
         self.total_hands += 1;
         self.reset_hand_flags();
         if self.total_hands >= SLIDING_WINDOW_MAX_HANDS {

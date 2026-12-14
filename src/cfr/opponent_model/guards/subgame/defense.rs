@@ -65,12 +65,28 @@ impl OpponentTracker {
             return;
         }
         let pre_pot = (ctx.pot - ctx.to_call).max(1);
+        let is_extreme_overbet_jam =
+            ctx.to_call >= ctx.bb * 20 && (ctx.to_call >= pre_pot * 3 || ctx.pot_odds >= 0.44);
+        let mut is_trash = self.is_subgame_river_shove_trash(ctx, pre_pot)
+            || Self::is_subgame_turn_shove_trash(ctx, is_extreme_overbet_jam);
+        if !is_trash
+            && !ctx.profile.is_overbet_bluffer
+            && self.is_guard_enabled(GuardId::RangeEquityShoveFold)
+        {
+            is_trash = self.is_range_equity_shove_trash(ctx, reasons);
+        }
+        if is_trash && force_action(probs, ctx.legal_actions, FOLD) {
+            reasons.insert(GuardId::ShoveDefenseFold);
+        }
+    }
+
+    fn is_subgame_river_shove_trash(&self, ctx: &GuardContext<'_>, pre_pot: i32) -> bool {
+        if ctx.round != ROUND_RIVER {
+            return false;
+        }
         let pb = ctx.post_bucket;
-        let is_clean_moderate_river = !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger
-            && !ctx.is_dangerous_board
-            && ctx.to_call < ctx.bb * 25;
+        let is_clean_moderate_river =
+            ctx.is_clean_board() && !ctx.is_dangerous_board && ctx.to_call < ctx.bb * 25;
         let river_one_pair_floor = if ctx.is_dry_short_spr_river_bet
             || (is_clean_moderate_river && ctx.raw_fold_prob < 0.45)
         {
@@ -80,10 +96,7 @@ impl OpponentTracker {
         } else {
             PostflopBucket::DRY_WEAK_TOP_PAIR as usize
         };
-        let is_extreme_overbet_jam =
-            ctx.to_call >= ctx.bb * 20 && (ctx.to_call >= pre_pot * 3 || ctx.pot_odds >= 0.44);
-        let is_river_one_pair_jam = ctx.round == ROUND_RIVER
-            && !ctx.profile.is_overbet_bluffer
+        let is_river_one_pair_jam = !ctx.profile.is_overbet_bluffer
             && ((!ctx.profile.is_known_maniac && ctx.bucket < river_one_pair_floor)
                 || (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
                     && ctx.to_call >= ctx.bb * 10
@@ -93,41 +106,56 @@ impl OpponentTracker {
                     && ctx.to_call >= ctx.bb * 15
                     && ctx.pot_odds >= 0.23
                     && !(ctx.profile.is_known_maniac && ctx.bucket >= BUCKET_TOP_PAIR_MIN)
-                    && !(ctx.bucket >= 42
+                    && !(pb.as_u8() >= PostflopBucket::VULNERABLE_TOP_PAIR_MID_MIN
                         && !ctx.is_allin_call
                         && ctx.to_call < ctx.bb * 25
                         && ctx.pot_odds <= 0.36)));
-        let is_turn_structural_weak_jam = ctx.round == ROUND_TURN
-            && !pb.is_strong_draw()
-            && ((ctx.is_three_flush && ctx.bucket < BUCKET_TOP_PAIR_MIN)
-                || ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
-                    || (!ctx.profile.is_overbet_bluffer
-                        && pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW))
-                    && ctx.to_call >= ctx.bb * 10
-                    && ctx.pot_odds >= 0.25)
-                || (ctx.to_call >= ctx.bb * 28
-                    && ctx.pot_odds >= 0.36
-                    && ctx.bucket < BUCKET_TOP_PAIR_MIN
-                    && !pb.has_pair_redraw()));
+        let is_river_heavy_weak_pair_jam = ctx.to_call >= ctx.bb * 25
+            && ctx.pot_odds >= 0.32
+            && ctx.bucket < BUCKET_TOP_PAIR_MIN
+            && !allow_sub_tp_river_overbet_catch(self, ctx);
+        let is_river_dangerous_two_pair_overbet_jam = !ctx.profile.is_overbet_bluffer
+            && !ctx.profile.is_known_maniac
+            && (ctx.is_three_flush || ctx.is_dangerous_board)
+            && pb.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
+            && ctx.to_call >= ctx.bb * 20
+            && ctx.to_call >= pre_pot * 2
+            && ctx.pot_odds >= 0.38;
+        is_river_one_pair_jam
+            || is_river_heavy_weak_pair_jam
+            || is_river_dangerous_two_pair_overbet_jam
+    }
+
+    fn is_subgame_turn_shove_trash(ctx: &GuardContext<'_>, is_extreme_overbet_jam: bool) -> bool {
+        if ctx.round != ROUND_TURN || ctx.post_bucket.is_strong_draw() {
+            return false;
+        }
+        let pb = ctx.post_bucket;
+        let is_turn_structural_weak_jam = (ctx.is_three_flush && ctx.bucket < BUCKET_TOP_PAIR_MIN)
+            || ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
+                || (!ctx.profile.is_overbet_bluffer
+                    && pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW))
+                && ctx.to_call >= ctx.bb * 10
+                && ctx.pot_odds >= 0.25)
+            || (ctx.to_call >= ctx.bb * 28
+                && ctx.pot_odds >= 0.36
+                && ctx.bucket < BUCKET_TOP_PAIR_MIN
+                && !pb.has_pair_redraw());
         let exempt_paired_turn_tp = ctx.is_paired_board
-            && ctx.bucket >= 42
+            && pb.as_u8() >= PostflopBucket::VULNERABLE_TOP_PAIR_MID_MIN
             && !ctx.is_allin_call
             && ctx.pot_odds <= 0.36
             && (ctx.my_chips == 0 || ctx.to_call * 2 < ctx.my_chips)
             && !is_extreme_overbet_jam;
-        let clean_turn_mid_continue = !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger
+        let clean_turn_mid_continue = ctx.is_clean_board()
             && !ctx.is_allin_call
             && ctx.to_call < ctx.bb * 20
             && ctx.pot_odds <= 0.36
             && (ctx.my_chips == 0 || ctx.to_call * 2 < ctx.my_chips)
             && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
             && ctx.raw_fold_prob < 0.45;
-        let is_turn_one_pair_jam = is_turn_structural_weak_jam
-            || (ctx.round == ROUND_TURN
-                && !pb.is_strong_draw()
-                && !ctx.profile.is_overbet_bluffer
+        is_turn_structural_weak_jam
+            || (!ctx.profile.is_overbet_bluffer
                 && ((is_extreme_overbet_jam
                     && pb.as_u8() < PostflopBucket::VULNERABLE_TWO_PAIR_MAX)
                     || (ctx.is_paired_board
@@ -150,33 +178,7 @@ impl OpponentTracker {
                         && ctx.pot_odds >= 0.30
                         && ctx.pot >= ctx.bb * 30
                         && pb.as_u8() <= PostflopBucket::DRY_WEAK_TOP_PAIR
-                        && !pb.has_pair_redraw())));
-        let is_river_heavy_weak_pair_jam = ctx.round == ROUND_RIVER
-            && ctx.to_call >= ctx.bb * 25
-            && ctx.pot_odds >= 0.32
-            && ctx.bucket < BUCKET_TOP_PAIR_MIN
-            && !allow_sub_tp_river_overbet_catch(self, ctx);
-        let is_river_dangerous_two_pair_overbet_jam = ctx.round == ROUND_RIVER
-            && !ctx.profile.is_overbet_bluffer
-            && !ctx.profile.is_known_maniac
-            && (ctx.is_three_flush || ctx.is_dangerous_board)
-            && pb.as_u8() < PostflopBucket::CLEAN_TWO_PAIR_MIN
-            && ctx.to_call >= ctx.bb * 20
-            && ctx.to_call >= pre_pot * 2
-            && ctx.pot_odds >= 0.38;
-        let mut is_trash = is_river_one_pair_jam
-            || is_turn_one_pair_jam
-            || is_river_heavy_weak_pair_jam
-            || is_river_dangerous_two_pair_overbet_jam;
-        if !is_trash
-            && !ctx.profile.is_overbet_bluffer
-            && self.is_guard_enabled(GuardId::RangeEquityShoveFold)
-        {
-            is_trash = self.is_range_equity_shove_trash(ctx, reasons);
-        }
-        if is_trash && force_action(probs, ctx.legal_actions, FOLD) {
-            reasons.insert(GuardId::ShoveDefenseFold);
-        }
+                        && !pb.has_pair_redraw())))
     }
 
     pub(super) fn apply_subgame_four_board_fold(
@@ -296,7 +298,6 @@ impl OpponentTracker {
             && pb.as_u8() != PostflopBucket::BOTTOM_PAIR_REDRAW
             && ctx.to_call >= ctx.bb * 4
             && ctx.pot_odds >= 0.25;
-        let rem_after_call = ctx.my_chips.saturating_sub(ctx.to_call);
         let new_pot_after_call = ctx.pot + ctx.to_call;
         let fold_turn_pot_commit_trap = ctx.round == ROUND_TURN
             && !ctx.is_allin_call
@@ -310,7 +311,7 @@ impl OpponentTracker {
             && !ctx.profile.is_known_maniac
             && ctx.to_call >= ctx.bb * 6
             && ctx.pot_odds >= 0.25
-            && rem_after_call * 4 < new_pot_after_call;
+            && ctx.rem_after_call * 4 < new_pot_after_call;
         if (fold_river_barrel
             || fold_turn_barrel
             || is_turn_paired_or_flush_underpair_fold(ctx)
@@ -347,7 +348,7 @@ impl OpponentTracker {
         let is_short_allin_river_catch = ctx.round == ROUND_RIVER
             && ctx.is_allin_call
             && ctx.pot_odds <= 0.33
-            && pb.as_u8() >= 34
+            && pb.as_u8() >= PostflopBucket::MID_UNDERPAIR_MIN
             && !ctx.is_paired_board
             && !ctx.is_three_flush;
         if ctx.raw_fold_prob >= 0.90
@@ -370,7 +371,7 @@ impl OpponentTracker {
         {
             BUCKET_TOP_PAIR_MIN
         } else if ctx.round == ROUND_TURN && !pb.has_pair_redraw() && ctx.to_call >= ctx.bb * 8 {
-            34
+            PostflopBucket::MID_UNDERPAIR_MIN as usize
         } else if ctx.round == ROUND_RIVER
             && ctx.to_call >= ctx.bb * 20
             && ctx.pot_odds >= 0.32
@@ -382,7 +383,7 @@ impl OpponentTracker {
             && ctx.pot_odds >= 0.28
             && !allow_sub_tp_river_overbet_catch(self, ctx)
         {
-            34
+            PostflopBucket::MID_UNDERPAIR_MIN as usize
         } else {
             PostflopBucket::THREE_FLUSH_BOTTOM_PAIR as usize
         };

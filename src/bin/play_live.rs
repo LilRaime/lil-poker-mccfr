@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use clap::Parser;
 use lil_poker_mccfr::{
-    PokerResult,
-    cfr::GuardTuning,
+    PokerError, PokerResult,
+    cfr::{GuardTuning, parse_icm_payouts},
     live::{LiveBotOptions, run_live_bot_with_options},
     logging::{LogFormat, init_logging, parse_log_level},
     sim::resolve_holdem_strategy_path,
@@ -89,6 +89,10 @@ struct Args {
         action = clap::ArgAction::Set
     )]
     game_log: bool,
+
+    /** Optional tournament ICM payout weights (e.g. `0.5,0.3,0.2`) */
+    #[arg(long)]
+    icm_payouts: Option<String>,
 }
 
 #[tokio::main]
@@ -111,6 +115,18 @@ async fn main() -> PokerResult<()> {
         resolve_holdem_strategy_path(None)
     } else {
         args.strategy.clone()
+    };
+
+    let icm_payouts = match args.icm_payouts.as_deref() {
+        Some(spec) => {
+            Some(
+                parse_icm_payouts(spec).map_err(|detail| PokerError::InvalidFormat {
+                    path: "--icm-payouts".to_string(),
+                    detail,
+                })?,
+            )
+        }
+        None => None,
     };
 
     install_signal_handlers();
@@ -141,6 +157,7 @@ async fn main() -> PokerResult<()> {
             subgame_search: args.subgame_search,
             game_log: args.game_log,
             guard_tuning,
+            icm_payouts,
         },
         shutdown,
     )

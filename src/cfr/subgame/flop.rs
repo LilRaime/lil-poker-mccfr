@@ -14,39 +14,31 @@ use super::exact_cfr::{
     traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveResult, OppComboTotals, RangeBucket, ScoredCardCombo,
-    build_clustered_street_ranges, build_exact_root_game, card_id, filter_street_tree_actions_buf,
-    normalize_weighted_equity_mats, pairwise_sorted_win_lose_compat_with_totals,
-    push_decision_node_tables, select_stratified_cards,
+    ClusteredStreetRanges, EquitySumMats, EvalBucketGrid, ExactSolveParams, ExactSolveResult,
+    OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
+    StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
+    accumulate_pairwise_equity_mat, build_clustered_street_ranges, build_exact_root_game,
+    build_street_posterior_from_paths, collect_street_decision_transitions,
+    eval_bucket_combos_excluding, eval_chance_branches_avg, normalize_weighted_equity_mats,
+    prepare_street_decision_node, select_stratified_cards,
 };
 use super::leaf::{build_turn_leaf_payoff_mat, fill_turn_leaf_ev};
-use super::reach::OpponentReachDistribution;
+use super::reach::{OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior};
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
     cfr::abstraction::postflop_equity_bucket,
     game::{
-        config::{
-            FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
-        },
-        holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame, evaluate_7cards},
+        config::{FOLD, HOLDEM_NUM_ACTIONS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
+        holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame},
     },
 };
+use rayon::prelude::*;
 
-const MAX_FLOP_BUCKETS: usize = 12;
-const MAX_STRATIFIED_TURNS_D2: usize = 5;
-const MAX_STRATIFIED_TURNS_D1: usize = 8;
+const MAX_FLOP_BUCKETS: usize = 14;
+const MAX_STRATIFIED_TURNS_D2: usize = 6;
+const MAX_STRATIFIED_TURNS_D1: usize = 10;
 const RIVERS_PER_TURN: usize = 4;
 const FLOP_BOARD_CARDS: usize = 3;
-
-pub(super) struct TurnBranchMatrix {
-    pub(super) card: Card,
-    pub(super) prob: f64,
-    pub(super) win_mat: Vec<f64>,
-    pub(super) lose_mat: Vec<f64>,
-    pub(super) compat_mat: Vec<f64>,
-    pub(super) hero_base: Vec<u8>,
-    pub(super) opp_base: Vec<u8>,
-}
 
 struct FlopRanges {
     hero_buckets: Vec<RangeBucket>,
@@ -55,10 +47,10 @@ struct FlopRanges {
     opp_bases: Vec<u8>,
     hero_reach_init: Vec<f64>,
     opp_reach_init: Vec<f64>,
-    allin_win_mat: Vec<f64>,
-    allin_lose_mat: Vec<f64>,
-    allin_compat_mat: Vec<f64>,
-    turns: Vec<TurnBranchMatrix>,
+    allin_win_mat: Vec<f32>,
+    allin_lose_mat: Vec<f32>,
+    allin_compat_mat: Vec<f32>,
+    turns: Vec<RunoutBranchMatrix>,
 }
 
 enum FlopNode {
@@ -72,7 +64,7 @@ enum FlopNode {
         p1_contrib: f64,
     },
     TurnLeaf {
-        payoff_p0_mat: Vec<f64>,
+        payoff_p0_mat: Vec<f32>,
     },
     ChanceTurn {
         branch_offset: usize,
@@ -113,36 +105,87 @@ fn representative_turn_base(bucket: &RangeBucket, board_4: [Card; 4], turn_card:
     }
 }
 
-fn eval_flop_bucket_on_river(
-    bucket: &RangeBucket,
-    board_5: &[Card; NUM_COMMUNITY_CARDS],
+fn compute_flop_turn_branch(
+    clustered: &ClusteredStreetRanges,
+    board_3: [Card; FLOP_BOARD_CARDS],
+    all_turns: &[Card],
     turn_card: Card,
-    river_card: Card,
-    out_combos: &mut Vec<ScoredCardCombo>,
-) -> bool {
-    out_combos.clear();
-    let mut sum_w = 0.0f64;
-    for &(combo, w) in &bucket.combos {
-        if combo[0] == turn_card
-            || combo[1] == turn_card
-            || combo[0] == river_card
-            || combo[1] == river_card
-        {
-            continue;
+    prob_t: f64,
+) -> (RunoutBranchMatrix, Vec<f64>) {
+    let h_len = clustered.hero_buckets.len();
+    let o_len = clustered.opp_buckets.len();
+    let mat_len = h_len * o_len;
+    let board_4 = [board_3[0], board_3[1], board_3[2], turn_card];
+    let rem_rivers: Vec<Card> = all_turns
+        .iter()
+        .copied()
+        .filter(|&c| c != turn_card)
+        .collect();
+    let selected_rivers = select_stratified_cards(&rem_rivers, &board_4, RIVERS_PER_TURN);
+    let mut t_sums = EquitySumMats::zeros(mat_len);
+    let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
+    let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
+    let mut opp_totals: Vec<OppComboTotals> = Vec::with_capacity(o_len);
+    let mut hero_valid = vec![false; h_len];
+    let mut opp_valid = vec![false; o_len];
+
+    for &(river_card, prob_r) in &selected_rivers {
+        let board_5 = [board_4[0], board_4[1], board_4[2], turn_card, river_card];
+        let excluded = [turn_card, river_card];
+        for (h, hb) in clustered.hero_buckets.iter().enumerate() {
+            hero_valid[h] =
+                eval_bucket_combos_excluding(hb, &board_5, &excluded, &mut hero_eval[h]).is_some();
         }
-        let score = evaluate_7cards(&combo, board_5);
-        out_combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
-        sum_w += w;
+        opp_totals.clear();
+        for (o, ob) in clustered.opp_buckets.iter().enumerate() {
+            let valid =
+                eval_bucket_combos_excluding(ob, &board_5, &excluded, &mut opp_eval[o]).is_some();
+            opp_valid[o] = valid;
+            opp_totals.push(if valid {
+                OppComboTotals::from_combos(&opp_eval[o])
+            } else {
+                OppComboTotals::from_combos(&[])
+            });
+        }
+        let grid = EvalBucketGrid {
+            hero_eval: &hero_eval,
+            hero_valid: &hero_valid,
+            opp_eval: &opp_eval,
+            opp_valid: &opp_valid,
+            opp_totals: &opp_totals,
+        };
+        accumulate_pairwise_equity_mat(&grid, prob_r, &mut t_sums);
     }
-    if sum_w <= 1e-15 {
-        return false;
-    }
-    out_combos.sort_unstable_by_key(|&(score, _, _, _)| score);
-    let inv = 1.0 / sum_w;
-    for c in out_combos.iter_mut() {
-        c.3 *= inv;
-    }
-    true
+
+    let (win_mat, lose_mat, compat_mat) = normalize_weighted_equity_mats(
+        &t_sums.win_sum,
+        &t_sums.lose_sum,
+        &t_sums.compat_sum,
+        &t_sums.w_sum,
+    );
+    let t_hero_base = clustered
+        .hero_buckets
+        .iter()
+        .map(|hb| representative_turn_base(hb, board_4, turn_card))
+        .collect();
+    let t_opp_base = clustered
+        .opp_buckets
+        .iter()
+        .map(|ob| representative_turn_base(ob, board_4, turn_card))
+        .collect();
+
+    (
+        RunoutBranchMatrix {
+            card: turn_card,
+            prob: prob_t,
+            win_mat,
+            lose_mat,
+            compat_mat,
+            hero_base: t_hero_base,
+            opp_base: t_opp_base,
+        },
+        t_sums.w_sum,
+    )
 }
 
 fn build_flop_ranges(
@@ -151,6 +194,7 @@ fn build_flop_ranges(
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
     effective_max_depth: u8,
+    threads: usize,
 ) -> Option<FlopRanges> {
     if board.len() != FLOP_BOARD_CARDS {
         return None;
@@ -174,123 +218,37 @@ fn build_flop_ranges(
         return None;
     }
 
-    let h_len = clustered.hero_buckets.len();
-    let o_len = clustered.opp_buckets.len();
-    let mat_len = h_len * o_len;
-    let mut allin_win_sum = vec![0.0f64; mat_len];
-    let mut allin_lose_sum = vec![0.0f64; mat_len];
-    let mut allin_compat_sum = vec![0.0f64; mat_len];
-    let mut allin_w_sum = vec![0.0f64; mat_len];
+    let built: Vec<(RunoutBranchMatrix, Vec<f64>)> = if threads > 1 && selected_turns.len() > 1 {
+        selected_turns
+            .par_iter()
+            .map(|&(turn_card, prob_t)| {
+                compute_flop_turn_branch(&clustered, board_3, &all_turns, turn_card, prob_t)
+            })
+            .collect()
+    } else {
+        selected_turns
+            .iter()
+            .map(|&(turn_card, prob_t)| {
+                compute_flop_turn_branch(&clustered, board_3, &all_turns, turn_card, prob_t)
+            })
+            .collect()
+    };
 
-    let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
-    let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
-    let mut opp_totals: Vec<OppComboTotals> = Vec::with_capacity(o_len);
-    let mut hero_valid = vec![false; h_len];
-    let mut opp_valid = vec![false; o_len];
-    let mut turns = Vec::with_capacity(selected_turns.len());
-    let mut rem_rivers = Vec::with_capacity(all_turns.len());
-
-    for &(turn_card, prob_t) in &selected_turns {
-        let board_4 = [board_3[0], board_3[1], board_3[2], turn_card];
-        rem_rivers.clear();
-        for &c in &all_turns {
-            if c != turn_card {
-                rem_rivers.push(c);
-            }
-        }
-        let selected_rivers = select_stratified_cards(&rem_rivers, &board_4, RIVERS_PER_TURN);
-        let mut t_win_sum = vec![0.0f64; mat_len];
-        let mut t_lose_sum = vec![0.0f64; mat_len];
-        let mut t_compat_sum = vec![0.0f64; mat_len];
-        let mut t_w_sum = vec![0.0f64; mat_len];
-
-        for &(river_card, prob_r) in &selected_rivers {
-            let board_5 = [board_4[0], board_4[1], board_4[2], turn_card, river_card];
-            for (h, hb) in clustered.hero_buckets.iter().enumerate() {
-                hero_valid[h] = eval_flop_bucket_on_river(
-                    hb,
-                    &board_5,
-                    turn_card,
-                    river_card,
-                    &mut hero_eval[h],
-                );
-            }
-            opp_totals.clear();
-            for (o, ob) in clustered.opp_buckets.iter().enumerate() {
-                let valid = eval_flop_bucket_on_river(
-                    ob,
-                    &board_5,
-                    turn_card,
-                    river_card,
-                    &mut opp_eval[o],
-                );
-                opp_valid[o] = valid;
-                opp_totals.push(if valid {
-                    OppComboTotals::from_combos(&opp_eval[o])
-                } else {
-                    OppComboTotals::from_combos(&[])
-                });
-            }
-
-            for h in 0..h_len {
-                if !hero_valid[h] {
-                    continue;
-                }
-                for o in 0..o_len {
-                    if !opp_valid[o] {
-                        continue;
-                    }
-                    let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
-                        &hero_eval[h],
-                        &opp_eval[o],
-                        &opp_totals[o],
-                    );
-                    let cell = h * o_len + o;
-                    t_win_sum[cell] += prob_r * win_c;
-                    t_lose_sum[cell] += prob_r * lose_c;
-                    t_compat_sum[cell] += prob_r * compat_c;
-                    t_w_sum[cell] += prob_r;
-                }
-            }
-        }
-
-        let (win_mat, lose_mat, compat_mat) =
-            normalize_weighted_equity_mats(&t_win_sum, &t_lose_sum, &t_compat_sum, &t_w_sum);
-        for c in 0..mat_len {
-            if t_w_sum[c] > 1e-12 {
-                allin_win_sum[c] += prob_t * win_mat[c];
-                allin_lose_sum[c] += prob_t * lose_mat[c];
-                allin_compat_sum[c] += prob_t * compat_mat[c];
-                allin_w_sum[c] += prob_t;
-            }
-        }
-
-        let mut t_hero_base = Vec::with_capacity(h_len);
-        for hb in &clustered.hero_buckets {
-            t_hero_base.push(representative_turn_base(hb, board_4, turn_card));
-        }
-        let mut t_opp_base = Vec::with_capacity(o_len);
-        for ob in &clustered.opp_buckets {
-            t_opp_base.push(representative_turn_base(ob, board_4, turn_card));
-        }
-
-        turns.push(TurnBranchMatrix {
-            card: turn_card,
-            prob: prob_t,
-            win_mat,
-            lose_mat,
-            compat_mat,
-            hero_base: t_hero_base,
-            opp_base: t_opp_base,
-        });
+    let mat_len = clustered.hero_buckets.len() * clustered.opp_buckets.len();
+    let mut allin_sums = EquitySumMats::zeros(mat_len);
+    let mut turns = Vec::with_capacity(built.len());
+    for (branch, w_sum) in built {
+        allin_sums.add_weighted_mats(
+            branch.prob,
+            &branch.win_mat,
+            &branch.lose_mat,
+            &branch.compat_mat,
+            &w_sum,
+        );
+        turns.push(branch);
     }
 
-    let (allin_win_mat, allin_lose_mat, allin_compat_mat) = normalize_weighted_equity_mats(
-        &allin_win_sum,
-        &allin_lose_sum,
-        &allin_compat_sum,
-        &allin_w_sum,
-    );
+    let (allin_win_mat, allin_lose_mat, allin_compat_mat) = allin_sums.normalize();
 
     Some(FlopRanges {
         hero_buckets: clustered.hero_buckets,
@@ -412,20 +370,6 @@ fn build_flop_node(
     }
 
     let is_root = idx == 0;
-    let cur_p = game.current_player();
-    let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
-    let legal_len =
-        filter_street_tree_actions_buf(game, cur_p, is_root, turn_idx.is_some(), &mut legal_buf);
-    if legal_len == 0 {
-        nodes.push(FlopNode::AllInShowdown {
-            turn_idx,
-            p0_contrib: game.contributions[0] as f64,
-            p1_contrib: game.contributions[1] as f64,
-        });
-        return idx;
-    }
-
-    let legal = &legal_buf[..legal_len];
     let (h_bases, o_bases) = match turn_idx {
         Some(t_idx) => (
             cfg.ranges.turns[t_idx].hero_base.as_slice(),
@@ -436,37 +380,48 @@ fn build_flop_node(
             cfg.ranges.opp_bases.as_slice(),
         ),
     };
-    let tables = push_decision_node_tables(
+    let Some(prep) = prepare_street_decision_node(
         arena,
         game,
-        &DecisionNodeInitCfg {
-            cur_p,
+        is_root,
+        turn_idx.is_some(),
+        &StreetDecisionPrepCfg {
             my_player: cfg.my_player,
-            is_root,
-            legal,
             hero_bases: h_bases,
             opp_bases: o_bases,
             blueprint_root_opt: cfg.blueprint_root_opt,
             opp_prior_bias: cfg.opp_prior_bias,
             opp_profile: cfg.opp_profile,
         },
-    );
+    ) else {
+        nodes.push(FlopNode::AllInShowdown {
+            turn_idx,
+            p0_contrib: game.contributions[0] as f64,
+            p1_contrib: game.contributions[1] as f64,
+        });
+        return idx;
+    };
 
     nodes.push(FlopNode::Fold {
         turn_idx,
         payoffs: [0.0, 0.0],
     });
     let mut children = [0usize; HOLDEM_NUM_ACTIONS];
-    for &a in legal {
+    for &a in &prep.legal_buf[..prep.legal_len] {
         let next_game = game.apply_action(a);
         children[a as usize] = build_flop_node(nodes, arena, &next_game, Some(a), turn_idx, cfg);
     }
 
-    let opp = 1 - cur_p;
-    let facing_bet = game.contributions[opp] > game.contributions[cur_p];
     nodes[idx] = FlopNode::Decision {
         turn_idx,
-        data: ExactDecisionData::new(cur_p, facing_bet, legal_buf, legal_len, children, tables),
+        data: ExactDecisionData::new(
+            prep.cur_p,
+            prep.facing_bet,
+            prep.legal_buf,
+            prep.legal_len,
+            children,
+            prep.tables,
+        ),
     };
     idx
 }
@@ -603,31 +558,24 @@ fn eval_flop_exact_avg(
             let sign = if my_player == 0 { 1.0 } else { -1.0 };
             let mut ev = 0.0f64;
             for (o, &ow) in opp_reach.iter().enumerate() {
-                ev += ow * payoff_p0_mat[o];
+                ev += ow * (payoff_p0_mat[o] as f64);
             }
             sign * ev
         }
         FlopNode::ChanceTurn {
             branch_offset,
             branch_len,
-        } => {
-            let mut ev = 0.0f64;
-            for &(child_idx, prob) in
-                &arena.chance_branches[*branch_offset..*branch_offset + *branch_len]
-            {
-                ev += prob
-                    * eval_flop_exact_avg(
-                        nodes,
-                        arena,
-                        ranges,
-                        child_idx,
-                        opp_reach,
-                        my_player,
-                        has_opp_lock,
-                    );
-            }
-            ev
-        }
+        } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
+            eval_flop_exact_avg(
+                nodes,
+                arena,
+                ranges,
+                child_idx,
+                opp_reach,
+                my_player,
+                has_opp_lock,
+            )
+        }),
         FlopNode::Decision { turn_idx, data } => {
             let opp_bases = match turn_idx {
                 Some(ti) => ranges.turns[*ti].opp_base.as_slice(),
@@ -656,15 +604,97 @@ fn eval_flop_exact_avg(
     }
 }
 
-/** Runs exact deterministic vectorized depth-limited CFR+ on a 3-card Flop subgame. */
+fn collect_flop_paths_rec(
+    nodes: &[FlopNode],
+    walk_cfg: &StreetPosteriorWalkCfg<'_>,
+    node_idx: usize,
+    cursor: &StreetPosteriorWalkCursor<'_>,
+    out_paths: &mut Vec<StreetActionPosterior>,
+) {
+    match &nodes[node_idx] {
+        FlopNode::Fold { .. } => {}
+        FlopNode::AllInShowdown { .. }
+        | FlopNode::TurnLeaf { .. }
+        | FlopNode::ChanceTurn { .. } => {
+            if cursor.cur_len > 0 {
+                out_paths.push(StreetActionPosterior {
+                    suffix: cursor.cur_suffix,
+                    suffix_len: cursor.cur_len as u8,
+                    hero_mults: cursor.hero_mults.to_vec(),
+                    opp_mults: cursor.opp_mults.to_vec(),
+                });
+            }
+        }
+        FlopNode::Decision {
+            turn_idx: None,
+            data,
+        } => {
+            collect_street_decision_transitions(
+                walk_cfg,
+                data,
+                cursor,
+                |child_idx, next_suffix, next_len, next_hero, next_opp| {
+                    let next_cursor = StreetPosteriorWalkCursor {
+                        cur_suffix: next_suffix,
+                        cur_len: next_len,
+                        hero_mults: next_hero,
+                        opp_mults: next_opp,
+                    };
+                    collect_flop_paths_rec(nodes, walk_cfg, child_idx, &next_cursor, out_paths);
+                },
+            );
+        }
+        FlopNode::Decision {
+            turn_idx: Some(_), ..
+        } => {}
+    }
+}
+
+fn collect_flop_street_posterior(
+    nodes: &[FlopNode],
+    arena: &ExactTreeArena,
+    ranges: &FlopRanges,
+    iter_ctx: &SubgameIterContext<'_>,
+    board_3: [Card; FLOP_BOARD_CARDS],
+    has_opp_lock: bool,
+) -> Option<SolvedStreetPosterior> {
+    let hero_dist = iter_ctx.hero_reach_opt?;
+    let walk_cfg = StreetPosteriorWalkCfg {
+        arena,
+        opp_bases: &ranges.opp_bases,
+        my_player: iter_ctx.my_player,
+        has_opp_lock,
+    };
+    let init_hero = vec![1.0f64; ranges.hero_buckets.len()];
+    let init_opp = vec![1.0f64; ranges.opp_buckets.len()];
+    let cursor = StreetPosteriorWalkCursor {
+        cur_suffix: [0; 4],
+        cur_len: 0,
+        hero_mults: &init_hero,
+        opp_mults: &init_opp,
+    };
+    let mut paths = Vec::new();
+    collect_flop_paths_rec(nodes, &walk_cfg, 0, &cursor, &mut paths);
+    let root_actions_len = iter_ctx.hist_rounds[(ROUND_FLOP - 1) as usize].len();
+    build_street_posterior_from_paths(
+        &StreetPosteriorSpec {
+            round: ROUND_FLOP,
+            my_player: iter_ctx.my_player,
+            board: &board_3,
+            root_actions_len,
+            hero_buckets: &ranges.hero_buckets,
+            opp_buckets: &ranges.opp_buckets,
+            hero_dist,
+            opp_dist: iter_ctx.reach_dist,
+        },
+        paths,
+    )
+}
+
+/** Runs exact deterministic vectorized depth-limited PCFR+ on a 3-card Flop subgame. */
 pub(super) fn solve_exact_flop(
     iter_ctx: &SubgameIterContext<'_>,
-    opp_prior_bias: Option<(f64, f64)>,
-    opp_profile: Option<OppStreetProfile>,
-    blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
-    effective_max_depth: u8,
-    effective_iterations: usize,
-    compute_root_evs: bool,
+    params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let ranges = build_flop_ranges(
@@ -672,7 +702,8 @@ pub(super) fn solve_exact_flop(
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
-        effective_max_depth,
+        params.effective_max_depth,
+        params.threads,
     )?;
 
     let board_3 = [iter_ctx.board[0], iter_ctx.board[1], iter_ctx.board[2]];
@@ -688,25 +719,26 @@ pub(super) fn solve_exact_flop(
         my_player: iter_ctx.my_player,
         stack_size: iter_ctx.stack_size,
         ranges: &ranges,
-        opp_prior_bias,
-        opp_profile,
-        blueprint_root_opt,
-        max_depth_streets: effective_max_depth,
+        opp_prior_bias: params.opp_prior_bias,
+        opp_profile: params.opp_profile,
+        blueprint_root_opt: params.blueprint_root_opt,
+        max_depth_streets: params.effective_max_depth,
     };
     let mut nodes = Vec::with_capacity(512);
     let mut arena = ExactTreeArena::with_capacity(64_000, 8_192, 256);
     build_flop_node(&mut nodes, &mut arena, &root_game, None, None, &cfg);
 
-    let has_opp_lock = opp_prior_bias.is_some() || opp_profile.is_some();
+    let has_opp_lock = params.opp_prior_bias.is_some() || params.opp_profile.is_some();
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        num_iters: (effective_iterations / 16).clamp(48, 140),
-        compute_root_evs,
+        use_safe_gadget: params.safe_gadget,
+        num_iters: (params.effective_iterations / 16).clamp(48, 128),
+        compute_root_evs: params.compute_root_evs,
     };
-    run_exact_cfr_driver(
+    let mut res = run_exact_cfr_driver(
         &mut nodes,
         &mut arena,
         &driver_cfg,
@@ -722,5 +754,8 @@ pub(super) fn solve_exact_flop(
                 has_opp_lock,
             )
         },
-    )
+    )?;
+    res.solved_posterior =
+        collect_flop_street_posterior(&nodes, &arena, &ranges, iter_ctx, board_3, has_opp_lock);
+    Some(res)
 }

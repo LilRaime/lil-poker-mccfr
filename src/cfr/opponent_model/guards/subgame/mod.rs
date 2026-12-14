@@ -37,7 +37,8 @@ impl OpponentTracker {
                 reasons.insert(GuardId::PostAllinBluffCap);
             }
         } else if self.is_guard_enabled(GuardId::PostAllinBluffCap)
-            && (ctx.bucket < 25 || (ctx.is_paired_board && ctx.bucket < BUCKET_WEAK_PAIR_MIN))
+            && (ctx.post_bucket.as_u8() < PostflopBucket::FLUSH_OESD_COMBO_DRAW_MIN
+                || (ctx.is_paired_board && ctx.bucket < BUCKET_WEAK_PAIR_MIN))
             && (ctx.my_chips == 0 || ctx.my_chips * 4 > ctx.pot * 3)
         {
             let targets: &[u8] = if ctx.to_call > 0 {
@@ -74,9 +75,7 @@ impl OpponentTracker {
         }
         let pb = ctx.post_bucket;
         let allow_clean_turn_strong_raise = ctx.round == ROUND_TURN
-            && !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger
+            && ctx.is_clean_board()
             && !ctx.is_dangerous_board
             && !ctx.profile.is_passive_station
             && ctx.to_call < ctx.bb * 12
@@ -86,9 +85,7 @@ impl OpponentTracker {
             && ctx.bucket < BUCKET_TWO_PAIR_MIN
             && (ctx.round == ROUND_TURN
                 || ctx.bucket < BUCKET_TOP_PAIR_MIN
-                || ctx.is_paired_board
-                || ctx.is_three_flush
-                || ctx.is_four_board_danger
+                || ctx.is_wet_or_paired_board()
                 || ctx.to_call * 3 >= ctx.pot * 2
                 || ctx.to_call >= ctx.bb * 2
                 || ctx.pot_odds >= 0.20);
@@ -154,11 +151,11 @@ impl OpponentTracker {
             } else {
                 CALL_CHECK
             };
-        if primary == CALL_CHECK && ctx.my_chips > 0 {
-            let rem_after_call = (ctx.my_chips - ctx.to_call).max(0);
-            if rem_after_call <= (ctx.bb * 2).max(ctx.to_call / 10) {
-                return;
-            }
+        if primary == CALL_CHECK
+            && ctx.my_chips > 0
+            && ctx.rem_after_call <= (ctx.bb * 2).max(ctx.to_call / 10)
+        {
+            return;
         }
         if shift_where_to(
             probs,
@@ -183,7 +180,7 @@ impl OpponentTracker {
                 && !(ctx.is_four_flush_board && ctx.bucket <= BUCKET_STRAIGHT_MAX))
                 || (pb.is_trips_or_set() && !ctx.is_four_board_danger && !ctx.is_dangerous_board));
         let is_low_spr_two_pair_plus = ctx.round >= ROUND_TURN
-            && pb.as_u8() >= 60
+            && pb.as_u8() >= PostflopBucket::TOP_TWO_PAIR_MIN
             && !(ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN)
             && !ctx.is_four_board_danger
             && ctx.my_chips > 0
@@ -224,7 +221,7 @@ impl OpponentTracker {
             if probs[c_i] <= 0.35 {
                 return;
             }
-            let targets: &[u8] = if ctx.bucket >= 67 {
+            let targets: &[u8] = if pb.as_u8() >= PostflopBucket::TRIPS_TOP_KICKER_MIN {
                 &[RAISE_HALF_POT, RAISE_THIRD_POT]
             } else {
                 &[RAISE_THIRD_POT, RAISE_MIN]

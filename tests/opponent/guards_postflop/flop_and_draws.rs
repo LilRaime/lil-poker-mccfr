@@ -452,4 +452,38 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
         reasons.contains(GuardId::FlopValueCheckRaise) && r_cnt >= 25,
         "Flop NFD facing <= 4 BB bet must boost semi-bluff check-raises (counts: {counts:?}, reasons: {reasons:?})"
     );
+
+    let flop_sg_call = [0.24, 0.72, 0.04, 0.0, 0.0, 0.0];
+    let sg_float = Spot::post("Jh Ts", "4d 6c 5d")
+        .pot(1_040, 4_190)
+        .stacks(200, 3_747)
+        .subgame();
+    let (c_sg_float, r_sg_float) =
+        sg_float.sample(&neutral, &flop_sg_call, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        c_sg_float[CALL_CHECK as usize] >= 55
+            && c_sg_float[RAISE_MIN as usize..].iter().sum::<usize>() == 0,
+        "Clean HU Flop SubgameSolver with >=60% call vs <=25% pot odds must preserve call (counts={c_sg_float:?}, reasons={r_sg_float:?})"
+    );
+
+    let bp_float = Spot::post("Jh Ts", "4d 6c 5d")
+        .pot(1_040, 4_190)
+        .stacks(200, 3_747);
+    let (c_bp_float, r_bp_float) =
+        bp_float.sample(&neutral, &flop_sg_call, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_bp_float.contains(GuardId::PostAirGutshotGuard) && c_bp_float[FOLD as usize] == 80,
+        "Blueprint air facing flop bet must still fold via PostAirGutshotGuard (counts={c_bp_float:?}, reasons={r_bp_float:?})"
+    );
+
+    let paired_sg_float = Spot::post("Jh Ts", "2h 6c 6d")
+        .pot(1_040, 4_190)
+        .stacks(200, 3_747)
+        .subgame();
+    let (c_paired, r_paired) =
+        paired_sg_float.sample(&neutral, &flop_sg_call, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_paired.contains(GuardId::PostAirGutshotGuard) && c_paired[FOLD as usize] == 80,
+        "Paired-board Flop SubgameSolver air must still fold via PostAirGutshotGuard (counts={c_paired:?}, reasons={r_paired:?})"
+    );
 }

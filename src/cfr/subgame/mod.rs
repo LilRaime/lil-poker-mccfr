@@ -8,6 +8,7 @@ mod exact_cfr;
 mod exact_common;
 mod flop;
 mod leaf;
+pub mod multiway;
 pub mod reach;
 mod river;
 mod root;
@@ -17,6 +18,7 @@ mod traversal;
 mod turn;
 
 pub use diagnostics::SubgameExploitabilityReport;
+pub use multiway::{MultiwayEquityRequest, MultiwayEvalResult, solve_multiway_postflop};
 pub use reach::{
     CachedStreetReach, NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index,
 };

@@ -12,9 +12,9 @@ use super::exact_cfr::{
     fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveResult, OppComboTotals, ScoredCardCombo, build_exact_root_game,
-    card_id, filter_exact_tree_actions_buf, pairwise_sorted_win_lose_compat_with_totals,
-    push_decision_node_tables, same_hole_cards,
+    DecisionNodeInitCfg, ExactSolveParams, ExactSolveResult, OppComboTotals, ScoredCardCombo,
+    build_exact_root_game, card_id, filter_exact_tree_actions_buf,
+    pairwise_sorted_win_lose_compat_with_totals, push_decision_node_tables, same_hole_cards,
 };
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-const MAX_RIVER_BUCKETS: usize = 20;
+const MAX_RIVER_BUCKETS: usize = 22;
 
 struct RiverBucket {
     base_bucket: u8,
@@ -41,9 +41,9 @@ struct RiverRanges {
     hero_reach_init: Vec<f64>,
     opp_reach_init: Vec<f64>,
     /* Row-major `[hero_bucket * num_opp_buckets + opp_bucket]`. */
-    win_mat: Vec<f64>,
-    lose_mat: Vec<f64>,
-    compat_mat: Vec<f64>,
+    win_mat: Vec<f32>,
+    lose_mat: Vec<f32>,
+    compat_mat: Vec<f32>,
 }
 
 #[derive(Clone)]
@@ -327,18 +327,18 @@ fn build_river_ranges(
     let h_len = hero_buckets.len();
     let o_len = opp_buckets.len();
     let mat_len = h_len * o_len;
-    let mut win_mat = vec![0.0f64; mat_len];
-    let mut lose_mat = vec![0.0f64; mat_len];
-    let mut compat_mat = vec![1.0f64; mat_len];
+    let mut win_mat = vec![0.0f32; mat_len];
+    let mut lose_mat = vec![0.0f32; mat_len];
+    let mut compat_mat = vec![1.0f32; mat_len];
 
     for (h, hb) in hero_buckets.iter().enumerate() {
         for (o, (ob, ot)) in opp_buckets.iter().zip(opp_totals.iter()).enumerate() {
             let (win_c, lose_c, compat_c) =
                 pairwise_sorted_win_lose_compat_with_totals(&hb.combos, &ob.combos, ot);
             let cell = h * o_len + o;
-            win_mat[cell] = win_c;
-            lose_mat[cell] = lose_c;
-            compat_mat[cell] = compat_c;
+            win_mat[cell] = win_c as f32;
+            lose_mat[cell] = lose_c as f32;
+            compat_mat[cell] = compat_c as f32;
         }
     }
 
@@ -534,14 +534,10 @@ fn eval_hero_exact_avg(
     }
 }
 
-/** Runs exact deterministic vectorized CFR+ on a 5-card River subgame. */
+/** Runs exact deterministic vectorized PCFR+ on a 5-card River subgame. */
 pub(super) fn solve_exact_river(
     iter_ctx: &SubgameIterContext<'_>,
-    opp_prior_bias: Option<(f64, f64)>,
-    opp_profile: Option<OppStreetProfile>,
-    blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
-    effective_iterations: usize,
-    compute_root_evs: bool,
+    params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let ranges = build_river_ranges(
@@ -563,22 +559,23 @@ pub(super) fn solve_exact_river(
     let cfg = TreeBuildCfg {
         my_player: iter_ctx.my_player,
         ranges: &ranges,
-        opp_prior_bias,
-        opp_profile,
-        blueprint_root_opt,
+        opp_prior_bias: params.opp_prior_bias,
+        opp_profile: params.opp_profile,
+        blueprint_root_opt: params.blueprint_root_opt,
     };
     let mut nodes = Vec::with_capacity(128);
     let mut arena = ExactTreeArena::with_capacity(16_384, 2_048, 0);
     build_river_node(&mut nodes, &mut arena, &root_game, None, &cfg);
 
-    let has_opp_lock = opp_prior_bias.is_some() || opp_profile.is_some();
+    let has_opp_lock = params.opp_prior_bias.is_some() || params.opp_profile.is_some();
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        num_iters: (effective_iterations / 4).clamp(64, 200),
-        compute_root_evs,
+        use_safe_gadget: params.safe_gadget,
+        num_iters: (params.effective_iterations / 4).clamp(64, 220),
+        compute_root_evs: params.compute_root_evs,
     };
     run_exact_cfr_driver(
         &mut nodes,

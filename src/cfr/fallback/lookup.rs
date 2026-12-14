@@ -29,6 +29,108 @@ pub fn lookup_strategy_hierarchical<'a, V>(
     lookup_strategy_hierarchical_owned(get_fn, hole, board, round, history)
 }
 
+#[inline]
+fn try_lookup_with_texture<V>(
+    get_fn: &impl Fn(&str) -> Option<V>,
+    key: &str,
+    tex_opt: Option<char>,
+) -> Option<V> {
+    if let Some(tex) = tex_opt {
+        let tk = append_texture_to_key(key, tex);
+        if let Some(v) = get_fn(&tk) {
+            return Some(v);
+        }
+    }
+    get_fn(key)
+}
+
+fn lookup_adjacent_postflop_buckets<V>(
+    get_fn: &impl Fn(&str) -> Option<V>,
+    tex_opt: Option<char>,
+    hole: [Card; 2],
+    b_base: u8,
+    round: u8,
+    history: &(impl HistoryActions + ?Sized),
+) -> Option<V> {
+    let bucket = i32::from(b_base);
+    for delta in [1i32, -1, 2, -2] {
+        let nb = bucket + delta;
+        if (0..NUM_EQUITY_BUCKETS as i32).contains(&nb) {
+            let adj_rich = get_holdem_infoset_key_rich_with_bucket(&hole, nb as u8, round, history);
+            if let Some(v) = try_lookup_with_texture(get_fn, &adj_rich, tex_opt) {
+                return Some(v);
+            }
+            let adj_exact = get_holdem_infoset_key_with_bucket(&hole, nb as u8, round, history);
+            if let Some(v) = try_lookup_with_texture(get_fn, &adj_exact, tex_opt) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn lookup_canonical_postflop_prefixes<V>(
+    get_fn: &impl Fn(&str) -> Option<V>,
+    tex_opt: Option<char>,
+    base: &str,
+    round: u8,
+) -> Option<V> {
+    if round == ROUND_TURN {
+        for pref in ["P:rc|F:cc|", "P:rc|F:rc|", "P:cc|F:cc|"] {
+            let k = format!("{pref}{base}");
+            if let Some(v) = try_lookup_with_texture(get_fn, &k, tex_opt) {
+                return Some(v);
+            }
+        }
+    }
+    let rc_key = format!("P:rc|{base}");
+    if let Some(v) = try_lookup_with_texture(get_fn, &rc_key, tex_opt) {
+        return Some(v);
+    }
+    let cc_key = format!("P:cc|{base}");
+    try_lookup_with_texture(get_fn, &cc_key, tex_opt)
+}
+
+fn lookup_truncated_postflop_history<V>(
+    get_fn: &impl Fn(&str) -> Option<V>,
+    tex_opt: Option<char>,
+    base: &str,
+    round: u8,
+) -> Option<V> {
+    let slash_idx = base.find('/')?;
+    let street_prefix = &base[..slash_idx];
+    let acts = &base[slash_idx + 1..];
+    let orig_facing_bet = acts.chars().last().is_some_and(|c| c != 'c');
+    let mut end = acts.len();
+    while end >= 2 {
+        end -= 2;
+        let sub_acts = &acts[..end];
+        let sub_facing_bet = sub_acts.chars().last().is_some_and(|c| c != 'c');
+        if orig_facing_bet != sub_facing_bet {
+            continue;
+        }
+        let truncated_exact = format!("{street_prefix}/{sub_acts}");
+        if round == ROUND_TURN {
+            let t_rc_f_c = format!("P:rc|F:cc|{truncated_exact}");
+            if let Some(v) = try_lookup_with_texture(get_fn, &t_rc_f_c, tex_opt) {
+                return Some(v);
+            }
+        }
+        let t_rc = format!("P:rc|{truncated_exact}");
+        if let Some(v) = try_lookup_with_texture(get_fn, &t_rc, tex_opt) {
+            return Some(v);
+        }
+        let t_cc = format!("P:cc|{truncated_exact}");
+        if let Some(v) = try_lookup_with_texture(get_fn, &t_cc, tex_opt) {
+            return Some(v);
+        }
+        if let Some(v) = try_lookup_with_texture(get_fn, &truncated_exact, tex_opt) {
+            return Some(v);
+        }
+    }
+    None
+}
+
 pub fn lookup_strategy_hierarchical_owned<V>(
     get_fn: impl Fn(&str) -> Option<V>,
     hole: &[Card; 2],
@@ -43,23 +145,14 @@ pub fn lookup_strategy_hierarchical_owned<V>(
     } else {
         None
     };
-    let try_get = |k: &str| -> Option<V> {
-        if let Some(tex) = tex_opt {
-            let tk = append_texture_to_key(k, tex);
-            if let Some(v) = get_fn(&tk) {
-                return Some(v);
-            }
-        }
-        get_fn(k)
-    };
 
     if round < ROUND_FLOP {
         let rich_key = get_holdem_infoset_key_rich(hole, board, round, history);
-        if let Some(v) = try_get(&rich_key) {
+        if let Some(v) = try_lookup_with_texture(&get_fn, &rich_key, tex_opt) {
             return Some(v);
         }
         let exact_key = get_holdem_infoset_key(hole, board, round, history);
-        return try_get(&exact_key);
+        return try_lookup_with_texture(&get_fn, &exact_key, tex_opt);
     }
 
     let b_base = postflop_equity_bucket(hole, board) as u8;
@@ -67,116 +160,50 @@ pub fn lookup_strategy_hierarchical_owned<V>(
 
     if b_ext != b_base {
         let rich_ext = get_holdem_infoset_key_rich_with_bucket(hole, b_ext, round, history);
-        if let Some(v) = try_get(&rich_ext) {
+        if let Some(v) = try_lookup_with_texture(&get_fn, &rich_ext, tex_opt) {
             return Some(v);
         }
     }
     let rich_base = get_holdem_infoset_key_rich_with_bucket(hole, b_base, round, history);
-    if let Some(v) = try_get(&rich_base) {
+    if let Some(v) = try_lookup_with_texture(&get_fn, &rich_base, tex_opt) {
         return Some(v);
-    }
-
-    if b_ext != b_base {
-        let exact_ext = get_holdem_infoset_key_with_bucket(hole, b_ext, round, history);
-        if let Some(v) = try_get(&exact_ext) {
-            return Some(v);
-        }
-    }
-    let exact_base = get_holdem_infoset_key_with_bucket(hole, b_base, round, history);
-    if let Some(v) = try_get(&exact_base) {
-        return Some(v);
-    }
-
-    let bucket = i32::from(b_base);
-    for delta in [1i32, -1, 2, -2] {
-        let nb = bucket + delta;
-        if (0..NUM_EQUITY_BUCKETS as i32).contains(&nb) {
-            let adj_rich = get_holdem_infoset_key_rich_with_bucket(hole, nb as u8, round, history);
-            if let Some(v) = try_get(&adj_rich) {
-                return Some(v);
-            }
-            let adj_exact = get_holdem_infoset_key_with_bucket(hole, nb as u8, round, history);
-            if let Some(v) = try_get(&adj_exact) {
-                return Some(v);
-            }
-        }
     }
 
     let exact_ext_key = if b_ext != b_base {
-        Some(get_holdem_infoset_key_with_bucket(
-            hole, b_ext, round, history,
-        ))
+        let k = get_holdem_infoset_key_with_bucket(hole, b_ext, round, history);
+        if let Some(v) = try_lookup_with_texture(&get_fn, &k, tex_opt) {
+            return Some(v);
+        }
+        Some(k)
     } else {
         None
     };
-    let try_canonical = |base: &str| -> Option<V> {
-        if round == ROUND_TURN {
-            for pref in ["P:rc|F:cc|", "P:rc|F:rc|", "P:cc|F:cc|"] {
-                let k = format!("{pref}{base}");
-                if let Some(v) = try_get(&k) {
-                    return Some(v);
-                }
-            }
-        }
-        let rc_key = format!("P:rc|{base}");
-        if let Some(v) = try_get(&rc_key) {
-            return Some(v);
-        }
-        let cc_key = format!("P:cc|{base}");
-        if let Some(v) = try_get(&cc_key) {
-            return Some(v);
-        }
-        None
-    };
-    if let Some(ref ek_ext) = exact_ext_key
-        && let Some(v) = try_canonical(ek_ext)
-    {
-        return Some(v);
-    }
-    if let Some(v) = try_canonical(&exact_base) {
+    let exact_base = get_holdem_infoset_key_with_bucket(hole, b_base, round, history);
+    if let Some(v) = try_lookup_with_texture(&get_fn, &exact_base, tex_opt) {
         return Some(v);
     }
 
-    let try_truncated = |base: &str| -> Option<V> {
-        let slash_idx = base.find('/')?;
-        let street_prefix = &base[..slash_idx];
-        let acts = &base[slash_idx + 1..];
-        let orig_facing_bet = acts.chars().last().is_some_and(|c| c != 'c');
-        let mut end = acts.len();
-        while end >= 2 {
-            end -= 2;
-            let sub_acts = &acts[..end];
-            let sub_facing_bet = sub_acts.chars().last().is_some_and(|c| c != 'c');
-            if orig_facing_bet != sub_facing_bet {
-                continue;
-            }
-            let truncated_exact = format!("{street_prefix}/{sub_acts}");
-            if round == ROUND_TURN {
-                let t_rc_f_c = format!("P:rc|F:cc|{truncated_exact}");
-                if let Some(v) = try_get(&t_rc_f_c) {
-                    return Some(v);
-                }
-            }
-            let t_rc = format!("P:rc|{truncated_exact}");
-            if let Some(v) = try_get(&t_rc) {
-                return Some(v);
-            }
-            let t_cc = format!("P:cc|{truncated_exact}");
-            if let Some(v) = try_get(&t_cc) {
-                return Some(v);
-            }
-            if let Some(v) = try_get(&truncated_exact) {
-                return Some(v);
-            }
-        }
-        None
-    };
-    if let Some(ref ek_ext) = exact_ext_key
-        && let Some(v) = try_truncated(ek_ext)
+    if let Some(v) =
+        lookup_adjacent_postflop_buckets(&get_fn, tex_opt, *hole, b_base, round, history)
     {
         return Some(v);
     }
-    try_truncated(&exact_base)
+
+    if let Some(ref ek_ext) = exact_ext_key
+        && let Some(v) = lookup_canonical_postflop_prefixes(&get_fn, tex_opt, ek_ext, round)
+    {
+        return Some(v);
+    }
+    if let Some(v) = lookup_canonical_postflop_prefixes(&get_fn, tex_opt, &exact_base, round) {
+        return Some(v);
+    }
+
+    if let Some(ref ek_ext) = exact_ext_key
+        && let Some(v) = lookup_truncated_postflop_history(&get_fn, tex_opt, ek_ext, round)
+    {
+        return Some(v);
+    }
+    lookup_truncated_postflop_history(&get_fn, tex_opt, &exact_base, round)
 }
 
 /** Stack-aware hierarchical lookup for unified single-file multi-stack models:

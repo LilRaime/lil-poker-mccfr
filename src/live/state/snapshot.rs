@@ -35,6 +35,9 @@ pub struct LiveSnapshot {
     pub seat_position: u8,
     pub opp_name: String,
     pub action_seq_key: String,
+    pub table_stacks: Vec<i32>,
+    pub hero_stack_idx: Option<usize>,
+    pub opp_stack_idx: Option<usize>,
 }
 
 #[derive(Default)]
@@ -55,6 +58,9 @@ struct TablePlayersSummary {
     total_opps: usize,
     opp_bets: Vec<i32>,
     nonzero_bets: Vec<i32>,
+    table_stacks: Vec<i32>,
+    hero_stack_idx: Option<usize>,
+    opp_stack_idx: Option<usize>,
 }
 
 /** Dynamically derive legal action tokens when server does not provide `legal_actions` */
@@ -105,12 +111,21 @@ fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary 
             sum.bb_posted_bet = p_bet;
         }
         let p_chips = extract_player_chips(p);
+        let p_stack_total = p_chips.unwrap_or(0).max(0).saturating_add(p_bet.max(0));
+        let p_stack_idx = if p_stack_total > 0 {
+            let idx = sum.table_stacks.len();
+            sum.table_stacks.push(p_stack_total);
+            Some(idx)
+        } else {
+            None
+        };
 
         if p_id.eq_ignore_ascii_case(player_id) {
             sum.my_bet = p_bet;
             sum.my_chips = p_chips.unwrap_or(0);
             sum.my_is_sb = is_sb;
             sum.my_is_bb = is_bb;
+            sum.hero_stack_idx = p_stack_idx;
         } else {
             sum.total_opps += 1;
             sum.opp_bets.push(p_bet);
@@ -133,6 +148,7 @@ fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary 
                 sum.opp_chips = p_chips;
                 sum.opp_is_sb = is_sb;
                 sum.opp_name = extract_player_profile_key(p, p_id).to_string();
+                sum.opp_stack_idx = p_stack_idx;
             }
         }
     }
@@ -434,5 +450,8 @@ pub fn parse_live_state_with_hint(
         seat_position,
         opp_name: sum.opp_name,
         action_seq_key,
+        table_stacks: sum.table_stacks,
+        hero_stack_idx: sum.hero_stack_idx,
+        opp_stack_idx: sum.opp_stack_idx,
     })
 }

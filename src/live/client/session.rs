@@ -247,11 +247,14 @@ impl LiveSession {
         let engine_contributions = turn.engine_contributions;
         let raises_this_round = turn.raises_this_round;
         let eff_chips = turn.eff_chips;
+        let active_opp_trackers_owned = turn.active_opp_trackers.clone();
+        let icm_bubble_factor = turn.icm_bubble_factor;
         let mut ctx_opt = params
             .with_subgame_ctx
             .then(|| self.controller.take_subgame_ctx());
 
         let res = tokio::task::spawn_blocking(move || {
+            let active_opp_refs: Vec<&OpponentTracker> = active_opp_trackers_owned.iter().collect();
             let (act, amt, trace) = decide_action_traced(
                 &LiveDecisionRequest {
                     hole,
@@ -273,6 +276,8 @@ impl LiveSession {
                     active_bet_blend,
                     strategy_index: Some(&index_clone),
                     solver: solver_opt.as_deref(),
+                    active_opp_trackers: &active_opp_refs,
+                    icm_bubble_factor,
                 },
                 &strat_clone,
                 &tracker_clone,

@@ -185,6 +185,35 @@ pub struct HoldemMCCFRSolver {
     pub global_iterations: AtomicU64,
 }
 
+#[derive(Clone, Copy)]
+struct IterWeightSchedule {
+    is_dcfr: bool,
+    warmup: u64,
+    train_iters_after_warmup: f64,
+    strategy_delay_end: u64,
+    strat_interval: u64,
+}
+
+struct TrainProgressStats {
+    done: u64,
+    iterations: u64,
+    width: usize,
+    batch_count: u64,
+    train_start: std::time::Instant,
+    batch_start: std::time::Instant,
+}
+
+fn format_duration_secs(s: f64) -> String {
+    let secs = s as u64;
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m{:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
 impl Default for HoldemMCCFRSolver {
     fn default() -> Self {
         Self::new()
@@ -330,9 +359,13 @@ impl HoldemMCCFRSolver {
         let mut last_discount_epoch = base_iters / dcfr_epoch;
         let train_start = std::time::Instant::now();
         let warmup = (total_target / 20).clamp(1_000, 500_000);
-        let train_iters_after_warmup = (total_target.saturating_sub(warmup).max(1)) as f64;
-        let strategy_delay_end = ((total_target as f64) * self.strategy_delay_frac).round() as u64;
-        let strat_interval = self.strat_interval.clamp(1, 64);
+        let schedule = IterWeightSchedule {
+            is_dcfr,
+            warmup,
+            train_iters_after_warmup: (total_target.saturating_sub(warmup).max(1)) as f64,
+            strategy_delay_end: ((total_target as f64) * self.strategy_delay_frac).round() as u64,
+            strat_interval: self.strat_interval.clamp(1, 64),
+        };
         let run_seed_base = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0xcafe_babe_dead_beef, |d| d.as_nanos() as u64);
@@ -359,36 +392,7 @@ impl HoldemMCCFRSolver {
                     let mut g_idx = start_global;
                     while g_idx < end_global {
                         let deal_pair_idx = g_idx / 2;
-                        let ep_stack = if self.extended_abstraction {
-                            if repair_short_only {
-                                match deal_pair_idx % 3 {
-                                    0 => BIG_BLIND * 15,
-                                    1 => BIG_BLIND * 25,
-                                    _ => BIG_BLIND * 45,
-                                }
-                            } else {
-                                match deal_pair_idx % 20 {
-                                    0..=2 => BIG_BLIND * 15,
-                                    3..=6 => BIG_BLIND * 25,
-                                    7..=11 => BIG_BLIND * 45,
-                                    _ => STACK_SIZE,
-                                }
-                            }
-                        } else if repair_short_only {
-                            match deal_pair_idx % 2 {
-                                0 => BIG_BLIND * 15,
-                                _ => BIG_BLIND * 30,
-                            }
-                        } else if self.multi_stack {
-                            match deal_pair_idx % 4 {
-                                0 => BIG_BLIND * 15,
-                                1 => BIG_BLIND * 30,
-                                _ => STACK_SIZE,
-                            }
-                        } else {
-                            self.stack_size
-                        };
-
+                        let ep_stack = self.select_episode_stack(deal_pair_idx, repair_short_only);
                         let (hole, runout) = deal_9_cards(&mut rng);
                         let ep = EpisodeCtx::new_with_mode(
                             hole,
@@ -397,57 +401,34 @@ impl HoldemMCCFRSolver {
                             self.extended_abstraction,
                         );
                         let root = TrainState::new_hand(ep.stack_size);
-                        let accum_strat =
-                            Self::should_accumulate_strategy(deal_pair_idx, strat_interval);
+                        let accum_strat = Self::should_accumulate_strategy(
+                            deal_pair_idx,
+                            schedule.strat_interval,
+                        );
 
                         if (g_idx & 1) == 0 && g_idx + 1 < end_global {
                             for p in 0..2usize {
-                                let cur_g = g_idx + p as u64;
-                                let base_w = Self::iter_weight(
-                                    is_dcfr,
-                                    cur_g,
-                                    warmup,
-                                    train_iters_after_warmup,
-                                    strategy_delay_end,
+                                self.run_traversal_step(
+                                    &root,
+                                    &ep,
+                                    (p, g_idx + p as u64, accum_strat),
+                                    schedule,
+                                    hot_batch,
+                                    &mut rng,
                                 );
-                                let weight = if accum_strat && base_w > 0.0 {
-                                    base_w * (strat_interval as f64)
-                                } else {
-                                    0.0
-                                };
-                                let allow_prune =
-                                    self.pruning && cur_g >= warmup && rng.random::<f64>() < 0.95;
-                                let params = TraversalParams {
-                                    updating_player: p,
-                                    weight,
-                                    allow_prune,
-                                };
-                                self.traverse_fast(&root, &ep, params, hot_batch, &mut rng);
                             }
                             g_idx += 2;
                             local_eps += 2;
                         } else {
                             let p = (g_idx & 1) as usize;
-                            let base_w = Self::iter_weight(
-                                is_dcfr,
-                                g_idx,
-                                warmup,
-                                train_iters_after_warmup,
-                                strategy_delay_end,
+                            self.run_traversal_step(
+                                &root,
+                                &ep,
+                                (p, g_idx, accum_strat),
+                                schedule,
+                                hot_batch,
+                                &mut rng,
                             );
-                            let weight = if accum_strat && base_w > 0.0 {
-                                base_w * (strat_interval as f64)
-                            } else {
-                                0.0
-                            };
-                            let allow_prune =
-                                self.pruning && g_idx >= warmup && rng.random::<f64>() < 0.95;
-                            let params = TraversalParams {
-                                updating_player: p,
-                                weight,
-                                allow_prune,
-                            };
-                            self.traverse_fast(&root, &ep, params, hot_batch, &mut rng);
                             g_idx += 1;
                             local_eps += 1;
                         }
@@ -471,42 +452,19 @@ impl HoldemMCCFRSolver {
                 || (base_iters == 0 && done == iterations && last_discount_epoch == 0);
             if is_dcfr && should_discount {
                 last_discount_epoch = cur_epoch.max(1);
-                let epoch = last_discount_epoch as f64;
-                let e_alpha = epoch.powf(1.5);
-                let pos_disc = e_alpha / (e_alpha + 1.0);
-                let neg_disc = (epoch / (epoch + 1.0)).max(self.dcfr_neg_floor);
-                let strat_disc = (epoch / (epoch + 1.0)).powi(2);
-                self.table
-                    .discount_all(pos_disc, neg_disc, strat_disc, repair_short_only);
+                self.apply_dcfr_epoch_discount(last_discount_epoch, repair_short_only);
             }
 
             if log_every > 0 && (done - last_log >= log_every || done == iterations) {
                 last_log = done;
-                let elapsed = train_start.elapsed().as_secs_f64();
-                let batch_secs = batch_start.elapsed().as_secs_f64().max(1e-9);
-                let iter_per_s = batch_count as f64 / batch_secs;
-                let remaining = iterations - done;
-                let eta_secs = remaining as f64 / iter_per_s;
-                let pct = done as f64 / iterations as f64 * 100.0;
-
-                let fmt_secs = |s: f64| -> String {
-                    let s = s as u64;
-                    if s < 60 {
-                        format!("{s}s")
-                    } else if s < 3600 {
-                        format!("{}m{:02}s", s / 60, s % 60)
-                    } else {
-                        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
-                    }
-                };
-
-                eprintln!(
-                    "  [{done:>width$}/{iterations} | {pct:5.1}%]  infosets={:>7}  speed={:.0}k/s  elapsed={}  eta={}",
-                    self.table.len(),
-                    iter_per_s / 1000.0,
-                    fmt_secs(elapsed),
-                    fmt_secs(eta_secs),
-                );
+                self.log_training_progress(&TrainProgressStats {
+                    done,
+                    iterations,
+                    width,
+                    batch_count,
+                    train_start,
+                    batch_start,
+                });
             }
 
             if checkpoint_every > 0
@@ -517,6 +475,101 @@ impl HoldemMCCFRSolver {
                 on_checkpoint(done, self);
             }
         }
+    }
+
+    #[inline(always)]
+    fn select_episode_stack(&self, deal_pair_idx: u64, repair_short_only: bool) -> i32 {
+        if self.extended_abstraction {
+            if repair_short_only {
+                match deal_pair_idx % 3 {
+                    0 => BIG_BLIND * 15,
+                    1 => BIG_BLIND * 25,
+                    _ => BIG_BLIND * 45,
+                }
+            } else {
+                match deal_pair_idx % 20 {
+                    0..=2 => BIG_BLIND * 15,
+                    3..=6 => BIG_BLIND * 25,
+                    7..=11 => BIG_BLIND * 45,
+                    _ => STACK_SIZE,
+                }
+            }
+        } else if repair_short_only {
+            match deal_pair_idx % 2 {
+                0 => BIG_BLIND * 15,
+                _ => BIG_BLIND * 30,
+            }
+        } else if self.multi_stack {
+            match deal_pair_idx % 4 {
+                0 => BIG_BLIND * 15,
+                1 => BIG_BLIND * 30,
+                _ => STACK_SIZE,
+            }
+        } else {
+            self.stack_size
+        }
+    }
+
+    #[inline(always)]
+    fn run_traversal_step(
+        &self,
+        root: &TrainState,
+        ep: &EpisodeCtx,
+        step: (usize, u64, bool),
+        schedule: IterWeightSchedule,
+        hot_batch: &mut HotBatchBuffer,
+        rng: &mut SmallRng,
+    ) {
+        let (updating_player, global_idx, accum_strat) = step;
+        let base_w = Self::iter_weight(
+            schedule.is_dcfr,
+            global_idx,
+            schedule.warmup,
+            schedule.train_iters_after_warmup,
+            schedule.strategy_delay_end,
+        );
+        let weight = if accum_strat && base_w > 0.0 {
+            base_w * (schedule.strat_interval as f64)
+        } else {
+            0.0
+        };
+        let allow_prune =
+            self.pruning && global_idx >= schedule.warmup && rng.random::<f64>() < 0.95;
+        let params = TraversalParams {
+            updating_player,
+            weight,
+            allow_prune,
+        };
+        self.traverse_fast(root, ep, params, hot_batch, rng);
+    }
+
+    fn apply_dcfr_epoch_discount(&self, epoch: u64, repair_short_only: bool) {
+        let ep_f = epoch as f64;
+        let e_alpha = ep_f.powf(1.5);
+        let pos_disc = e_alpha / (e_alpha + 1.0);
+        let neg_disc = (ep_f / (ep_f + 1.0)).max(self.dcfr_neg_floor);
+        let strat_disc = (ep_f / (ep_f + 1.0)).powi(2);
+        self.table
+            .discount_all(pos_disc, neg_disc, strat_disc, repair_short_only);
+    }
+
+    fn log_training_progress(&self, stats: &TrainProgressStats) {
+        let elapsed = stats.train_start.elapsed().as_secs_f64();
+        let batch_secs = stats.batch_start.elapsed().as_secs_f64().max(1e-9);
+        let iter_per_s = stats.batch_count as f64 / batch_secs;
+        let remaining = stats.iterations - stats.done;
+        let eta_secs = remaining as f64 / iter_per_s;
+        let pct = stats.done as f64 / stats.iterations as f64 * 100.0;
+        let width = stats.width;
+        let done = stats.done;
+        let iterations = stats.iterations;
+        eprintln!(
+            "  [{done:>width$}/{iterations} | {pct:5.1}%]  infosets={:>7}  speed={:.0}k/s  elapsed={}  eta={}",
+            self.table.len(),
+            iter_per_s / 1000.0,
+            format_duration_secs(elapsed),
+            format_duration_secs(eta_secs),
+        );
     }
 
     /** Computes the strategy-accumulation weight for iteration `global_idx`. */

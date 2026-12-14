@@ -2,7 +2,7 @@ use super::ReachContext;
 use crate::{
     cfr::abstraction::detect_draws,
     game::{
-        config::{ALL_IN, RAISE_HALF_POT, ROUND_RIVER, ROUND_TURN},
+        config::{ALL_IN, RAISE_HALF_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
         holdem::{Card, Rank, evaluate_7cards},
     },
 };
@@ -56,6 +56,35 @@ fn scaled_value_raise_weight(sizing: u8, ctx: &ReachContext) -> f64 {
     }
 }
 
+#[inline]
+fn apply_active_bet_ratio_refinement(
+    weight: f64,
+    cat: u64,
+    discrete_sizing: u8,
+    is_active_street: bool,
+    ctx: &ReachContext,
+) -> f64 {
+    let Some(ratio) = ctx.facing_bet_pot_ratio else {
+        return weight;
+    };
+    if !is_active_street {
+        return weight;
+    }
+    if ratio >= 1.45 {
+        if cat >= 2 {
+            (weight * 1.12).min(1.35)
+        } else if cat == 1 && discrete_sizing != ALL_IN {
+            weight * 0.72
+        } else {
+            weight
+        }
+    } else if ratio <= 0.35 && cat == 1 {
+        (weight * 1.15).min(0.95)
+    } else {
+        weight
+    }
+}
+
 /** 2. Flop Bayesian Likelihood Update (active on Flop once opponent acts, and on Turn/River) */
 pub(super) fn flop_likelihood(
     cand: [Card; 2],
@@ -72,7 +101,7 @@ pub(super) fn flop_likelihood(
 
     if ctx.opp_raised_flop {
         /* Bet-size aware Flop likelihood: larger sizing polarizes range toward 2P+ and combo draws */
-        if f_cat >= 2 {
+        let w = if f_cat >= 2 {
             scaled_value_raise_weight(ctx.max_opp_raise_flop, ctx) /* Two pair+ */
         } else if f_cat == 1 {
             let base = match ctx.max_opp_raise_flop {
@@ -96,7 +125,14 @@ pub(super) fn flop_likelihood(
                 _ => 0.08,
             };
             scaled_air_raise_weight(base, ctx.max_opp_raise_flop, ctx)
-        }
+        };
+        apply_active_bet_ratio_refinement(
+            w,
+            f_cat,
+            ctx.max_opp_raise_flop,
+            round == ROUND_FLOP,
+            ctx,
+        )
     } else if ctx.opp_called_flop {
         /* Opponent check-called on flop: mostly draws, middle pairs, floaters */
         if f_cat >= 3 {
@@ -133,7 +169,7 @@ pub(super) fn turn_likelihood(
 
     if ctx.opp_raised_turn {
         /* Bet-size aware Turn barrel likelihood */
-        if t_cat >= 2 {
+        let w = if t_cat >= 2 {
             scaled_value_raise_weight(ctx.max_opp_raise_turn, ctx)
         } else if t_cat == 1 {
             let base = match ctx.max_opp_raise_turn {
@@ -155,7 +191,14 @@ pub(super) fn turn_likelihood(
                 _ => 0.05,
             };
             scaled_air_raise_weight(base, ctx.max_opp_raise_turn, ctx)
-        }
+        };
+        apply_active_bet_ratio_refinement(
+            w,
+            t_cat,
+            ctx.max_opp_raise_turn,
+            round == ROUND_TURN,
+            ctx,
+        )
     } else if ctx.opp_called_turn {
         if t_cat >= 2 {
             if ctx.monotone_suit.is_some() && t_cat >= 5 {
@@ -188,7 +231,7 @@ pub(super) fn river_likelihood(
         return 1.0;
     }
     let r_cat = effective_category(cand, &board[..5], ctx.river_board_paired);
-    if r_cat >= 2 {
+    let w = if r_cat >= 2 {
         scaled_value_raise_weight(ctx.max_opp_raise_river, ctx)
     } else if r_cat == 1 {
         let base = match ctx.max_opp_raise_river {
@@ -204,7 +247,8 @@ pub(super) fn river_likelihood(
             _ => 0.08,
         };
         scaled_air_raise_weight(base, ctx.max_opp_raise_river, ctx)
-    }
+    };
+    apply_active_bet_ratio_refinement(w, r_cat, ctx.max_opp_raise_river, true, ctx)
 }
 
 /** 4. Monotone Texture Blocker Adjustment */

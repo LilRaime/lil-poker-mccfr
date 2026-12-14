@@ -6,7 +6,7 @@ use super::helpers::{
     action_idx, drain_action_frac, drain_where_to, first_action_idx, zero_and_sum,
 };
 use crate::{
-    cfr::abstraction::{nash_open_push_max_bb, preflop_strength_tier},
+    cfr::abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
     game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
 };
 
@@ -42,12 +42,13 @@ impl OpponentTracker {
         let steal_max_call = ctx.bb / 2;
         let pf_tier_now = preflop_strength_tier(ctx.bucket);
 
+        let pf = ctx.preflop_hand;
         if (10..=19).contains(&ctx.eff_stack_bb)
             && ctx.to_call > 0
             && ctx.to_call <= steal_max_call
             && ctx.profile.is_hyper_aggressor
             && pf_tier_now <= 5
-            && ctx.bucket >= 4
+            && ctx.bucket >= PreflopHand::TT
             && nash_open_push_max_bb(ctx.bucket, ctx.active_opponents) + 2 >= ctx.eff_stack_bb
             && self.is_guard_enabled(GuardId::PfButtonSteal)
         {
@@ -65,7 +66,7 @@ impl OpponentTracker {
             && ctx.to_call <= steal_max_call
             && ctx.profile.is_hyper_aggressor
             && pf_tier_now == 1
-            && ctx.bucket <= 1
+            && pf.is_aa_or_kk()
             && self.is_guard_enabled(GuardId::PfSbAggressorTrap)
         {
             Self::apply_sb_aggressor_limp_trap(probs, ctx, reasons);
@@ -107,9 +108,9 @@ impl OpponentTracker {
                 && (pf_tier_now <= 3
                     || (self.sb_total_hands >= 6
                         && self.sb_pfr_ratio() >= 0.65
-                        && ((pf_tier_now == 4 && ctx.bucket <= 55)
-                            || (21..=24).contains(&ctx.bucket)
-                            || matches!(ctx.bucket, 46 | 55 | 63 | 70 | 76))))
+                        && ((pf_tier_now == 4 && ctx.bucket <= PreflopHand::T9S)
+                            || pf.is_suited_wheel_ace()
+                            || pf.is_bb_3bet_suited_connector())))
                 && self.is_guard_enabled(GuardId::PfButtonSteal)
             {
                 self.apply_hu_linear_bb_3bet(probs, ctx, reasons);
@@ -210,7 +211,7 @@ impl OpponentTracker {
                 probs[c_i] -= shifted;
             }
             if (10..=19).contains(&ctx.eff_stack_bb)
-                && ctx.bucket >= 4
+                && ctx.bucket >= PreflopHand::TT
                 && nash_open_push_max_bb(ctx.bucket, ctx.active_opponents) >= ctx.eff_stack_bb
                 && let Some(ai_i) = action_idx(ctx.legal_actions, ALL_IN)
             {
@@ -223,8 +224,7 @@ impl OpponentTracker {
                 && ctx.profile.is_frequent_sb_limper
                 && ctx.eff_stack_bb > 12
                 && pf_tier_now == 6
-                && (ctx.bucket <= 117
-                    || matches!(ctx.bucket, 125 | 134 | 141 | 148 | 154 | 159 | 163));
+                && ctx.preflop_hand.is_limp_punish_candidate();
             let limp_shift = if pf_tier_now <= 3 {
                 0.55
             } else if pf_tier_now <= 5 && ctx.profile.is_frequent_sb_limper {

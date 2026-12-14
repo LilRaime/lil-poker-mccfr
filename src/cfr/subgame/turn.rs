@@ -13,34 +13,28 @@ use super::exact_cfr::{
     traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveResult, OppComboTotals, RangeBucket, ScoredCardCombo,
-    build_clustered_street_ranges, build_exact_root_game, card_id, filter_street_tree_actions_buf,
-    normalize_weighted_equity_mats, pairwise_sorted_win_lose_compat_with_totals,
-    push_decision_node_tables, select_stratified_cards,
+    ClusteredStreetRanges, EquitySumMats, EvalBucketGrid, ExactSolveParams, ExactSolveResult,
+    OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
+    StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
+    accum_valid_runout_into_sums, build_clustered_street_ranges, build_exact_root_game,
+    build_street_posterior_from_paths, collect_street_decision_transitions,
+    compute_runout_equity_mats, eval_bucket_combos_excluding, eval_chance_branches_avg,
+    prepare_street_decision_node, select_stratified_cards,
 };
-use super::reach::OpponentReachDistribution;
+use super::reach::{OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior};
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
     cfr::abstraction::postflop_equity_bucket_with_score,
     game::{
-        config::{FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, ROUND_RIVER, ROUND_TURN},
-        holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame, evaluate_7cards},
+        config::{FOLD, HOLDEM_NUM_ACTIONS, ROUND_RIVER, ROUND_TURN},
+        holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame},
     },
 };
+use rayon::prelude::*;
 
-const MAX_TURN_BUCKETS: usize = 12;
-const MAX_STRATIFIED_RIVERS: usize = 6;
+const MAX_TURN_BUCKETS: usize = 14;
+const MAX_STRATIFIED_RIVERS: usize = 8;
 const TURN_BOARD_CARDS: usize = 4;
-
-struct RiverMatrix {
-    card: Card,
-    prob: f64,
-    win_mat: Vec<f64>,
-    lose_mat: Vec<f64>,
-    compat_mat: Vec<f64>,
-    hero_base: Vec<u8>,
-    opp_base: Vec<u8>,
-}
 
 struct TurnRanges {
     hero_buckets: Vec<RangeBucket>,
@@ -49,10 +43,10 @@ struct TurnRanges {
     opp_bases: Vec<u8>,
     hero_reach_init: Vec<f64>,
     opp_reach_init: Vec<f64>,
-    allin_win_mat: Vec<f64>,
-    allin_lose_mat: Vec<f64>,
-    allin_compat_mat: Vec<f64>,
-    rivers: Vec<RiverMatrix>,
+    allin_win_mat: Vec<f32>,
+    allin_lose_mat: Vec<f32>,
+    allin_compat_mat: Vec<f32>,
+    rivers: Vec<RunoutBranchMatrix>,
 }
 
 enum TurnNode {
@@ -89,43 +83,66 @@ impl ExactDecisionNode for TurnNode {
     }
 }
 
-fn eval_bucket_for_river(
-    bucket: &RangeBucket,
-    board_5: &[Card; NUM_COMMUNITY_CARDS],
+fn compute_turn_river_branch(
+    clustered: &ClusteredStreetRanges,
+    board_4: [Card; TURN_BOARD_CARDS],
     river_card: Card,
-    out_combos: &mut Vec<ScoredCardCombo>,
-) -> Option<u8> {
-    out_combos.clear();
+    prob: f64,
+) -> (RunoutBranchMatrix, Vec<u8>) {
+    let h_len = clustered.hero_buckets.len();
+    let o_len = clustered.opp_buckets.len();
+    let board_5 = [board_4[0], board_4[1], board_4[2], board_4[3], river_card];
+    let excluded = [river_card];
+    let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
+    let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
+    let mut opp_totals: Vec<OppComboTotals> = Vec::with_capacity(o_len);
+    let mut opp_valid = vec![false; o_len];
+    let mut hero_valid = vec![false; h_len];
+    let mut r_hero_base = vec![0u8; h_len];
+    let mut r_opp_base = vec![0u8; o_len];
 
-    let mut best_w = -1.0f64;
-    let mut best_score = 0u64;
-    let mut best_combo = bucket.combos[0].0;
-    let mut sum_w = 0.0f64;
-
-    for &(combo, w) in &bucket.combos {
-        if combo[0] == river_card || combo[1] == river_card {
-            continue;
+    for (h, hb) in clustered.hero_buckets.iter().enumerate() {
+        if let Some((best_combo, best_score)) =
+            eval_bucket_combos_excluding(hb, &board_5, &excluded, &mut hero_eval[h])
+        {
+            hero_valid[h] = true;
+            r_hero_base[h] =
+                postflop_equity_bucket_with_score(&best_combo, &board_5, best_score) as u8;
         }
-        let score = evaluate_7cards(&combo, board_5);
-        out_combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
-        sum_w += w;
-        if w > best_w {
-            best_w = w;
-            best_score = score;
-            best_combo = combo;
+    }
+    for (o, ob) in clustered.opp_buckets.iter().enumerate() {
+        if let Some((best_combo, best_score)) =
+            eval_bucket_combos_excluding(ob, &board_5, &excluded, &mut opp_eval[o])
+        {
+            opp_valid[o] = true;
+            r_opp_base[o] =
+                postflop_equity_bucket_with_score(&best_combo, &board_5, best_score) as u8;
+            opp_totals.push(OppComboTotals::from_combos(&opp_eval[o]));
+        } else {
+            opp_totals.push(OppComboTotals::from_combos(&[]));
         }
     }
-    if sum_w <= 1e-15 {
-        return None;
-    }
 
-    out_combos.sort_unstable_by_key(|&(score, _, _, _)| score);
-    let inv = 1.0 / sum_w;
-    for c in out_combos.iter_mut() {
-        c.3 *= inv;
-    }
-
-    Some(postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8)
+    let grid = EvalBucketGrid {
+        hero_eval: &hero_eval,
+        hero_valid: &hero_valid,
+        opp_eval: &opp_eval,
+        opp_valid: &opp_valid,
+        opp_totals: &opp_totals,
+    };
+    let (s_win, s_lose, s_compat, s_valid) = compute_runout_equity_mats(&grid);
+    (
+        RunoutBranchMatrix {
+            card: river_card,
+            prob,
+            win_mat: s_win,
+            lose_mat: s_lose,
+            compat_mat: s_compat,
+            hero_base: r_hero_base,
+            opp_base: r_opp_base,
+        },
+        s_valid,
+    )
 }
 
 fn build_turn_ranges(
@@ -133,6 +150,7 @@ fn build_turn_ranges(
     board: &[Card],
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
+    threads: usize,
 ) -> Option<TurnRanges> {
     if board.len() != TURN_BOARD_CARDS {
         return None;
@@ -151,91 +169,31 @@ fn build_turn_ranges(
         return None;
     }
 
-    let h_len = clustered.hero_buckets.len();
-    let o_len = clustered.opp_buckets.len();
-    let mat_len = h_len * o_len;
-    let mut allin_win_sum = vec![0.0f64; mat_len];
-    let mut allin_lose_sum = vec![0.0f64; mat_len];
-    let mut allin_compat_sum = vec![0.0f64; mat_len];
-    let mut allin_w_sum = vec![0.0f64; mat_len];
+    let built: Vec<(RunoutBranchMatrix, Vec<u8>)> = if threads > 1 && selected.len() > 1 {
+        selected
+            .par_iter()
+            .map(|&(river_card, prob)| {
+                compute_turn_river_branch(&clustered, board_4, river_card, prob)
+            })
+            .collect()
+    } else {
+        selected
+            .iter()
+            .map(|&(river_card, prob)| {
+                compute_turn_river_branch(&clustered, board_4, river_card, prob)
+            })
+            .collect()
+    };
 
-    let mut rivers = Vec::with_capacity(selected.len());
-    let mut hero_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); h_len];
-    let mut opp_eval: Vec<Vec<ScoredCardCombo>> = vec![Vec::new(); o_len];
-    let mut opp_totals: Vec<OppComboTotals> = Vec::with_capacity(o_len);
-    let mut opp_valid = vec![false; o_len];
-    let mut hero_valid = vec![false; h_len];
-
-    for &(river_card, prob) in &selected {
-        let board_5 = [board_4[0], board_4[1], board_4[2], board_4[3], river_card];
-
-        let mut r_hero_base = vec![0u8; h_len];
-        let mut r_opp_base = vec![0u8; o_len];
-        opp_totals.clear();
-        for (h, hb) in clustered.hero_buckets.iter().enumerate() {
-            if let Some(b) = eval_bucket_for_river(hb, &board_5, river_card, &mut hero_eval[h]) {
-                hero_valid[h] = true;
-                r_hero_base[h] = b;
-            } else {
-                hero_valid[h] = false;
-            }
-        }
-        for (o, ob) in clustered.opp_buckets.iter().enumerate() {
-            if let Some(b) = eval_bucket_for_river(ob, &board_5, river_card, &mut opp_eval[o]) {
-                opp_valid[o] = true;
-                r_opp_base[o] = b;
-                opp_totals.push(OppComboTotals::from_combos(&opp_eval[o]));
-            } else {
-                opp_valid[o] = false;
-                opp_totals.push(OppComboTotals::from_combos(&[]));
-            }
-        }
-
-        let mut s_win = vec![0.5f64; mat_len];
-        let mut s_lose = vec![0.5f64; mat_len];
-        let mut s_compat = vec![1.0f64; mat_len];
-
-        for h in 0..h_len {
-            if !hero_valid[h] {
-                continue;
-            }
-            for o in 0..o_len {
-                if !opp_valid[o] {
-                    continue;
-                }
-                let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
-                    &hero_eval[h],
-                    &opp_eval[o],
-                    &opp_totals[o],
-                );
-                let cell = h * o_len + o;
-                s_win[cell] = win_c;
-                s_lose[cell] = lose_c;
-                s_compat[cell] = compat_c;
-                allin_win_sum[cell] += prob * win_c;
-                allin_lose_sum[cell] += prob * lose_c;
-                allin_compat_sum[cell] += prob * compat_c;
-                allin_w_sum[cell] += prob;
-            }
-        }
-
-        rivers.push(RiverMatrix {
-            card: river_card,
-            prob,
-            win_mat: s_win,
-            lose_mat: s_lose,
-            compat_mat: s_compat,
-            hero_base: r_hero_base,
-            opp_base: r_opp_base,
-        });
+    let mat_len = clustered.hero_buckets.len() * clustered.opp_buckets.len();
+    let mut allin_sums = EquitySumMats::zeros(mat_len);
+    let mut rivers = Vec::with_capacity(built.len());
+    for (branch, valid) in built {
+        accum_valid_runout_into_sums(branch.prob, &branch, &valid, &mut allin_sums);
+        rivers.push(branch);
     }
 
-    let (allin_win_mat, allin_lose_mat, allin_compat_mat) = normalize_weighted_equity_mats(
-        &allin_win_sum,
-        &allin_lose_sum,
-        &allin_compat_sum,
-        &allin_w_sum,
-    );
+    let (allin_win_mat, allin_lose_mat, allin_compat_mat) = allin_sums.normalize();
 
     Some(TurnRanges {
         hero_buckets: clustered.hero_buckets,
@@ -326,11 +284,30 @@ fn build_turn_node(
     }
 
     let is_root = idx == 0;
-    let cur_p = game.current_player();
-    let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
-    let legal_len =
-        filter_street_tree_actions_buf(game, cur_p, is_root, river_idx.is_some(), &mut legal_buf);
-    if legal_len == 0 {
+    let (h_bases, o_bases) = match river_idx {
+        Some(r_idx) => (
+            cfg.ranges.rivers[r_idx].hero_base.as_slice(),
+            cfg.ranges.rivers[r_idx].opp_base.as_slice(),
+        ),
+        None => (
+            cfg.ranges.hero_bases.as_slice(),
+            cfg.ranges.opp_bases.as_slice(),
+        ),
+    };
+    let Some(prep) = prepare_street_decision_node(
+        arena,
+        game,
+        is_root,
+        river_idx.is_some(),
+        &StreetDecisionPrepCfg {
+            my_player: cfg.my_player,
+            hero_bases: h_bases,
+            opp_bases: o_bases,
+            blueprint_root_opt: cfg.blueprint_root_opt,
+            opp_prior_bias: cfg.opp_prior_bias,
+            opp_profile: cfg.opp_profile,
+        },
+    ) else {
         let node = match river_idx {
             Some(r_idx) => TurnNode::RiverShowdown {
                 river_idx: r_idx,
@@ -344,50 +321,28 @@ fn build_turn_node(
         };
         nodes.push(node);
         return idx;
-    }
-
-    let legal = &legal_buf[..legal_len];
-    let (h_bases, o_bases) = match river_idx {
-        Some(r_idx) => (
-            cfg.ranges.rivers[r_idx].hero_base.as_slice(),
-            cfg.ranges.rivers[r_idx].opp_base.as_slice(),
-        ),
-        None => (
-            cfg.ranges.hero_bases.as_slice(),
-            cfg.ranges.opp_bases.as_slice(),
-        ),
     };
-    let tables = push_decision_node_tables(
-        arena,
-        game,
-        &DecisionNodeInitCfg {
-            cur_p,
-            my_player: cfg.my_player,
-            is_root,
-            legal,
-            hero_bases: h_bases,
-            opp_bases: o_bases,
-            blueprint_root_opt: cfg.blueprint_root_opt,
-            opp_prior_bias: cfg.opp_prior_bias,
-            opp_profile: cfg.opp_profile,
-        },
-    );
 
     nodes.push(TurnNode::Fold {
         river_idx,
         payoffs: [0.0, 0.0],
     });
     let mut children = [0usize; HOLDEM_NUM_ACTIONS];
-    for &a in legal {
+    for &a in &prep.legal_buf[..prep.legal_len] {
         let next_game = game.apply_action(a);
         children[a as usize] = build_turn_node(nodes, arena, &next_game, Some(a), river_idx, cfg);
     }
 
-    let opp = 1 - cur_p;
-    let facing_bet = game.contributions[opp] > game.contributions[cur_p];
     nodes[idx] = TurnNode::Decision {
         river_idx,
-        data: ExactDecisionData::new(cur_p, facing_bet, legal_buf, legal_len, children, tables),
+        data: ExactDecisionData::new(
+            prep.cur_p,
+            prep.facing_bet,
+            prep.legal_buf,
+            prep.legal_len,
+            children,
+            prep.tables,
+        ),
     };
     idx
 }
@@ -537,24 +492,17 @@ fn eval_turn_exact_avg(
         TurnNode::ChanceRiver {
             branch_offset,
             branch_len,
-        } => {
-            let mut ev = 0.0f64;
-            for &(child_idx, prob) in
-                &arena.chance_branches[*branch_offset..*branch_offset + *branch_len]
-            {
-                ev += prob
-                    * eval_turn_exact_avg(
-                        nodes,
-                        arena,
-                        ranges,
-                        child_idx,
-                        opp_reach,
-                        my_player,
-                        has_opp_lock,
-                    );
-            }
-            ev
-        }
+        } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
+            eval_turn_exact_avg(
+                nodes,
+                arena,
+                ranges,
+                child_idx,
+                opp_reach,
+                my_player,
+                has_opp_lock,
+            )
+        }),
         TurnNode::Decision { river_idx, data } => {
             let opp_bases = match river_idx {
                 Some(r_idx) => ranges.rivers[*r_idx].opp_base.as_slice(),
@@ -583,15 +531,95 @@ fn eval_turn_exact_avg(
     }
 }
 
-/** Runs exact deterministic vectorized 2-street CFR+ on a 4-card Turn subgame. */
+fn collect_turn_paths_rec(
+    nodes: &[TurnNode],
+    walk_cfg: &StreetPosteriorWalkCfg<'_>,
+    node_idx: usize,
+    cursor: &StreetPosteriorWalkCursor<'_>,
+    out_paths: &mut Vec<StreetActionPosterior>,
+) {
+    match &nodes[node_idx] {
+        TurnNode::Fold { .. } | TurnNode::RiverShowdown { .. } => {}
+        TurnNode::AllInShowdown { .. } | TurnNode::ChanceRiver { .. } => {
+            if cursor.cur_len > 0 {
+                out_paths.push(StreetActionPosterior {
+                    suffix: cursor.cur_suffix,
+                    suffix_len: cursor.cur_len as u8,
+                    hero_mults: cursor.hero_mults.to_vec(),
+                    opp_mults: cursor.opp_mults.to_vec(),
+                });
+            }
+        }
+        TurnNode::Decision {
+            river_idx: None,
+            data,
+        } => {
+            collect_street_decision_transitions(
+                walk_cfg,
+                data,
+                cursor,
+                |child_idx, next_suffix, next_len, next_hero, next_opp| {
+                    let next_cursor = StreetPosteriorWalkCursor {
+                        cur_suffix: next_suffix,
+                        cur_len: next_len,
+                        hero_mults: next_hero,
+                        opp_mults: next_opp,
+                    };
+                    collect_turn_paths_rec(nodes, walk_cfg, child_idx, &next_cursor, out_paths);
+                },
+            );
+        }
+        TurnNode::Decision {
+            river_idx: Some(_), ..
+        } => {}
+    }
+}
+
+fn collect_turn_street_posterior(
+    nodes: &[TurnNode],
+    arena: &ExactTreeArena,
+    ranges: &TurnRanges,
+    iter_ctx: &SubgameIterContext<'_>,
+    board_4: [Card; TURN_BOARD_CARDS],
+    has_opp_lock: bool,
+) -> Option<SolvedStreetPosterior> {
+    let hero_dist = iter_ctx.hero_reach_opt?;
+    let walk_cfg = StreetPosteriorWalkCfg {
+        arena,
+        opp_bases: &ranges.opp_bases,
+        my_player: iter_ctx.my_player,
+        has_opp_lock,
+    };
+    let init_hero = vec![1.0f64; ranges.hero_buckets.len()];
+    let init_opp = vec![1.0f64; ranges.opp_buckets.len()];
+    let cursor = StreetPosteriorWalkCursor {
+        cur_suffix: [0; 4],
+        cur_len: 0,
+        hero_mults: &init_hero,
+        opp_mults: &init_opp,
+    };
+    let mut paths = Vec::new();
+    collect_turn_paths_rec(nodes, &walk_cfg, 0, &cursor, &mut paths);
+    let root_actions_len = iter_ctx.hist_rounds[(ROUND_TURN - 1) as usize].len();
+    build_street_posterior_from_paths(
+        &StreetPosteriorSpec {
+            round: ROUND_TURN,
+            my_player: iter_ctx.my_player,
+            board: &board_4,
+            root_actions_len,
+            hero_buckets: &ranges.hero_buckets,
+            opp_buckets: &ranges.opp_buckets,
+            hero_dist,
+            opp_dist: iter_ctx.reach_dist,
+        },
+        paths,
+    )
+}
+
+/** Runs exact deterministic vectorized 2-street PCFR+ on a 4-card Turn subgame. */
 pub(super) fn solve_exact_turn(
     iter_ctx: &SubgameIterContext<'_>,
-    opp_prior_bias: Option<(f64, f64)>,
-    opp_profile: Option<OppStreetProfile>,
-    blueprint_root_opt: Option<&[f64; HOLDEM_NUM_ACTIONS]>,
-    max_depth_streets: u8,
-    effective_iterations: usize,
-    compute_root_evs: bool,
+    params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let ranges = build_turn_ranges(
@@ -599,6 +627,7 @@ pub(super) fn solve_exact_turn(
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
+        params.threads,
     )?;
 
     let board_4 = [
@@ -613,25 +642,26 @@ pub(super) fn solve_exact_turn(
     let cfg = TurnTreeCfg {
         my_player: iter_ctx.my_player,
         ranges: &ranges,
-        opp_prior_bias,
-        opp_profile,
-        blueprint_root_opt,
-        max_depth_streets,
+        opp_prior_bias: params.opp_prior_bias,
+        opp_profile: params.opp_profile,
+        blueprint_root_opt: params.blueprint_root_opt,
+        max_depth_streets: params.effective_max_depth,
     };
     let mut nodes = Vec::with_capacity(512);
     let mut arena = ExactTreeArena::with_capacity(200_000, 16_384, 512);
     build_turn_node(&mut nodes, &mut arena, &root_game, None, None, &cfg);
 
-    let has_opp_lock = opp_prior_bias.is_some() || opp_profile.is_some();
+    let has_opp_lock = params.opp_prior_bias.is_some() || params.opp_profile.is_some();
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        num_iters: (effective_iterations / 16).clamp(48, 96),
-        compute_root_evs,
+        use_safe_gadget: params.safe_gadget,
+        num_iters: (params.effective_iterations / 16).clamp(48, 104),
+        compute_root_evs: params.compute_root_evs,
     };
-    run_exact_cfr_driver(
+    let mut res = run_exact_cfr_driver(
         &mut nodes,
         &mut arena,
         &driver_cfg,
@@ -647,5 +677,8 @@ pub(super) fn solve_exact_turn(
                 has_opp_lock,
             )
         },
-    )
+    )?;
+    res.solved_posterior =
+        collect_turn_street_posterior(&nodes, &arena, &ranges, iter_ctx, board_4, has_opp_lock);
+    Some(res)
 }

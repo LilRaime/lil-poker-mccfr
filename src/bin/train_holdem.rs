@@ -157,29 +157,17 @@ fn save_atomic(
     Ok(count)
 }
 
-fn main() {
-    init_logging(tracing::Level::INFO, LogFormat::Pretty);
-    let args = Args::parse();
+struct ResolvedTrainConfig {
+    capacity: usize,
+    shards: usize,
+    effective_strat_interval: u64,
+    effective_log_every: u64,
+    stack_chips: i32,
+    effective_multi_stack: bool,
+    effective_board_texture: bool,
+}
 
-    println!("=== lil-poker-mccfr: Parallel Card-Abstracted Hold'em MCCFR ===");
-    println!("Game:             52-Card Texas Hold'em");
-    println!("Iterations:       {}", args.iterations);
-    println!("Threads:          {}", args.threads);
-    println!("Rich history:     {}", args.rich_history);
-    println!("Pruning:          {}", args.pruning);
-    println!("DCFR:             {}", args.dcfr);
-    println!("DCFR neg floor:   {:.2}", args.dcfr_neg_floor);
-    println!("Strategy delay:   {:.2}", args.strategy_delay_frac);
-    println!("Save path:        {}", args.save_path);
-    if args.checkpoint_every > 0 {
-        println!(
-            "Checkpoint every: {} iters (keep_files={})",
-            args.checkpoint_every, args.keep_checkpoints
-        );
-    } else {
-        println!("Checkpoint every: disabled");
-    }
-
+fn resolve_train_config(args: &Args) -> ResolvedTrainConfig {
     let default_capacity = if args.extended || args.iterations >= 100_000_000 {
         8_388_608
     } else {
@@ -204,47 +192,127 @@ fn main() {
     } else {
         (args.iterations / 20).clamp(50_000, 500_000_000)
     };
-    let shards = if args.threads >= 8 { 16384 } else { 2048 };
-    let stack_chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
-    let effective_multi_stack = args.multi_stack || args.extended;
-    let effective_board_texture = args.board_texture || args.extended;
-    println!("Table capacity:   {capacity} slots");
-    println!("Strategy cadence: every {effective_strat_interval} deal-pair(s)");
-    println!("Log every:        {effective_log_every} iters");
+    ResolvedTrainConfig {
+        capacity,
+        shards: if args.threads >= 8 { 16384 } else { 2048 },
+        effective_strat_interval,
+        effective_log_every,
+        stack_chips: (args.stack_bb.max(2) as i32) * BIG_BLIND,
+        effective_multi_stack: args.multi_stack || args.extended,
+        effective_board_texture: args.board_texture || args.extended,
+    }
+}
+
+fn print_training_banner(args: &Args, cfg: &ResolvedTrainConfig) {
+    println!("=== lil-poker-mccfr: Parallel Card-Abstracted Hold'em MCCFR ===");
+    println!("Game:             52-Card Texas Hold'em");
+    println!("Iterations:       {}", args.iterations);
+    println!("Threads:          {}", args.threads);
+    println!("Rich history:     {}", args.rich_history);
+    println!("Pruning:          {}", args.pruning);
+    println!("DCFR:             {}", args.dcfr);
+    println!("DCFR neg floor:   {:.2}", args.dcfr_neg_floor);
+    println!("Strategy delay:   {:.2}", args.strategy_delay_frac);
+    println!("Save path:        {}", args.save_path);
+    if args.checkpoint_every > 0 {
+        println!(
+            "Checkpoint every: {} iters (keep_files={})",
+            args.checkpoint_every, args.keep_checkpoints
+        );
+    } else {
+        println!("Checkpoint every: disabled");
+    }
+    println!("Table capacity:   {} slots", cfg.capacity);
+    println!(
+        "Strategy cadence: every {} deal-pair(s)",
+        cfg.effective_strat_interval
+    );
+    println!("Log every:        {} iters", cfg.effective_log_every);
     if args.extended {
         println!(
-            "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, {capacity} slots]"
+            "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, {} slots]",
+            cfg.capacity
         );
     } else if args.short_stacks_only {
         println!(
             "Stack mode:       Short-Stacks Only [15 BB (S15|) + 30 BB (S30|)] (100 BB frozen)"
         );
-    } else if effective_multi_stack {
+    } else if cfg.effective_multi_stack {
         println!(
             "Stack mode:       Unified Multi-Stack [15 BB (S15|), 30 BB (S30|), 100 BB] in 1 model"
         );
     } else {
         println!(
             "Stack depth:      {} BB ({} chips)",
-            args.stack_bb, stack_chips
+            args.stack_bb, cfg.stack_chips
         );
     }
-    println!("Board texture:    {effective_board_texture}");
+    println!("Board texture:    {}", cfg.effective_board_texture);
+}
+
+fn handle_checkpoint_callback(done: u64, solver: &HoldemMCCFRSolver, args: &Args) {
+    let ckpt_start = std::time::Instant::now();
+    let ckpt_path = if args.keep_checkpoints {
+        get_checkpoint_path(&args.save_path, done)
+    } else {
+        args.save_path.clone()
+    };
+
+    match save_atomic(
+        solver,
+        &ckpt_path,
+        args.prune_river,
+        args.max_turn_actions,
+        args.compact,
+    ) {
+        Ok(count) => {
+            if args.keep_checkpoints && ckpt_path != args.save_path {
+                let _ = std::fs::copy(&ckpt_path, &args.save_path);
+            }
+            if args.save_raw_ckpt {
+                let raw_tmp = format!("{}.ckpt.{}.tmp", args.save_path, std::process::id());
+                let raw_dst = format!("{}.ckpt", args.save_path);
+                if solver.save_raw_checkpoint(&raw_tmp).is_ok() {
+                    let _ = std::fs::rename(&raw_tmp, &raw_dst);
+                }
+            }
+            let ckpt_secs = ckpt_start.elapsed().as_secs_f64();
+            let done_label = if done >= 1_000_000 {
+                format!("{}M", done / 1_000_000)
+            } else {
+                format!("{}K", done / 1_000)
+            };
+            eprintln!(
+                "  >>> [Checkpoint {done_label:>5}] Saved to {ckpt_path} ({count} infosets) in {ckpt_secs:.2}s"
+            );
+        }
+        Err(err) => {
+            eprintln!("  [WARN] Failed to save checkpoint to {ckpt_path}: {err}");
+        }
+    }
+}
+
+fn main() {
+    init_logging(tracing::Level::INFO, LogFormat::Pretty);
+    let args = Args::parse();
+    let cfg = resolve_train_config(&args);
+    print_training_banner(&args, &cfg);
+
     let mut solver = HoldemMCCFRSolver::with_options(
         args.rich_history,
         args.pruning,
         args.dcfr,
-        capacity,
-        shards,
+        cfg.capacity,
+        cfg.shards,
     )
-    .with_stack_size(stack_chips)
-    .with_multi_stack(effective_multi_stack)
+    .with_stack_size(cfg.stack_chips)
+    .with_multi_stack(cfg.effective_multi_stack)
     .with_short_stacks_only(args.short_stacks_only)
-    .with_board_texture(effective_board_texture)
+    .with_board_texture(cfg.effective_board_texture)
     .with_extended_abstraction(args.extended)
     .with_dcfr_neg_floor(args.dcfr_neg_floor)
     .with_strategy_delay_frac(args.strategy_delay_frac)
-    .with_strat_interval(effective_strat_interval);
+    .with_strat_interval(cfg.effective_strat_interval);
     if let Some(ref resume_path) = args.resume {
         match solver.warm_start_from_file(resume_path) {
             Ok(loaded) => println!("Warm-started solver from {resume_path} ({loaded} infosets)."),
@@ -255,59 +323,12 @@ fn main() {
         }
     }
     let start = std::time::Instant::now();
-
-    let save_path = args.save_path.clone();
-    let keep_checkpoints = args.keep_checkpoints;
-    let compact_export = args.compact;
-
     solver.train_with_checkpoint(
         args.iterations,
         args.threads,
-        effective_log_every,
+        cfg.effective_log_every,
         args.checkpoint_every,
-        |done, s| {
-            let ckpt_start = std::time::Instant::now();
-            let ckpt_path = if keep_checkpoints {
-                get_checkpoint_path(&save_path, done)
-            } else {
-                save_path.clone()
-            };
-
-            match save_atomic(
-                s,
-                &ckpt_path,
-                args.prune_river,
-                args.max_turn_actions,
-                compact_export,
-            ) {
-                Ok(count) => {
-                    if keep_checkpoints && ckpt_path != save_path {
-                        let _ = std::fs::copy(&ckpt_path, &save_path);
-                    }
-                    if args.save_raw_ckpt {
-                        let raw_tmp = format!("{}.ckpt.{}.tmp", save_path, std::process::id());
-                        let raw_dst = format!("{save_path}.ckpt");
-                        if s.save_raw_checkpoint(&raw_tmp).is_ok() {
-                            let _ = std::fs::rename(&raw_tmp, &raw_dst);
-                        }
-                    }
-                    let ckpt_secs = ckpt_start.elapsed().as_secs_f64();
-                    let done_label = if done >= 1_000_000 {
-                        format!("{}M", done / 1_000_000)
-                    } else {
-                        format!("{}K", done / 1_000)
-                    };
-                    eprintln!(
-                        "  >>> [Checkpoint {done_label:>5}] Saved to {ckpt_path} ({count} infosets) in {ckpt_secs:.2}s"
-                    );
-                }
-                Err(err) => {
-                    eprintln!(
-                        "  [WARN] Failed to save checkpoint to {ckpt_path}: {err}"
-                    );
-                }
-            }
-        },
+        |done, s| handle_checkpoint_callback(done, s, &args),
     );
 
     let elapsed = start.elapsed();

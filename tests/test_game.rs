@@ -17,8 +17,8 @@ use lil_poker_mccfr::{
         leduc::LeducGame,
     },
     sim::{
-        HoldemBenchmarkConfig, HoldemStrategy, OpponentArchetype, SimStats,
-        run_holdem_benchmark_preloaded, sample_opponent_action,
+        HoldemBenchmarkConfig, HoldemStrategy, OppSpot, OpponentArchetype, SimStats,
+        run_holdem_benchmark_preloaded, sample_archetype_action, sample_opponent_action,
     },
 };
 use rand::SeedableRng;
@@ -341,6 +341,63 @@ fn test_overbet_aggro_archetype_and_stack_aware_self_lookup() {
         act_self, ALL_IN,
         "15 BB `self` archetype must read S15| stack-prefixed blueprint branch"
     );
+
+    /* Shared `sample_archetype_action` must return legal actions for every archetype preflop & postflop */
+    let full_legal = [
+        ALL_IN,
+        RAISE_HALF_POT,
+        RAISE_THIRD_POT,
+        RAISE_MIN,
+        CALL_CHECK,
+        0,
+    ];
+    let check_legal = [RAISE_HALF_POT, RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK];
+    let mut arch_rng = SmallRng::seed_from_u64(2026);
+    for arch in [
+        OpponentArchetype::Tag,
+        OpponentArchetype::CallingStation,
+        OpponentArchetype::Maniac,
+        OpponentArchetype::Rock,
+        OpponentArchetype::ShoveBot,
+        OpponentArchetype::Trapper,
+        OpponentArchetype::OverbetAggro,
+        OpponentArchetype::SelfPlay,
+        OpponentArchetype::Random,
+    ] {
+        let pf_act = sample_archetype_action(
+            arch,
+            &OppSpot {
+                round: ROUND_PREFLOP,
+                hole: &h0,
+                board: &[],
+                legal: &full_legal,
+                to_call: BIG_BLIND,
+                pot: BIG_BLIND * 3,
+            },
+            &mut arch_rng,
+        );
+        assert!(
+            full_legal.contains(&pf_act),
+            "illegal preflop action for {arch:?}"
+        );
+
+        let post_act = sample_archetype_action(
+            arch,
+            &OppSpot {
+                round: ROUND_FLOP,
+                hole: &h1,
+                board: &runout[..3],
+                legal: &check_legal,
+                to_call: 0,
+                pot: BIG_BLIND * 6,
+            },
+            &mut arch_rng,
+        );
+        assert!(
+            check_legal.contains(&post_act),
+            "illegal postflop action for {arch:?}"
+        );
+    }
 }
 
 #[test]

@@ -60,7 +60,7 @@ mod runtime {
     use super::controller::{SessionController, compute_backoff_delay};
     use super::load_live_compact_strategy;
     use super::session::{LiveSession, game_log_env_enabled};
-    use super::transport::{LiveEndpoints, connect_live_ws, next_ws_stream};
+    use super::transport::{LiveEndpoints, WsStream, connect_live_ws, next_ws_stream};
     use crate::{
         PokerResult,
         cfr::{GuardTuning, SubgameSolver, opponent_model::DEFAULT_PROFILES_PATH},
@@ -74,6 +74,7 @@ mod runtime {
         pub subgame_search: bool,
         pub game_log: bool,
         pub guard_tuning: GuardTuning,
+        pub icm_payouts: Option<Vec<f64>>,
     }
 
     impl Default for LiveBotOptions {
@@ -82,6 +83,7 @@ mod runtime {
                 subgame_search: true,
                 game_log: true,
                 guard_tuning: GuardTuning::default(),
+                icm_payouts: None,
             }
         }
     }
@@ -105,10 +107,86 @@ mod runtime {
                 subgame_search,
                 game_log: game_log_env_enabled(true),
                 guard_tuning,
+                icm_payouts: None,
             },
             shutdown,
         )
         .await
+    }
+
+    async fn drive_ws_connection(
+        ws_stream: WsStream,
+        session: &mut LiveSession,
+        room: &str,
+        shutdown: &AtomicBool,
+    ) {
+        let (mut write, mut read) = ws_stream.split();
+        let mut ping_sent_after_idle = false;
+
+        while !shutdown.load(Ordering::Relaxed) {
+            let next_frame = tokio::select! {
+                biased;
+                _ = async {
+                    while !shutdown.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                } => {
+                    tracing::info!(room = %room, "Shutdown requested during WebSocket wait");
+                    break;
+                }
+                res = tokio::time::timeout(WS_IDLE_TIMEOUT, read.next()) => {
+                    match res {
+                        Ok(Some(inner)) => {
+                            ping_sent_after_idle = false;
+                            inner
+                        }
+                        Ok(None) => {
+                            tracing::info!(room = %room, "WebSocket stream ended");
+                            break;
+                        }
+                        Err(_) => {
+                            if ping_sent_after_idle {
+                                tracing::warn!(room = %room, "WebSocket idle timeout exceeded; reconnecting");
+                                break;
+                            }
+                            ping_sent_after_idle = true;
+                            let _ = write.send(Message::Ping(Vec::new())).await;
+                            continue;
+                        }
+                    }
+                }
+            };
+
+            let msg = match next_frame {
+                Ok(m) => m,
+                Err(e) => {
+                    tracing::error!(room = %room, error = %e, "WebSocket read error");
+                    break;
+                }
+            };
+            match msg {
+                Message::Ping(payload) => {
+                    let _ = write.send(Message::Pong(payload)).await;
+                }
+                Message::Close(_) => {
+                    tracing::info!(room = %room, "WebSocket closed by server");
+                    break;
+                }
+                Message::Text(text) => {
+                    if let Err(e) = session.handle_server_text(&text).await {
+                        tracing::error!(room = %room, error = %e, "Decision/submit failure");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn sleep_reconnect_backoff(delay: Duration, shutdown: &AtomicBool) {
+        let deadline = Instant::now() + delay;
+        while Instant::now() < deadline && !shutdown.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(200).min(deadline - Instant::now())).await;
+        }
     }
 
     /** Connects with explicit [`LiveBotOptions`] and external `shutdown` signal. */
@@ -124,6 +202,7 @@ mod runtime {
             subgame_search,
             game_log,
             guard_tuning,
+            icm_payouts,
         } = opts;
         tracing::info!(
             url = %url,
@@ -151,7 +230,8 @@ mod runtime {
             client,
             subgame_search,
             game_log: game_log_env_enabled(game_log),
-            controller: SessionController::new(player_id, DEFAULT_PROFILES_PATH, guard_tuning),
+            controller: SessionController::new(player_id, DEFAULT_PROFILES_PATH, guard_tuning)
+                .with_icm_payouts(icm_payouts),
             subgame_solver: Arc::new(SubgameSolver::default()),
             strategy_index: Arc::new(strategy_index),
             compact_strategy: Arc::new(compact_strategy),
@@ -172,67 +252,7 @@ mod runtime {
             else {
                 break;
             };
-            let (mut write, mut read) = ws_stream.split();
-            let mut ping_sent_after_idle = false;
-
-            while !shutdown.load(Ordering::Relaxed) {
-                let next_frame = tokio::select! {
-                    biased;
-                    _ = async {
-                        while !shutdown.load(Ordering::Relaxed) {
-                            tokio::time::sleep(Duration::from_millis(200)).await;
-                        }
-                    } => {
-                        tracing::info!(room = %room, "Shutdown requested during WebSocket wait");
-                        break;
-                    }
-                    res = tokio::time::timeout(WS_IDLE_TIMEOUT, read.next()) => {
-                        match res {
-                            Ok(Some(inner)) => {
-                                ping_sent_after_idle = false;
-                                inner
-                            }
-                            Ok(None) => {
-                                tracing::info!(room = %room, "WebSocket stream ended");
-                                break;
-                            }
-                            Err(_) => {
-                                if ping_sent_after_idle {
-                                    tracing::warn!(room = %room, "WebSocket idle timeout exceeded; reconnecting");
-                                    break;
-                                }
-                                ping_sent_after_idle = true;
-                                let _ = write.send(Message::Ping(Vec::new())).await;
-                                continue;
-                            }
-                        }
-                    }
-                };
-
-                let msg = match next_frame {
-                    Ok(m) => m,
-                    Err(e) => {
-                        tracing::error!(room = %room, error = %e, "WebSocket read error");
-                        break;
-                    }
-                };
-                match msg {
-                    Message::Ping(payload) => {
-                        let _ = write.send(Message::Pong(payload)).await;
-                    }
-                    Message::Close(_) => {
-                        tracing::info!(room = %room, "WebSocket closed by server");
-                        break;
-                    }
-                    Message::Text(text) => {
-                        if let Err(e) = session.handle_server_text(&text).await {
-                            tracing::error!(room = %room, error = %e, "Decision/submit failure");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
+            drive_ws_connection(ws_stream, &mut session, room, &shutdown).await;
             session.controller.mark_active_opponents_dirty();
             session.flush_dirty_profiles().await;
             if shutdown.load(Ordering::Relaxed) {
@@ -244,10 +264,7 @@ mod runtime {
                 retry_ms = delay.as_millis() as u64,
                 "WebSocket disconnected; scheduling reconnect"
             );
-            let deadline = Instant::now() + delay;
-            while Instant::now() < deadline && !shutdown.load(Ordering::Relaxed) {
-                tokio::time::sleep(Duration::from_millis(200).min(deadline - Instant::now())).await;
-            }
+            sleep_reconnect_backoff(delay, &shutdown).await;
             reconnect_attempt = reconnect_attempt.saturating_add(1);
         }
         session.controller.mark_active_opponents_dirty();

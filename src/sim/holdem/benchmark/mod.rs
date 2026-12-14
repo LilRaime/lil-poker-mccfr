@@ -3,6 +3,7 @@ pub mod blind_schedule;
 pub mod elo;
 pub mod gauntlet;
 pub mod hu;
+pub mod lbr;
 pub mod multiway;
 pub mod telemetry;
 pub mod tuner;
@@ -30,6 +31,7 @@ pub use gauntlet::{
     run_holdem_gauntlet_benchmark_preloaded,
 };
 pub use hu::{HoldemBenchmarkConfig, run_holdem_benchmark, run_holdem_benchmark_preloaded};
+pub use lbr::{LbrConfig, LbrResult, run_holdem_lbr_benchmark, run_holdem_lbr_benchmark_preloaded};
 pub use multiway::{MultiwayBenchmarkConfig, run_holdem_multiway_benchmark};
 pub use tuner::{GuardTunerConfig, GuardTunerResult, run_guard_tuning_optimizer};
 

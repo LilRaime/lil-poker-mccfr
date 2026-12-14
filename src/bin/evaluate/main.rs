@@ -16,10 +16,11 @@ use lil_poker_mccfr::{
     cfr::{GuardSet, GuardTuning},
     game::config::{BIG_BLIND, DEFAULT_SUBGAME_ITERATIONS, SUBGAME_FLOP_TRIGGER_POT},
     sim::{
-        EloTournamentConfig, GuardTunerConfig, OpponentArchetype, ReplayConfig,
+        EloTournamentConfig, GuardTunerConfig, LbrConfig, OpponentArchetype, ReplayConfig,
         compute_exploitability, display_sample_strategy, load_strategy,
         resolve_holdem_strategy_path, run_guard_tuning_optimizer, run_holdem_ablation_benchmark,
-        run_holdem_elo_tournament, run_live_log_replay, simulate_vs_random,
+        run_holdem_elo_tournament, run_holdem_lbr_benchmark, run_live_log_replay,
+        simulate_vs_random,
     },
 };
 use modes::{
@@ -34,6 +35,7 @@ pub(crate) enum EvalTarget {
     Multiway,
     Ablate,
     Elo,
+    Lbr,
 }
 
 impl EvalTarget {
@@ -44,6 +46,7 @@ impl EvalTarget {
             Self::Multiway => "MULTIWAY",
             Self::Ablate => "ABLATE",
             Self::Elo => "ELO",
+            Self::Lbr => "LBR",
         }
     }
 }
@@ -62,6 +65,8 @@ impl FromStr for EvalTarget {
             Ok(Self::Ablate)
         } else if trimmed.eq_ignore_ascii_case("elo") {
             Ok(Self::Elo)
+        } else if trimmed.eq_ignore_ascii_case("lbr") {
+            Ok(Self::Lbr)
         } else {
             OpponentArchetype::from_str(trimmed).map(Self::Archetype)
         }
@@ -88,7 +93,7 @@ pub(crate) struct Args {
     #[arg(short = 'n', long)]
     pub(crate) hands: Option<u64>,
 
-    /** Opponent target: tag, fish, maniac, rock, self, random, gauntlet, 6max, ablate, elo */
+    /** Opponent target: tag, fish, maniac, rock, self, random, gauntlet, 6max, ablate, elo, lbr */
     #[arg(short = 'o', long, default_value = "tag", value_parser = parse_eval_target)]
     pub(crate) opponent: EvalTarget,
 
@@ -175,6 +180,14 @@ pub(crate) struct Args {
     /** Replay live match `.log` file or directory to inspect action agreement & policy diffs */
     #[arg(long)]
     pub(crate) replay: Option<String>,
+
+    /** Audit every logged postflop spot against `SubgameSolver` to rank top EV leaks */
+    #[arg(long, default_value_t = false)]
+    pub(crate) replay_ev: bool,
+
+    /** Optional tournament ICM payout weights for `--opponent 6max` (e.g. `0.5,0.3,0.2`) */
+    #[arg(long)]
+    pub(crate) icm_payouts: Option<String>,
 }
 
 pub(crate) fn eval_stacks(args: &Args) -> Vec<u32> {
@@ -229,6 +242,7 @@ fn run_holdem_evaluation(args: Args) {
             path: replay_path,
             strategy_path: &strategy_path,
             enable_subgame: args.subgame,
+            audit_ev_leaks: args.replay_ev || args.subgame,
             exploit_factor: args.exploit_factor,
             seed: args.seed.unwrap_or(2026),
             verbose: args.verbose,
@@ -287,6 +301,22 @@ fn run_holdem_evaluation(args: Args) {
                     args.exploit_factor,
                     args.seed,
                 );
+            }
+            EvalTarget::Lbr => {
+                let chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
+                let _ = run_holdem_lbr_benchmark(&LbrConfig {
+                    strategy_path: &strategy_path,
+                    deals: args.hands.unwrap_or(200),
+                    enable_subgame_search: args.subgame,
+                    exploit_factor: args.exploit_factor,
+                    stack_size: chips,
+                    seed: args.seed,
+                    disabled_guards,
+                    guard_tuning,
+                    subgame_iterations: args.subgame_iters,
+                    subgame_flop_trigger_pot: args.subgame_flop_bb.max(0) * BIG_BLIND,
+                    ..Default::default()
+                });
             }
             EvalTarget::Multiway => {
                 run_multiway_mode(&args, &strategy_path, hands);

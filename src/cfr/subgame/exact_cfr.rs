@@ -7,12 +7,14 @@ use super::exact_common::{ExactSolveResult, normalize_avg_dense, regret_match_de
 use super::traversal::apply_opponent_node_lock_weights;
 use crate::game::config::{CALL_CHECK, HOLDEM_NUM_ACTIONS};
 
-/** Fixed upper bound on per-side range clusters (`River <= 21`, `Turn/Flop <= 13`, aligned to 4 lanes). */
+/** Fixed upper bound on per-side range clusters (`River <= 23`, `Turn/Flop <= 15`, aligned to 4 lanes). */
 pub(super) const MAX_EXACT_BUCKETS: usize = 24;
+const MIN_GADGET_FOLLOW: f64 = 0.70;
 
-/** Contiguous dense arena holding decision regrets, strategy sums, locks, and chance branches. */
+/** Contiguous dense arena holding decision regrets, predictive regrets, strategy sums, locks, and chance branches. */
 pub(super) struct ExactTreeArena {
     pub regrets: Vec<f64>,
+    pub pred_regrets: Vec<f64>,
     pub strat_sums: Vec<f64>,
     pub opp_locks: Vec<(f64, f64)>,
     pub chance_branches: Vec<(usize, f64)>,
@@ -22,13 +24,14 @@ impl ExactTreeArena {
     pub(super) fn with_capacity(
         regret_floats: usize,
         lock_count: usize,
-        chance_branches: usize,
+        chance_count: usize,
     ) -> Self {
         Self {
             regrets: Vec::with_capacity(regret_floats),
+            pred_regrets: Vec::with_capacity(regret_floats),
             strat_sums: Vec::with_capacity(regret_floats),
             opp_locks: Vec::with_capacity(lock_count),
-            chance_branches: Vec::with_capacity(chance_branches),
+            chance_branches: Vec::with_capacity(chance_count),
         }
     }
 
@@ -138,12 +141,13 @@ pub(super) struct ExactStep {
     pub cfg: ExactSweepCfg,
 }
 
-/** Driver settings for running deterministic CFR+ sweeps and optional root EV evaluation. */
+/** Driver settings for running deterministic PCFR+ sweeps and optional root EV evaluation. */
 pub(super) struct ExactDriverCfg<'a> {
     pub hero_reach_init: &'a [f64],
     pub opp_reach_init: &'a [f64],
     pub my_player: usize,
     pub has_opp_lock: bool,
+    pub use_safe_gadget: bool,
     pub num_iters: usize,
     pub compute_root_evs: bool,
 }
@@ -155,7 +159,7 @@ pub(super) fn cfr_plus_decision_update(
     data: &ExactDecisionData,
     reach_is_hero: bool,
     active_len: usize,
-    strat_w: f64,
+    cfg: ExactSweepCfg,
 ) {
     let legal_len = data.legal_len;
     let reach_slice = if reach_is_hero {
@@ -173,12 +177,16 @@ pub(super) fn cfr_plus_decision_update(
 
         let base = data.data_offset + i * legal_len;
         let r_row = &mut arena.regrets[base..base + legal_len];
+        let p_row = &mut arena.pred_regrets[base..base + legal_len];
         for k in 0..legal_len {
-            r_row[k] = (r_row[k] + frame.child_evs[k][i] - node_ev).max(0.0);
+            let inst_r = frame.child_evs[k][i] - node_ev;
+            let next_r = (r_row[k] + inst_r).max(0.0);
+            r_row[k] = next_r;
+            p_row[k] = (next_r + inst_r).max(0.0);
         }
 
-        if strat_w > 0.0 && r_w > 0.0 {
-            let weight = strat_w * r_w;
+        if cfg.strat_w > 0.0 && r_w > 0.0 {
+            let weight = cfg.strat_w * r_w;
             let s_row = &mut arena.strat_sums[base..base + legal_len];
             for (s_slot, &p) in s_row.iter_mut().zip(st.iter()) {
                 *s_slot += weight * p;
@@ -190,35 +198,41 @@ pub(super) fn cfr_plus_decision_update(
 #[inline]
 pub(super) fn fill_fold_ev_compat(
     frame: &mut DepthFrame,
-    compat_mat: &[f64],
+    compat_mat: &[f32],
     h_len: usize,
     o_len: usize,
     is_hero_sweep: bool,
     payoff: f64,
 ) {
     if is_hero_sweep {
-        let opp_r = &frame.cur_opp_reach[..o_len];
+        let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
+        for o in 0..o_len {
+            opp_f32[o] = frame.cur_opp_reach[o] as f32;
+        }
         for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
             let row = &compat_mat[h * o_len..(h + 1) * o_len];
-            let mut compat_mass = 0.0f64;
+            let mut compat_mass = 0.0f32;
             for o in 0..o_len {
-                compat_mass += opp_r[o] * row[o];
+                compat_mass += opp_f32[o] * row[o];
             }
-            *slot = compat_mass * payoff;
+            *slot = (compat_mass as f64) * payoff;
         }
     } else {
         let hero_r = &frame.cur_hero_reach[..h_len];
-        let ret_out = &mut frame.ret_ev[..o_len];
-        ret_out.fill(0.0);
+        let mut ret_f32 = [0.0f32; MAX_EXACT_BUCKETS];
         for (h, &hw) in hero_r.iter().enumerate() {
             if hw == 0.0 {
                 continue;
             }
-            let scale = hw * payoff;
+            let scale = (hw * payoff) as f32;
             let row = &compat_mat[h * o_len..(h + 1) * o_len];
             for o in 0..o_len {
-                ret_out[o] += scale * row[o];
+                ret_f32[o] += scale * row[o];
             }
+        }
+        let ret_out = &mut frame.ret_ev[..o_len];
+        for o in 0..o_len {
+            ret_out[o] = ret_f32[o] as f64;
         }
     }
 }
@@ -226,8 +240,8 @@ pub(super) fn fill_fold_ev_compat(
 #[inline]
 pub(super) fn fill_showdown_ev(
     frame: &mut DepthFrame,
-    win_mat: &[f64],
-    lose_mat: &[f64],
+    win_mat: &[f32],
+    lose_mat: &[f32],
     counts: (usize, usize),
     contribs: (f64, f64),
     cfg: ExactSweepCfg,
@@ -240,36 +254,42 @@ pub(super) fn fill_showdown_ev(
         (p0_c, -p1_c)
     };
     if cfg.is_hero_sweep {
-        let opp_r = &frame.cur_opp_reach[..o_len];
+        let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
+        for o in 0..o_len {
+            opp_f32[o] = frame.cur_opp_reach[o] as f32;
+        }
         for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
             let row = h * o_len;
             let wrow = &win_mat[row..row + o_len];
             let lrow = &lose_mat[row..row + o_len];
-            let mut acc_w = 0.0f64;
-            let mut acc_l = 0.0f64;
+            let mut acc_w = 0.0f32;
+            let mut acc_l = 0.0f32;
             for o in 0..o_len {
-                let ow = opp_r[o];
+                let ow = opp_f32[o];
                 acc_w += ow * wrow[o];
                 acc_l += ow * lrow[o];
             }
-            *slot = acc_w * win_pay + acc_l * lose_pay;
+            *slot = (acc_w as f64) * win_pay + (acc_l as f64) * lose_pay;
         }
     } else {
         let hero_r = &frame.cur_hero_reach[..h_len];
-        let ret_out = &mut frame.ret_ev[..o_len];
-        ret_out.fill(0.0);
+        let mut ret_f32 = [0.0f32; MAX_EXACT_BUCKETS];
         for (h, &hw) in hero_r.iter().enumerate() {
             if hw == 0.0 {
                 continue;
             }
-            let hw_win = hw * win_pay;
-            let hw_lose = hw * lose_pay;
+            let hw_win = (hw * win_pay) as f32;
+            let hw_lose = (hw * lose_pay) as f32;
             let row = h * o_len;
             let wrow = &win_mat[row..row + o_len];
             let lrow = &lose_mat[row..row + o_len];
             for o in 0..o_len {
-                ret_out[o] += hw_win * lrow[o] + hw_lose * wrow[o];
+                ret_f32[o] += hw_win * lrow[o] + hw_lose * wrow[o];
             }
+        }
+        let ret_out = &mut frame.ret_ev[..o_len];
+        for o in 0..o_len {
+            ret_out[o] = ret_f32[o] as f64;
         }
     }
 }
@@ -304,7 +324,7 @@ fn populate_decision_strats(
         }
         let base = data.data_offset + i * legal_len;
         let dense = &mut frame.node_strats[i];
-        regret_match_dense(&arena.regrets[base..base + legal_len], dense);
+        regret_match_dense(&arena.pred_regrets[base..base + legal_len], dense);
         if apply_lock {
             let mut sparse = [0.0f64; HOLDEM_NUM_ACTIONS];
             for (k, &a) in act_slice.iter().enumerate() {
@@ -386,7 +406,7 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
             &data,
             step.cfg.is_hero_sweep,
             active_len,
-            step.cfg.strat_w,
+            step.cfg,
         );
     } else {
         ws.frames[step.depth].ret_ev[..active_len].fill(0.0);
@@ -464,10 +484,10 @@ pub(super) fn traverse_chance_branches<N>(
 }
 
 #[inline]
-pub(super) fn eval_fold_avg(opp_reach: &[f64], compat_mat: &[f64], payoff: f64) -> f64 {
+pub(super) fn eval_fold_avg(opp_reach: &[f64], compat_mat: &[f32], payoff: f64) -> f64 {
     let mut compat_mass = 0.0f64;
     for (o, &w) in opp_reach.iter().enumerate() {
-        compat_mass += w * compat_mat[o];
+        compat_mass += w * (compat_mat[o] as f64);
     }
     compat_mass * payoff
 }
@@ -475,8 +495,8 @@ pub(super) fn eval_fold_avg(opp_reach: &[f64], compat_mat: &[f64], payoff: f64) 
 #[inline]
 pub(super) fn eval_showdown_avg(
     opp_reach: &[f64],
-    win_mat: &[f64],
-    lose_mat: &[f64],
+    win_mat: &[f32],
+    lose_mat: &[f32],
     contribs: (f64, f64),
     my_player: usize,
 ) -> f64 {
@@ -488,7 +508,7 @@ pub(super) fn eval_showdown_avg(
     };
     let mut ev = 0.0f64;
     for (o, &w) in opp_reach.iter().enumerate() {
-        ev += w * (win_mat[o] * win_pay + lose_mat[o] * lose_pay);
+        ev += w * ((win_mat[o] as f64) * win_pay + (lose_mat[o] as f64) * lose_pay);
     }
     ev
 }
@@ -590,6 +610,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                 root_legal,
                 root_legal_len: 1,
                 root_action_evs: [0.0; HOLDEM_NUM_ACTIONS],
+                solved_posterior: None,
             });
         }
     };
@@ -597,12 +618,32 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
     let opp_player = 1 - cfg.my_player;
     let burn_in = cfg.num_iters / 4;
     let mut ws = SolverWorkspace::new();
+    let gadget_active = cfg.use_safe_gadget && !cfg.has_opp_lock && o_len > 1 && burn_in > 0;
+    let mut gadget_ready = false;
+    let mut opp_alt_ev = [0.0f64; MAX_EXACT_BUCKETS];
+    let mut gadget_regret = [[0.0f64; 2]; MAX_EXACT_BUCKETS];
+    let mut gadget_pred = [[1.0f64, 0.0f64]; MAX_EXACT_BUCKETS];
+    let mut eff_opp_reach = [0.0f64; MAX_EXACT_BUCKETS];
+    eff_opp_reach[..o_len].copy_from_slice(cfg.opp_reach_init);
+
     let check_early = cfg.num_iters >= 64;
-    let check_start = (burn_in + 24).max(48);
+    let check_start = ((cfg.num_iters * 2) / 3).max(burn_in + 24);
     let mut prev_root = [0.0f64; HOLDEM_NUM_ACTIONS];
     let mut stable_checks = 0u8;
 
     for t in 0..cfg.num_iters {
+        let mut gadget_follow_p = [1.0f64; MAX_EXACT_BUCKETS];
+        if gadget_active && gadget_ready {
+            for o in 0..o_len {
+                let p0 = gadget_pred[o][0].max(0.0);
+                let p1 = gadget_pred[o][1].max(0.0);
+                let p_follow = if p0 + p1 > 1e-12 { p0 / (p0 + p1) } else { 1.0 };
+                gadget_follow_p[o] = p_follow;
+                eff_opp_reach[o] = cfg.opp_reach_init[o]
+                    * (MIN_GADGET_FOLLOW + (1.0 - MIN_GADGET_FOLLOW) * p_follow);
+            }
+        }
+
         let strat_w = if t >= burn_in {
             let k = (t - burn_in + 1) as f64;
             k * k
@@ -610,7 +651,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
             0.0
         };
         ws.frames[0].cur_hero_reach[..h_len].copy_from_slice(cfg.hero_reach_init);
-        ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(cfg.opp_reach_init);
+        ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(&eff_opp_reach[..o_len]);
         traverse_root(
             nodes,
             arena,
@@ -624,7 +665,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
         );
 
         ws.frames[0].cur_hero_reach[..h_len].copy_from_slice(cfg.hero_reach_init);
-        ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(cfg.opp_reach_init);
+        ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(&eff_opp_reach[..o_len]);
         traverse_root(
             nodes,
             arena,
@@ -636,6 +677,28 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                 strat_w,
             },
         );
+
+        if gadget_active {
+            if !gadget_ready {
+                if t + 1 == burn_in {
+                    opp_alt_ev[..o_len].copy_from_slice(&ws.frames[0].ret_ev[..o_len]);
+                    gadget_ready = true;
+                }
+            } else {
+                for o in 0..o_len {
+                    let v_follow = ws.frames[0].ret_ev[o];
+                    let v_term = opp_alt_ev[o];
+                    let pf = gadget_follow_p[o];
+                    let g_ev = pf * v_follow + (1.0 - pf) * v_term;
+                    let ir0 = v_follow - g_ev;
+                    let ir1 = v_term - g_ev;
+                    let r0 = (gadget_regret[o][0] + ir0).max(0.0);
+                    let r1 = (gadget_regret[o][1] + ir1).max(0.0);
+                    gadget_regret[o] = [r0, r1];
+                    gadget_pred[o] = [(r0 + ir0).max(0.0), (r1 + ir1).max(0.0)];
+                }
+            }
+        }
 
         let done = t + 1;
         if check_early
@@ -658,7 +721,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                     max_diff = d;
                 }
             }
-            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 1.5e-3 {
+            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 1.0e-3 {
                 stable_checks += 1;
                 if stable_checks >= 2 {
                     break;
@@ -692,5 +755,6 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
         root_legal,
         root_legal_len,
         root_action_evs,
+        solved_posterior: None,
     })
 }

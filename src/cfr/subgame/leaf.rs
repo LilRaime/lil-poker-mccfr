@@ -3,8 +3,8 @@
 use rand::RngExt;
 use rand::rngs::SmallRng;
 
-use super::exact_cfr::{DepthFrame, ExactSweepCfg};
-use super::flop::TurnBranchMatrix;
+use super::exact_cfr::{DepthFrame, ExactSweepCfg, MAX_EXACT_BUCKETS};
+use super::exact_common::RunoutBranchMatrix;
 use super::traversal::{
     CHILD_PRIOR_REGRET_WEIGHT, TraversalCtx, compute_opponent_node_lock_multipliers,
     compute_subgame_key_hash,
@@ -294,7 +294,7 @@ fn evaluate_leaf_rollout(game: &TexasHoldemGame, updating_player: usize) -> f64 
 
 #[inline]
 fn turn_leaf_cell_payoff_p0(
-    tm: &TurnBranchMatrix,
+    tm: &RunoutBranchMatrix,
     cell_ho: (usize, usize),
     my_player: usize,
     contribs: (f64, f64),
@@ -305,13 +305,13 @@ fn turn_leaf_cell_payoff_p0(
     let o_len = tm.opp_base.len();
     let (p0_c, p1_c) = contribs;
     let cell = h * o_len + o;
+    let compat = tm.compat_mat[cell] as f64;
+    let ret0 = (tm.win_mat[cell] as f64) * p1_c - (tm.lose_mat[cell] as f64) * p0_c;
     let (win_eff_p0, lose_eff_p0) = if my_player == 0 {
-        (tm.win_mat[cell], tm.lose_mat[cell])
+        (tm.win_mat[cell] as f64, tm.lose_mat[cell] as f64)
     } else {
-        (tm.lose_mat[cell], tm.win_mat[cell])
+        (tm.lose_mat[cell] as f64, tm.win_mat[cell] as f64)
     };
-    let compat = tm.compat_mat[cell];
-    let ret0 = win_eff_p0 * p1_c - lose_eff_p0 * p0_c;
     if eff_rem <= 1.0 || compat <= 1e-12 {
         return ret0;
     }
@@ -362,19 +362,19 @@ fn turn_leaf_cell_payoff_p0(
 }
 
 pub(super) fn build_turn_leaf_payoff_mat(
-    turns: &[TurnBranchMatrix],
+    turns: &[RunoutBranchMatrix],
     h_len: usize,
     o_len: usize,
     turn_idx: Option<usize>,
     contribs: (f64, f64),
     my_player: usize,
     stack_size: i32,
-) -> Vec<f64> {
+) -> Vec<f32> {
     let mat_len = h_len * o_len;
     let max_c = contribs.0.max(contribs.1);
     let eff_rem = (stack_size as f64 - max_c).max(0.0);
     let is_river_leaf = turn_idx.is_some();
-    let mut payoff_p0_mat = vec![0.0f64; mat_len];
+    let mut payoff_p0_mat = vec![0.0f32; mat_len];
     let t_range = match turn_idx {
         Some(ti) => ti..ti + 1,
         None => 0..turns.len(),
@@ -385,7 +385,7 @@ pub(super) fn build_turn_leaf_payoff_mat(
         for h in 0..h_len {
             let row = h * o_len;
             for o in 0..o_len {
-                payoff_p0_mat[row + o] += w_t
+                payoff_p0_mat[row + o] += (w_t
                     * turn_leaf_cell_payoff_p0(
                         tm,
                         (h, o),
@@ -393,7 +393,7 @@ pub(super) fn build_turn_leaf_payoff_mat(
                         contribs,
                         eff_rem,
                         is_river_leaf,
-                    );
+                    )) as f32;
             }
         }
     }
@@ -403,35 +403,41 @@ pub(super) fn build_turn_leaf_payoff_mat(
 #[inline]
 pub(super) fn fill_turn_leaf_ev(
     frame: &mut DepthFrame,
-    payoff_p0_mat: &[f64],
+    payoff_p0_mat: &[f32],
     h_len: usize,
     o_len: usize,
     cfg: ExactSweepCfg,
 ) {
-    let sign = if cfg.player == 0 { 1.0 } else { -1.0 };
+    let sign = if cfg.player == 0 { 1.0f64 } else { -1.0f64 };
     if cfg.is_hero_sweep {
-        let opp_r = &frame.cur_opp_reach[..o_len];
+        let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
+        for o in 0..o_len {
+            opp_f32[o] = frame.cur_opp_reach[o] as f32;
+        }
         for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
             let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
-            let mut acc = 0.0f64;
+            let mut acc = 0.0f32;
             for o in 0..o_len {
-                acc += opp_r[o] * row[o];
+                acc += opp_f32[o] * row[o];
             }
-            *slot = sign * acc;
+            *slot = sign * (acc as f64);
         }
     } else {
         let hero_r = &frame.cur_hero_reach[..h_len];
-        let ret_out = &mut frame.ret_ev[..o_len];
-        ret_out.fill(0.0);
+        let mut ret_f32 = [0.0f32; MAX_EXACT_BUCKETS];
         for (h, &hw) in hero_r.iter().enumerate() {
             if hw == 0.0 {
                 continue;
             }
-            let scale = sign * hw;
+            let scale = (sign * hw) as f32;
             let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
             for o in 0..o_len {
-                ret_out[o] += scale * row[o];
+                ret_f32[o] += scale * row[o];
             }
+        }
+        let ret_out = &mut frame.ret_ev[..o_len];
+        for o in 0..o_len {
+            ret_out[o] = ret_f32[o] as f64;
         }
     }
 }

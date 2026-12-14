@@ -81,6 +81,21 @@ impl OpponentTracker {
                 scale(a);
             }
         }
+        for ew in [
+            &mut self.ewma_hands,
+            &mut self.ewma_vpip,
+            &mut self.ewma_pfr,
+            &mut self.ewma_actions,
+            &mut self.ewma_folds,
+            &mut self.ewma_calls,
+            &mut self.ewma_raises,
+            &mut self.ewma_flop_cbet_faced,
+            &mut self.ewma_flop_fold_cbet,
+            &mut self.ewma_late_faced,
+            &mut self.ewma_late_fold,
+        ] {
+            *ew *= f;
+        }
     }
 
     fn clamp_session_counter_invariants(&mut self) {
@@ -113,6 +128,12 @@ impl OpponentTracker {
         self.showdown_small_bet_bluffs = self
             .showdown_small_bet_bluffs
             .min(self.showdown_small_bet_hands);
+        self.ewma_vpip = self.ewma_vpip.clamp(0.0, self.ewma_hands);
+        self.ewma_pfr = self.ewma_pfr.clamp(0.0, self.ewma_vpip);
+        self.ewma_flop_fold_cbet = self
+            .ewma_flop_fold_cbet
+            .clamp(0.0, self.ewma_flop_cbet_faced);
+        self.ewma_late_fold = self.ewma_late_fold.clamp(0.0, self.ewma_late_faced);
     }
 
     /** Decay historical statistics when the table Big Blind steps up significantly (e.g. every 20 hands)

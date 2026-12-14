@@ -660,4 +660,27 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
             && c_fold_red[CALL_CHECK as usize] <= 15,
         "Capped bluff-raise on river with near-zero solver call must redirect to FOLD (counts: {c_fold_red:?}, reasons: {r_fold_red:?})"
     );
+
+    /* 6. River SubgameSolver 100% CHECK on mid pair is preserved without RiverThinValueBet override */
+    let river_pure_check: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let mid_pair_sg = Spot::post("6s Jd", "2h 6h 9d Ts 4d")
+        .pot(0, 1_440)
+        .stacks(150, 2_414)
+        .subgame();
+    let (act_mp_sg, tr_mp_sg) =
+        mid_pair_sg.once(&neutral, &river_pure_check, &LEGAL_OPEN, &mut rng);
+    assert!(
+        act_mp_sg == CALL_CHECK && !tr_mp_sg.guard_reasons.contains(GuardId::RiverThinValueBet),
+        "SubgameSolver 100% River CHECK must not be overridden by RiverThinValueBet (act={act_mp_sg}, reasons={:?})",
+        tr_mp_sg.guard_reasons
+    );
+    let mid_pair_bp = Spot::post("6s Jd", "2h 6h 9d Ts 4d")
+        .pot(0, 1_440)
+        .stacks(150, 2_414);
+    let (_, tr_mp_bp) = mid_pair_bp.once(&neutral, &river_pure_check, &LEGAL_OPEN, &mut rng);
+    assert!(
+        tr_mp_bp.guard_reasons.contains(GuardId::RiverThinValueBet),
+        "Blueprint River passive mid pair should still trigger RiverThinValueBet (reasons={:?})",
+        tr_mp_bp.guard_reasons
+    );
 }

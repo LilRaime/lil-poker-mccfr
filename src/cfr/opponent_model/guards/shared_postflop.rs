@@ -305,18 +305,12 @@ fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> 
             && !ctx.is_three_flush)
         && ((ctx.round == ROUND_RIVER
             && ctx.pot >= danger_pair_pot_cap
-            && (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
-                || ctx.is_paired_board
-                || ctx.is_three_flush
-                || ctx.is_four_board_danger))
+            && (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW || ctx.is_wet_or_paired_board()))
             || (ctx.round == ROUND_TURN
                 && (ctx.pot >= ctx.bb * 12
                     || (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
                         && ctx.pot >= ctx.bb * 8)
-                    || (ctx.pot >= danger_pair_pot_cap
-                        && (ctx.is_paired_board
-                            || ctx.is_three_flush
-                            || ctx.is_four_board_danger)))))
+                    || (ctx.pot >= danger_pair_pot_cap && ctx.is_wet_or_paired_board()))))
     {
         changed |= shift_where_to_check_floor(probs, ctx.legal_actions, |a| a >= RAISE_MIN, 0.95);
     }

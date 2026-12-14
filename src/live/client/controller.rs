@@ -6,7 +6,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::{
-    cfr::{GuardTuning, OpponentTracker, SubgameContext},
+    cfr::{
+        BubbleFactorRequest, GuardTuning, OpponentTracker, SubgameContext, compute_bubble_factor,
+    },
     game::{
         config::{FOLD, NUM_ROUNDS, RAISE_MIN},
         holdem::{Card, RoundHistory},
@@ -22,6 +24,8 @@ use crate::{
 pub struct TurnContext {
     pub snapshot: LiveSnapshot,
     pub tracker: OpponentTracker,
+    pub active_opp_trackers: Vec<OpponentTracker>,
+    pub icm_bubble_factor: Option<f64>,
     pub engine_contributions: [i32; 2],
     pub raises_this_round: u8,
     pub eff_chips: i32,
@@ -79,6 +83,7 @@ pub struct SessionController {
     pub table_tracker: LiveTableTracker,
     pub hand_subgame_ctx: Option<SubgameContext>,
     pub guard_tuning: GuardTuning,
+    pub icm_payouts: Option<Vec<f64>>,
 }
 
 impl SessionController {
@@ -99,7 +104,14 @@ impl SessionController {
             table_tracker: LiveTableTracker::new(),
             hand_subgame_ctx: Some(SubgameContext::new()),
             guard_tuning,
+            icm_payouts: None,
         }
+    }
+
+    /** Configures optional tournament payout weights (`0.5,0.3,0.2`) for live ICM adjustments. */
+    pub fn with_icm_payouts(mut self, icm_payouts: Option<Vec<f64>>) -> Self {
+        self.icm_payouts = icm_payouts;
+        self
     }
 
     pub fn mark_active_opponents_dirty(&mut self) {
@@ -312,6 +324,46 @@ impl SessionController {
         }
 
         let tracker = self.sync_snapshot_hand_and_tracker(&snapshot, table_players);
+        let mut active_opp_trackers = Vec::new();
+        if snapshot.active_opponents >= 2 {
+            for (name, st) in &self.table_tracker.opp_states {
+                if !st.is_folded
+                    && let Some(t) = self.trackers.get(name)
+                {
+                    active_opp_trackers.push(t.clone());
+                    if active_opp_trackers.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        let icm_bubble_factor = if let Some(ref payouts) = self.icm_payouts
+            && snapshot.table_stacks.len() >= 3
+            && let (Some(hero_idx), Some(opp_idx)) =
+                (snapshot.hero_stack_idx, snapshot.opp_stack_idx)
+            && snapshot.pot > 0
+        {
+            let stacks_f: Vec<f64> = snapshot
+                .table_stacks
+                .iter()
+                .map(|&s| f64::from(s))
+                .collect();
+            let risk = if snapshot.to_call > 0 {
+                snapshot.to_call
+            } else {
+                (snapshot.pot / 2).max(snapshot.big_blind).max(1)
+            };
+            Some(compute_bubble_factor(&BubbleFactorRequest {
+                hero_idx,
+                opp_idx,
+                stacks: &stacks_f,
+                payouts,
+                pot_chips: f64::from(snapshot.pot.max(1)),
+                risk_chips: f64::from(risk),
+            }))
+        } else {
+            None
+        };
         let (engine_contributions, raises_this_round) = self
             .round_tracker
             .compute_scaled_subgame_contributions(&snapshot);
@@ -324,6 +376,8 @@ impl SessionController {
         ControllerStep::DecisionRequired(Box::new(TurnContext {
             snapshot,
             tracker,
+            active_opp_trackers,
+            icm_bubble_factor,
             engine_contributions,
             raises_this_round,
             eff_chips,

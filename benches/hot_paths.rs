@@ -207,6 +207,7 @@ fn main() {
         opp_aggression: Some(1.4),
         opp_overbet_value_rate: None,
         opp_small_bet_bluff_rate: None,
+        facing_bet_pot_ratio: None,
     };
     let (reach_samples, reach_iters) = if cfg!(debug_assertions) {
         (4, 10)
@@ -328,6 +329,23 @@ fn main() {
         || {
             ctx.reset_hand();
             black_box(exact_solver.solve_arr(
+                black_box(&turn_req),
+                black_box(&turn_history),
+                Some(&mut ctx),
+            ));
+        },
+    );
+
+    let exact_solver_mt = SubgameSolver::new(2500)
+        .with_adaptive(false)
+        .with_threads(4);
+    bench_case(
+        "subgame_solver_turn_2street_mt",
+        exact_samples,
+        exact_iters,
+        || {
+            ctx.reset_hand();
+            black_box(exact_solver_mt.solve_arr(
                 black_box(&turn_req),
                 black_box(&turn_history),
                 Some(&mut ctx),

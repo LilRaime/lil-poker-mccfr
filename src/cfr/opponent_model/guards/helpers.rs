@@ -247,7 +247,7 @@ pub(super) fn apply_overbet_allin_cap(
     {
         return;
     }
-    let rem_after_call = (ctx.my_chips - ctx.to_call).max(0);
+    let rem_after_call = ctx.rem_after_call;
     let pot_after_call = (ctx.pot + ctx.to_call).max(1);
     let is_extreme_overbet =
         rem_after_call > pot_after_call * ctx.tuning.overbet_allin_cap_pot_mult;
@@ -269,9 +269,7 @@ pub(super) fn apply_overbet_allin_cap(
             } else {
                 &[CALL_CHECK]
             }
-        } else if ctx.bucket < BUCKET_TRIPS_MIN
-            && (ctx.is_paired_board || ctx.is_three_flush || ctx.is_four_board_danger)
-        {
+        } else if ctx.bucket < BUCKET_TRIPS_MIN && ctx.is_wet_or_paired_board() {
             &[RAISE_THIRD_POT, CALL_CHECK]
         } else if is_deep_one_pair_jam {
             &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
@@ -313,7 +311,8 @@ pub(super) fn apply_river_bluff_cap(
             ctx.legal_actions,
             |a| {
                 (strip_half_and_allin_for_air && (a == ALL_IN || a == RAISE_HALF_POT))
-                    || ((8..=BUCKET_HIGH_CARD_MAX).contains(&ctx.bucket)
+                    || ((PostflopBucket::SHOWDOWN_HIGH_CARD_MIN..=BUCKET_HIGH_CARD_MAX as u8)
+                        .contains(&pb.as_u8())
                         && !ctx.has_river_nut_blocker
                         && a >= RAISE_MIN)
                     || (ctx.is_paired_board
@@ -333,37 +332,32 @@ pub(super) fn apply_river_bluff_cap(
                     && ctx.my_chips * 2 <= ctx.pot
                     && !ctx.is_paired_board
                     && !ctx.is_three_flush));
-        if pb.in_range(
-            BUCKET_WEAK_PAIR_MIN as u8,
-            PostflopBucket::DRY_WEAK_TOP_PAIR,
-        ) || (!(ctx.profile.is_passive_station
-            && !ctx.is_paired_board
-            && !ctx.is_three_flush
-            && !ctx.is_four_board_danger)
+        let on_pair_danger_board =
+            ctx.is_paired_board || ctx.is_four_board_danger || ctx.is_three_flush;
+        let weak_tp_capped = on_pair_danger_board
+            && pb.in_range(
+                BUCKET_WEAK_PAIR_MIN as u8,
+                PostflopBucket::DRY_WEAK_TOP_PAIR,
+            );
+        let strong_tp_capped = !(ctx.profile.is_passive_station && ctx.is_clean_board())
             && !is_low_spr_value_exempt
             && pb.in_range(
                 PostflopBucket::STRONG_DRY_TOP_PAIR_MIN,
                 PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX,
             )
-            && (ctx.is_paired_board
-                || ctx.is_dangerous_board
-                || ctx.is_three_flush
-                || ctx.is_three_straight_board))
-        {
+            && (ctx.is_four_board_danger || (ctx.is_three_flush && ctx.is_paired_board));
+        if weak_tp_capped || strong_tp_capped {
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| {
                 a == RAISE_HALF_POT || a == ALL_IN
             });
             if shifted > 0.0 {
                 reasons.insert(GuardId::PostRiverBluffCap);
-                let call_share = if ctx.bucket >= BUCKET_TWO_PAIR_MIN && !ctx.is_four_board_danger {
+                let call_share = if strong_tp_capped {
                     0.20
-                } else if !strip_half_and_allin_for_air
-                    && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN
-                    && !ctx.is_four_board_danger
-                {
-                    0.30
-                } else {
+                } else if ctx.is_four_board_danger {
                     0.65
+                } else {
+                    0.35
                 };
                 split_mass_between(
                     probs,

@@ -506,3 +506,72 @@ fn test_replay_match_log_str_parses_streets_and_showdowns() {
     assert_eq!(summary.total_spots, 4);
     assert_eq!(summary.per_street_total, [2, 2, 0, 0]);
 }
+
+#[test]
+fn test_lbr_benchmark_deterministic_smoke() {
+    use lil_poker_mccfr::sim::{LbrConfig, run_holdem_lbr_benchmark_preloaded};
+
+    let cfg = LbrConfig {
+        deals: 4,
+        mc_rollouts: 16,
+        seed: Some(42),
+        quiet: true,
+        ..Default::default()
+    };
+    let res1 = run_holdem_lbr_benchmark_preloaded::<HashMap<String, Vec<f64>>>(&cfg, None, None);
+    let res2 = run_holdem_lbr_benchmark_preloaded::<HashMap<String, Vec<f64>>>(&cfg, None, None);
+
+    assert_eq!(res1.total_deals, 4);
+    assert_eq!(res1.total_hands, 8);
+    assert!(res1.exploitability_mbb.is_finite() && res1.se_mbb.is_finite());
+    assert_eq!(
+        res1.exploitability_mbb.to_bits(),
+        res2.exploitability_mbb.to_bits()
+    );
+    assert_eq!(res1.lbr_sb_mbb.to_bits(), res2.lbr_sb_mbb.to_bits());
+    assert_eq!(res1.lbr_bb_mbb.to_bits(), res2.lbr_bb_mbb.to_bits());
+}
+
+#[test]
+fn test_replay_ev_leak_analyzer_flags_postflop_mistake() {
+    use lil_poker_mccfr::sim::{ReplayAuditOpts, replay_match_log_str_with_ev_audit};
+
+    /* Folding quad Aces on the river facing a value bet is an unambiguous high-EV-loss leak */
+    let leak_log = "\
+[MATCH_START] id=test-ev-leak seat=0 blinds=50/100 stack=10000 players=2 seats=[s0:Hero,s1:Villain]
+[OPP] h=1 s=preflop seat=1 act=raise(300) pot=400
+[GAME] h=1 s=preflop pos=SB hole=AcAs board=- pot=400 call=200 stack=9800 bb=100 b=0 src=bp raw=[0,80,20,0,0,0] act=call(200) guards=[] opp=UNK(50/25) ms=1
+[OPP] h=1 s=river seat=1 act=raise(1000) pot=2000
+[GAME] h=1 s=river pos=SB hole=AcAs board=AhAdKc7h2s pot=2000 call=1000 stack=8800 bb=100 b=87 src=bp raw=[100,0,0,0,0,0] act=fold guards=[] opp=UNK(50/25) ms=1
+[HAND] h=1 board=AhAdKc7h2s pot=3000 win=[s1:+3000]
+";
+    let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let summary = replay_match_log_str_with_ev_audit(
+        "synthetic_leak.log",
+        leak_log,
+        &strategy_map,
+        None,
+        ReplayAuditOpts {
+            enable_subgame: false,
+            audit_ev_leaks: true,
+            exploit_factor: 1.0,
+            seed: 7,
+        },
+    );
+    assert!(
+        summary.audited_postflop_spots >= 1,
+        "River decision spot must be audited, got {}",
+        summary.audited_postflop_spots
+    );
+    assert!(
+        !summary.ev_leaks.is_empty(),
+        "Folding quad Aces facing a river bet must trigger an EV leak"
+    );
+    assert!(
+        summary.total_ev_loss_bb > 5.0,
+        "Expected EV loss > 5.0 BB when folding the nuts, got {:.2}",
+        summary.total_ev_loss_bb
+    );
+    assert_eq!(summary.ev_leaks[0].logged_action, "fold");
+    assert_ne!(summary.ev_leaks[0].best_action, "fold");
+}

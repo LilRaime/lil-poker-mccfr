@@ -4,14 +4,16 @@ use super::protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, ma
 use super::state::board_len_to_round;
 use crate::{
     cfr::{
-        DecisionTrace, GuardId, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
-        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+        DecisionTrace, GuardId, GuardSet, MultiwayEquityRequest, OpponentTracker, PolicyRequest,
+        ShortStackRequest, StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest,
+        SubgameSolver,
         abstraction::{
             BUCKET_FLUSH_MIN, BoardFlushTexture, detect_board_texture, postflop_equity_bucket,
             preflop_bucket, preflop_strength_tier,
         },
         fallback::{FallbackRequest, get_holdem_fallback_strategy},
         opponent_model::effective_remaining_chips,
+        solve_multiway_postflop,
     },
     game::{
         config::{
@@ -43,6 +45,8 @@ pub struct LiveDecisionRequest<'a> {
     pub active_bet_blend: Option<ActionTranslationBlend>,
     pub strategy_index: Option<&'a StrategyLookupIndex>,
     pub solver: Option<&'a SubgameSolver>,
+    pub active_opp_trackers: &'a [&'a OpponentTracker],
+    pub icm_bubble_factor: Option<f64>,
 }
 
 impl Default for LiveDecisionRequest<'_> {
@@ -70,6 +74,8 @@ impl Default for LiveDecisionRequest<'_> {
             active_bet_blend: None,
             strategy_index: None,
             solver: None,
+            active_opp_trackers: &[],
+            icm_bubble_factor: None,
         }
     }
 }
@@ -138,6 +144,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         history: &req.history,
         active_bet_blend: req.active_bet_blend,
         has_uncallable_overbet,
+        icm_bubble_factor: req.icm_bubble_factor,
     };
 
     if let Some(early) = try_extreme_pot_commit_rescue(&state) {
@@ -158,6 +165,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             strategy_index: req.strategy_index,
             solver: req.solver,
             solver_ctx,
+            active_opp_trackers: req.active_opp_trackers,
         },
     );
 
@@ -179,6 +187,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             from_subgame: use_subgame,
             my_player: Some(state.my_player),
             history: Some(state.history),
+            icm_bubble_factor: state.icm_bubble_factor,
         },
         rng,
     );
@@ -223,6 +232,7 @@ struct LiveDecisionState<'a> {
     history: &'a [RoundHistory; 4],
     active_bet_blend: Option<ActionTranslationBlend>,
     has_uncallable_overbet: bool,
+    icm_bubble_factor: Option<f64>,
 }
 
 struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
@@ -233,6 +243,7 @@ struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
     strategy_index: Option<&'a StrategyLookupIndex>,
     solver: Option<&'a SubgameSolver>,
     solver_ctx: Option<&'a mut SubgameContext>,
+    active_opp_trackers: &'a [&'a OpponentTracker],
 }
 
 fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32) {
@@ -335,6 +346,7 @@ fn try_short_stack_nash_decision(
         my_chips: s.eff_chips,
         opp_chips: None,
         legal_actions: &s.legal_u8,
+        icm_bubble_factor: s.icm_bubble_factor,
     })?;
     let total_pot = (s.pot + s.to_call).max(1);
     let pot_odds = s.to_call as f64 / total_pot as f64;
@@ -516,23 +528,63 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
         } else {
             100
         };
-        if let Some(p) = lookup_blueprint_interpolated(s, sp.strategy_map, eff_stack_bb) {
-            p
-        } else {
-            let req = FallbackRequest {
+        let bp_probs =
+            if let Some(p) = lookup_blueprint_interpolated(s, sp.strategy_map, eff_stack_bb) {
+                p
+            } else {
+                let req = FallbackRequest {
+                    hole: *s.hole,
+                    board: s.board,
+                    round: s.round,
+                    to_call: s.to_call,
+                    pot: s.pot,
+                    legal: &s.legal_u8,
+                    table_bb: s.bb,
+                };
+                if let Some(idx) = sp.strategy_index {
+                    slice_to_action_array(&idx.get_blended_fallback(&req))
+                } else {
+                    get_holdem_fallback_strategy(&req)
+                }
+            };
+
+        /* 3. Multi-Way (3..=6 players) Monte-Carlo Range-Equity & EV blend */
+        if s.active_opponents >= 2
+            && s.round >= ROUND_FLOP
+            && (sp.subgame_search || !sp.active_opp_trackers.is_empty())
+            && let Some(mw) = solve_multiway_postflop(&MultiwayEquityRequest {
                 hole: *s.hole,
                 board: s.board,
                 round: s.round,
+                history: s.history,
                 to_call: s.to_call,
                 pot: s.pot,
-                legal: &s.legal_u8,
-                table_bb: s.bb,
-            };
-            if let Some(idx) = sp.strategy_index {
-                slice_to_action_array(&idx.get_blended_fallback(&req))
-            } else {
-                get_holdem_fallback_strategy(&req)
+                my_chips: s.eff_chips,
+                active_opponents: s.active_opponents,
+                legal_actions: &s.legal_u8,
+                opp_trackers: sp.active_opp_trackers,
+                icm_bubble_factor: s.icm_bubble_factor,
+                trials: 0,
+            })
+        {
+            let mut blended = [0.0f64; HOLDEM_NUM_ACTIONS];
+            let mut sum = 0.0f64;
+            for i in 0..HOLDEM_NUM_ACTIONS {
+                let v = (0.55 * mw.action_probs[i] + 0.45 * bp_probs[i]).max(0.0);
+                blended[i] = v;
+                sum += v;
             }
+            if sum > 1e-12 {
+                let inv = 1.0 / sum;
+                for v in &mut blended {
+                    *v *= inv;
+                }
+                blended
+            } else {
+                bp_probs
+            }
+        } else {
+            bp_probs
         }
     };
     (raw_probs, use_subgame)

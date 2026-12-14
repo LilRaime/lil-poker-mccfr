@@ -12,7 +12,10 @@ use rand::rngs::SmallRng;
 
 use super::compact::CompactStrategy;
 use crate::{
-    cfr::{OpponentTracker, StrategyLookupIndex, StrategySource, SubgameContext, SubgameSolver},
+    cfr::{
+        OpponentTracker, StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest,
+        SubgameSolver,
+    },
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
@@ -28,9 +31,29 @@ pub struct ReplayConfig<'a> {
     pub path: &'a str,
     pub strategy_path: &'a str,
     pub enable_subgame: bool,
+    pub audit_ev_leaks: bool,
     pub exploit_factor: f64,
     pub seed: u64,
     pub verbose: bool,
+}
+
+/** Postflop decision spot audited by `SubgameSolver` showing material EV loss vs best response. */
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReplayEvLeak {
+    pub file_name: String,
+    pub hand_id: u64,
+    pub street: String,
+    pub hole: String,
+    pub board: String,
+    pub pot: i32,
+    pub to_call: i32,
+    pub logged_action: String,
+    pub best_action: String,
+    pub logged_ev_bb: f64,
+    pub best_ev_bb: f64,
+    pub ev_loss_bb: f64,
+    pub old_guards: String,
+    pub new_guards: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +80,9 @@ pub struct ReplaySummary {
     pub per_street_total: [usize; 4],
     pub per_street_matched: [usize; 4],
     pub diffs: Vec<ReplaySpotDiff>,
+    pub audited_postflop_spots: usize,
+    pub total_ev_loss_bb: f64,
+    pub ev_leaks: Vec<ReplayEvLeak>,
 }
 
 impl ReplaySummary {
@@ -70,6 +96,9 @@ impl ReplaySummary {
             self.per_street_matched[s] += other.per_street_matched[s];
         }
         self.diffs.append(&mut other.diffs);
+        self.audited_postflop_spots += other.audited_postflop_spots;
+        self.total_ev_loss_bb += other.total_ev_loss_bb;
+        self.ev_leaks.append(&mut other.ev_leaks);
     }
 }
 
@@ -278,6 +307,7 @@ struct ReplayRunner<'a, S: StrategySource + ?Sized> {
     strategy: &'a S,
     strategy_index: Option<&'a StrategyLookupIndex>,
     enable_subgame: bool,
+    audit_ev_leaks: bool,
     exploit_factor: f64,
     tracker: OpponentTracker,
     solver: SubgameSolver,
@@ -289,7 +319,127 @@ struct ReplayRunner<'a, S: StrategySource + ?Sized> {
     summary: ReplaySummary,
 }
 
+fn action_u8_label(a: u8) -> &'static str {
+    match a {
+        FOLD => "fold",
+        CALL_CHECK => "call/check",
+        RAISE_MIN => "raise_min",
+        RAISE_THIRD_POT => "raise_33%",
+        RAISE_HALF_POT => "raise_50%",
+        ALL_IN => "all_in",
+        _ => "other",
+    }
+}
+
+fn find_logged_action_ev(
+    legal: &[u8],
+    action_evs: &[f64; crate::game::config::HOLDEM_NUM_ACTIONS],
+    logged_u8: u8,
+) -> Option<f64> {
+    if legal.contains(&logged_u8) {
+        return Some(action_evs[logged_u8 as usize]);
+    }
+    if logged_u8 >= RAISE_MIN {
+        return legal
+            .iter()
+            .copied()
+            .filter(|&a| a >= RAISE_MIN)
+            .min_by_key(|&a| a.abs_diff(logged_u8))
+            .map(|a| action_evs[a as usize]);
+    }
+    None
+}
+
+/** Execution options for `replay_match_log_str_with_ev_audit`. */
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayAuditOpts {
+    pub enable_subgame: bool,
+    pub audit_ev_leaks: bool,
+    pub exploit_factor: f64,
+    pub seed: u64,
+}
+
+struct PostflopAuditSpot<'a> {
+    hole: [Card; 2],
+    board: &'a [Card],
+    round: u8,
+    contributions: [i32; 2],
+    raises_this_round: u8,
+    street_str: &'a str,
+    rest: &'a str,
+    pot: i32,
+    to_call: i32,
+    old_act_raw: &'a str,
+    old_u8: u8,
+    old_guards: &'a str,
+    new_guards: &'a str,
+}
+
 impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
+    fn audit_postflop_ev_spot(&mut self, spot: &PostflopAuditSpot<'_>) {
+        let sub_req = SubgameRequest {
+            hole: spot.hole,
+            board: spot.board,
+            round: spot.round,
+            my_player: self.hand.hero_player,
+            contributions: spot.contributions,
+            raises_this_round: spot.raises_this_round,
+            ..Default::default()
+        }
+        .with_tracker(&self.tracker);
+        let mut eval_ctx = SubgameContext {
+            last_opp_reach: self.solver_ctx.last_opp_reach.clone(),
+            last_hero_reach: self.solver_ctx.last_hero_reach.clone(),
+            last_solved_posterior: self.solver_ctx.last_solved_posterior.clone(),
+            ..SubgameContext::new()
+        };
+        let report = self.solver.evaluate_root_convergence(
+            &sub_req,
+            &self.hand.history,
+            Some(self.strategy),
+            Some(&mut eval_ctx),
+        );
+        let legal = &report.root_legal[..report.root_legal_len];
+        if legal.is_empty() {
+            return;
+        }
+        let Some(logged_ev) = find_logged_action_ev(legal, &report.root_action_evs, spot.old_u8)
+        else {
+            return;
+        };
+        let mut best_a = legal[0];
+        let mut best_ev = f64::NEG_INFINITY;
+        for &a in legal {
+            let ev = report.root_action_evs[a as usize];
+            if ev > best_ev {
+                best_ev = ev;
+                best_a = a;
+            }
+        }
+        let bb_f = self.bb.max(1) as f64;
+        let ev_loss_bb = ((best_ev - logged_ev) / bb_f).max(0.0);
+        self.summary.audited_postflop_spots += 1;
+        self.summary.total_ev_loss_bb += ev_loss_bb;
+        if ev_loss_bb >= 0.25 {
+            self.summary.ev_leaks.push(ReplayEvLeak {
+                file_name: self.file_name.to_string(),
+                hand_id: self.hand.hand_id,
+                street: spot.street_str.to_string(),
+                hole: find_kv(spot.rest, "hole=").unwrap_or("-").to_string(),
+                board: find_kv(spot.rest, "board=").unwrap_or("-").to_string(),
+                pot: spot.pot,
+                to_call: spot.to_call,
+                logged_action: spot.old_act_raw.to_string(),
+                best_action: action_u8_label(best_a).to_string(),
+                logged_ev_bb: logged_ev / bb_f,
+                best_ev_bb: best_ev / bb_f,
+                ev_loss_bb,
+                old_guards: spot.old_guards.to_string(),
+                new_guards: spot.new_guards.to_string(),
+            });
+        }
+    }
+
     fn sync_hand(&mut self, hand_id: u64) {
         if hand_id != self.hand.hand_id {
             self.hand.reset_for_hand(hand_id, self.bb);
@@ -429,6 +579,7 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
             active_bet_blend: None,
             strategy_index: self.strategy_index,
             solver: Some(&self.solver),
+            ..Default::default()
         };
         let (new_act, new_amt, trace) = decide_action_traced_with_rng(
             &req,
@@ -463,6 +614,24 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
         }
 
         let old_u8 = map_logged_action_to_u8(old_act_name, old_amt, pot.max(self.hand.prev_pot));
+        if self.audit_ev_leaks && round >= ROUND_FLOP && board.len() >= 3 {
+            let new_g_str = format!("{:?}", trace.guard_reasons);
+            self.audit_postflop_ev_spot(&PostflopAuditSpot {
+                hole,
+                board: &board,
+                round,
+                contributions,
+                raises_this_round,
+                street_str,
+                rest,
+                pot,
+                to_call,
+                old_act_raw,
+                old_u8,
+                old_guards,
+                new_guards: &new_g_str,
+            });
+        }
         self.hand.history[s_idx].push(old_u8);
         self.hand.prev_pot = pot.max(self.hand.prev_pot);
     }
@@ -488,18 +657,44 @@ pub fn replay_match_log_str<S: StrategySource + ?Sized>(
     exploit_factor: f64,
     seed: u64,
 ) -> ReplaySummary {
+    replay_match_log_str_with_ev_audit(
+        file_name,
+        content,
+        strategy,
+        strategy_index,
+        ReplayAuditOpts {
+            enable_subgame,
+            audit_ev_leaks: false,
+            exploit_factor,
+            seed,
+        },
+    )
+}
+
+/**
+ * Deterministically replays a live match transcript with optional `SubgameSolver` postflop
+ * EV-leak auditing across every logged Flop/Turn/River decision point.
+ */
+pub fn replay_match_log_str_with_ev_audit<S: StrategySource + ?Sized>(
+    file_name: &str,
+    content: &str,
+    strategy: &S,
+    strategy_index: Option<&StrategyLookupIndex>,
+    opts: ReplayAuditOpts,
+) -> ReplaySummary {
     let mut tracker = OpponentTracker::new();
-    tracker.set_exploit_factor(exploit_factor);
+    tracker.set_exploit_factor(opts.exploit_factor);
     let mut runner = ReplayRunner {
         file_name,
         strategy,
         strategy_index,
-        enable_subgame,
-        exploit_factor,
+        enable_subgame: opts.enable_subgame,
+        audit_ev_leaks: opts.audit_ev_leaks,
+        exploit_factor: opts.exploit_factor,
         tracker,
         solver: SubgameSolver::default(),
         solver_ctx: SubgameContext::new(),
-        rng: SmallRng::seed_from_u64(seed),
+        rng: SmallRng::seed_from_u64(opts.seed),
         bb: BIG_BLIND,
         stack_size: 10_000,
         hand: ReplayHandState::default(),
@@ -567,23 +762,29 @@ pub fn run_live_log_replay(cfg: &ReplayConfig<'_>) -> ReplaySummary {
             .unwrap_or("match.log");
         let file_seed = cfg.seed.wrapping_add((idx as u64 + 1) * 1_009);
         let one = match strategy {
-            Some(s) => replay_match_log_str(
+            Some(s) => replay_match_log_str_with_ev_audit(
                 name,
                 &content,
                 s,
                 strategy_index,
-                cfg.enable_subgame,
-                cfg.exploit_factor,
-                file_seed,
+                ReplayAuditOpts {
+                    enable_subgame: cfg.enable_subgame,
+                    audit_ev_leaks: cfg.audit_ev_leaks,
+                    exploit_factor: cfg.exploit_factor,
+                    seed: file_seed,
+                },
             ),
-            None => replay_match_log_str(
+            None => replay_match_log_str_with_ev_audit(
                 name,
                 &content,
                 &empty_strat,
                 strategy_index,
-                cfg.enable_subgame,
-                cfg.exploit_factor,
-                file_seed,
+                ReplayAuditOpts {
+                    enable_subgame: cfg.enable_subgame,
+                    audit_ev_leaks: cfg.audit_ev_leaks,
+                    exploit_factor: cfg.exploit_factor,
+                    seed: file_seed,
+                },
             ),
         };
         total.merge(one);
@@ -656,6 +857,42 @@ pub fn run_live_log_replay(cfg: &ReplayConfig<'_>) -> ReplaySummary {
                 d.old_guards,
                 d.new_action,
                 d.new_guards
+            );
+        }
+    }
+    if total.audited_postflop_spots > 0 {
+        total.ev_leaks.sort_by(|a, b| {
+            b.ev_loss_bb
+                .partial_cmp(&a.ev_loss_bb)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let avg_loss = total.total_ev_loss_bb / total.audited_postflop_spots as f64;
+        println!(
+            "\n--- Subgame EV Leak Audit ({} postflop spots | Avg Δ={:.2} BB/spot) ---",
+            total.audited_postflop_spots, avg_loss
+        );
+        let top_n = if cfg.verbose {
+            total.ev_leaks.len()
+        } else {
+            10.min(total.ev_leaks.len())
+        };
+        for l in &total.ev_leaks[..top_n] {
+            println!(
+                "  -{:.2} BB | {} h={} {:<5} hole={} board={} pot={} call={} | logged={} ({:+.2}BB) vs best={} ({:+.2}BB) {} -> {}",
+                l.ev_loss_bb,
+                l.file_name,
+                l.hand_id,
+                l.street,
+                l.hole,
+                l.board,
+                l.pot,
+                l.to_call,
+                l.logged_action,
+                l.logged_ev_bb,
+                l.best_action,
+                l.best_ev_bb,
+                l.old_guards,
+                l.new_guards
             );
         }
     }

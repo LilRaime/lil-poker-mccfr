@@ -43,16 +43,23 @@ pub struct PostflopBucket(pub u8);
 impl PostflopBucket {
     pub const PURE_RAG_AIR_MAX: u8 = 6;
     pub const STRONG_OVERCARDS_MIN: u8 = 7;
+    pub const SHOWDOWN_HIGH_CARD_MIN: u8 = 8;
     pub const STRONG_ACE_KING_MIN: u8 = 9;
+    pub const GUTSHOT_ONE_OVER_OR_BDFD_MIN: u8 = 12;
+    pub const GUTSHOT_TWO_OVER_MIN: u8 = 13;
+    pub const STRAIGHT_DRAW_MAX: u8 = 18;
     pub const FLUSH_OESD_DRAW_MIN: u8 = 19;
     pub const NON_NUT_DRAW_MAX: u8 = 21;
     pub const NUT_DRAW_MIN: u8 = 22;
+    pub const BARE_NUT_FLUSH_DRAW_MAX: u8 = 23;
     pub const COMBO_DRAW_MIN: u8 = 24;
+    pub const FLUSH_OESD_COMBO_DRAW_MIN: u8 = 25;
     pub const NUT_COMBO_OR_PAIR_NFD_MIN: u8 = 26;
     pub const CRUSHED_PAIR: u8 = 28;
     pub const THREE_FLUSH_BOTTOM_PAIR: u8 = 29;
     pub const DRY_WEAK_BOTTOM_PAIR_MAX: u8 = 30;
     pub const BOTTOM_PAIR_REDRAW: u8 = 33;
+    pub const MID_UNDERPAIR_MIN: u8 = 34;
     pub const CLEAN_MID_PAIR_MIN: u8 = 35;
     pub const HEAVY_TURN_MID_PAIR_MAX: u8 = 36;
     pub const DRY_MID_OR_UNDERPAIR_MAX: u8 = 37;
@@ -60,13 +67,19 @@ impl PostflopBucket {
     pub const COUNTERFEITED_TOP_PAIR: u8 = 39;
     pub const FOUR_DANGER_TOP_PAIR: u8 = 40;
     pub const PAIRED_FLUSH_TP_BUCKET: u8 = 41;
+    pub const VULNERABLE_TOP_PAIR_MID_MIN: u8 = 42;
     pub const VULNERABLE_TOP_PAIR_MAX: u8 = 43;
     pub const DRY_WEAK_TOP_PAIR: u8 = 44;
     pub const STRONG_DRY_TOP_PAIR_MIN: u8 = 45;
+    pub const GOOD_DRY_TOP_PAIR_MIN: u8 = 46;
+    pub const TOP_PAIR_TOP_KICKER_MIN: u8 = 47;
+    pub const TOP_PAIR_REDRAW_MIN: u8 = 48;
     pub const HIGH_VULNERABLE_OVERPAIR: u8 = 52;
     pub const VULNERABLE_TWO_PAIR_MAX: u8 = 58;
+    pub const TOP_TWO_PAIR_MIN: u8 = 60;
     pub const CLEAN_TWO_PAIR_MIN: u8 = 61;
     pub const RIVER_DANGEROUS_OVERBET_CAP_MAX: u8 = 66;
+    pub const TRIPS_TOP_KICKER_MIN: u8 = 67;
     pub const VULNERABLE_SET_MIN: u8 = 68;
     pub const TRIPS_OR_SET_FLUSH_REDRAW: u8 = 72;
     pub const BOARD_CHOP_OR_IDIOT_STRAIGHT: u8 = 73;
@@ -194,7 +207,9 @@ impl PostflopBucket {
 
     #[inline(always)]
     pub const fn is_bare_weak_underpair(self) -> bool {
-        self.0 >= BUCKET_WEAK_PAIR_MIN as u8 && self.0 <= 34 && self.0 != Self::BOTTOM_PAIR_REDRAW
+        self.0 >= BUCKET_WEAK_PAIR_MIN as u8
+            && self.0 <= Self::MID_UNDERPAIR_MIN
+            && self.0 != Self::BOTTOM_PAIR_REDRAW
     }
 
     #[inline(always)]

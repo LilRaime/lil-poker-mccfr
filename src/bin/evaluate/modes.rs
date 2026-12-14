@@ -2,7 +2,7 @@
 
 use super::{Args, EvalTarget, eval_stacks};
 use lil_poker_mccfr::{
-    cfr::{GuardSet, GuardTuning},
+    cfr::{GuardSet, GuardTuning, parse_icm_payouts},
     game::config::BIG_BLIND,
     sim::{
         BlindScheduleConfig, CompactStrategy, GauntletConfig, HoldemBenchmarkConfig,
@@ -148,6 +148,16 @@ pub(crate) fn run_blind_schedule_mode(
 }
 
 pub(crate) fn run_multiway_mode(args: &Args, strategy_path: &str, hands: u64) {
+    let icm_payouts = match args.icm_payouts.as_deref() {
+        Some(spec) => match parse_icm_payouts(spec) {
+            Ok(v) => Some(v),
+            Err(err) => {
+                eprintln!("[evaluate] Invalid --icm-payouts '{spec}': {err}");
+                std::process::exit(2);
+            }
+        },
+        None => None,
+    };
     let stacks = eval_stacks(args);
     let mut rows = Vec::with_capacity(stacks.len());
     for bb in stacks {
@@ -159,6 +169,7 @@ pub(crate) fn run_multiway_mode(args: &Args, strategy_path: &str, hands: u64) {
             exploit_factor: args.exploit_factor,
             seed: args.seed,
             stack_size: chips,
+            icm_payouts: icm_payouts.as_deref(),
         });
         rows.push((bb, wr));
     }

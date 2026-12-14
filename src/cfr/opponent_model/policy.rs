@@ -1,13 +1,16 @@
 /*! Purified Action Sampling and Orchestration Pipeline */
 use super::exploit::ExploitRequest;
 use super::guards::{GuardId, GuardSet};
+use super::icm::icm_adjusted_pot_odds;
 use super::tracker::OpponentTracker;
 use crate::{
-    cfr::abstraction::{nash_call_shove_max_bb, nash_open_push_max_bb, preflop_strength_tier},
+    cfr::abstraction::{
+        PreflopHand, nash_call_shove_max_bb, nash_open_push_max_bb, preflop_strength_tier,
+    },
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-            ROUND_FLOP,
+            ROUND_FLOP, ROUND_PREFLOP,
         },
         holdem::{Card, RoundHistory},
     },
@@ -32,6 +35,7 @@ pub struct PolicyRequest<'a> {
     pub from_subgame: bool,
     pub my_player: Option<usize>,
     pub history: Option<&'a [RoundHistory; 4]>,
+    pub icm_bubble_factor: Option<f64>,
 }
 
 impl Default for PolicyRequest<'_> {
@@ -53,6 +57,7 @@ impl Default for PolicyRequest<'_> {
             from_subgame: false,
             my_player: None,
             history: None,
+            icm_bubble_factor: None,
         }
     }
 }
@@ -68,6 +73,7 @@ pub struct ShortStackRequest<'a> {
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
     pub legal_actions: &'a [u8],
+    pub icm_bubble_factor: Option<f64>,
 }
 
 impl Default for ShortStackRequest<'_> {
@@ -82,6 +88,7 @@ impl Default for ShortStackRequest<'_> {
             my_chips: 0,
             opp_chips: None,
             legal_actions: &[],
+            icm_bubble_factor: None,
         }
     }
 }
@@ -100,17 +107,48 @@ pub struct DecisionTrace {
 }
 
 impl OpponentTracker {
-    /** Contextual purified action sampling with opponent exploitation and guard pipeline */
-    pub fn select_action<R: Rng>(&self, req: &PolicyRequest<'_>, rng: &mut R) -> u8 {
-        self.select_action_traced(req, rng).0
+    /** Evaluates normalized post-guard action probabilities without sampling (used by LBR & diagnostics). */
+    pub fn guarded_action_probs(&self, req: &PolicyRequest<'_>) -> [f64; HOLDEM_NUM_ACTIONS] {
+        let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
+        let (probs_buf, n_legal, _, bb, eff_my_chips, _) = self.compute_guarded_legal_probs(req);
+        if req.round == ROUND_PREFLOP
+            && eff_my_chips > 0
+            && eff_my_chips <= bb * 12
+            && let Some((short_act, _)) =
+                self.select_short_stack_preflop_action(&ShortStackRequest {
+                    bucket: req.bucket,
+                    to_call: req.to_call,
+                    pot: req.pot,
+                    active_opponents: req.active_opponents,
+                    seat_position: req.seat_position,
+                    table_bb: bb,
+                    my_chips: eff_my_chips,
+                    opp_chips: req.opp_chips,
+                    legal_actions: &req.legal_actions[..n_legal],
+                    icm_bubble_factor: req.icm_bubble_factor,
+                })
+        {
+            out[short_act as usize] = 1.0;
+            return out;
+        }
+        let sum: f64 = probs_buf[..n_legal].iter().sum();
+        if sum > 1e-12 {
+            let inv = 1.0 / sum;
+            for (i, &a) in req.legal_actions.iter().take(n_legal).enumerate() {
+                out[a as usize] = probs_buf[i] * inv;
+            }
+        } else if req.legal_actions[..n_legal].contains(&CALL_CHECK) {
+            out[CALL_CHECK as usize] = 1.0;
+        } else if let Some(&first) = req.legal_actions[..n_legal].first() {
+            out[first as usize] = 1.0;
+        }
+        out
     }
 
-    /** Contextual purified action sampling that also returns a structured `DecisionTrace` */
-    pub fn select_action_traced<R: Rng>(
+    fn compute_guarded_legal_probs(
         &self,
         req: &PolicyRequest<'_>,
-        rng: &mut R,
-    ) -> (u8, DecisionTrace) {
+    ) -> ([f64; HOLDEM_NUM_ACTIONS], usize, f64, i32, i32, GuardSet) {
         let bb = if req.table_bb > 0 {
             req.table_bb
         } else {
@@ -118,7 +156,6 @@ impl OpponentTracker {
         };
         let eff_allin_threshold = (bb * self.guard_tuning.shove_allin_bb_mult).max(1);
         let active_opponents = req.active_opponents.max(1);
-        let raw_top_action = top_legal_action(req.raw_probs, req.legal_actions);
         let adjusted_probs = self.adjust_strategy_stack(&ExploitRequest {
             blueprint_probs: req.raw_probs,
             legal_actions: req.legal_actions,
@@ -164,10 +201,18 @@ impl OpponentTracker {
         };
 
         let total_pot = req.pot + req.to_call;
-        let pot_odds = if total_pot > 0 {
+        let raw_pot_odds = if total_pot > 0 {
             req.to_call as f64 / total_pot as f64
         } else {
             1.0
+        };
+        let pot_odds = if req.to_call > 0
+            && let Some(bf) = req.icm_bubble_factor
+            && bf > 1.01
+        {
+            icm_adjusted_pot_odds(raw_pot_odds, bf)
+        } else {
+            raw_pot_odds
         };
         let mut reasons = GuardSet::EMPTY;
         let is_three_flush = has_three_flush(req.board);
@@ -196,6 +241,24 @@ impl OpponentTracker {
             },
             &mut reasons,
         );
+        (probs_buf, n_legal, pot_odds, bb, eff_my_chips, reasons)
+    }
+
+    /** Contextual purified action sampling with opponent exploitation and guard pipeline */
+    pub fn select_action<R: Rng>(&self, req: &PolicyRequest<'_>, rng: &mut R) -> u8 {
+        self.select_action_traced(req, rng).0
+    }
+
+    /** Contextual purified action sampling that also returns a structured `DecisionTrace` */
+    pub fn select_action_traced<R: Rng>(
+        &self,
+        req: &PolicyRequest<'_>,
+        rng: &mut R,
+    ) -> (u8, DecisionTrace) {
+        let raw_top_action = top_legal_action(req.raw_probs, req.legal_actions);
+        let (mut probs_buf, n_legal, pot_odds, bb, eff_my_chips, mut reasons) =
+            self.compute_guarded_legal_probs(req);
+        let probs = &mut probs_buf[..n_legal];
 
         let deep_allin_purify =
             eff_my_chips > bb * 35 && req.to_call < eff_my_chips && req.pot * 3 < eff_my_chips;
@@ -258,6 +321,25 @@ impl OpponentTracker {
             }
         });
         let has_call_check = req.legal_actions.contains(&CALL_CHECK);
+        let bf = req.icm_bubble_factor.unwrap_or(1.0).max(1.0);
+        let raw_open_push = nash_open_push_max_bb(req.bucket, active_opponents);
+        let raw_call_bb = nash_call_shove_max_bb(req.bucket, active_opponents, is_maniac);
+        let max_open_push_bb = if bf > 1.05 {
+            (f64::from(raw_open_push) / bf.powf(0.35)).round() as i32
+        } else {
+            raw_open_push
+        };
+        let max_call_bb = if bf > 1.05 {
+            (f64::from(raw_call_bb) / bf.sqrt()).round() as i32
+        } else {
+            raw_call_bb
+        };
+        let raw_pot_odds = req.to_call as f64 / (req.pot + req.to_call).max(1) as f64;
+        let eff_pot_odds = if bf > 1.05 && req.to_call > 0 {
+            icm_adjusted_pot_odds(raw_pot_odds, bf)
+        } else {
+            raw_pot_odds
+        };
         let ctx = ShortStackCtx {
             bucket: req.bucket,
             to_call: req.to_call,
@@ -267,10 +349,10 @@ impl OpponentTracker {
             bb,
             my_chips: eff_chips,
             pf_tier,
-            max_open_push_bb: nash_open_push_max_bb(req.bucket, active_opponents),
-            max_call_bb: nash_call_shove_max_bb(req.bucket, active_opponents, is_maniac),
+            max_open_push_bb,
+            max_call_bb,
             is_maniac,
-            pot_odds: req.to_call as f64 / (req.pot + req.to_call).max(1) as f64,
+            pot_odds: eff_pot_odds,
             call_only_allin: req.to_call > 0 && req.to_call >= eff_chips,
             shove_action,
             call_action: if has_call_check { CALL_CHECK } else { ALL_IN },
@@ -412,10 +494,11 @@ fn decide_short_stack_premium(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
 }
 
 fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
+    let pf = PreflopHand(c.bucket);
     let is_multiway_unopened =
         c.active_opponents >= 2 && c.to_call > 0 && c.to_call <= c.bb && c.pot <= c.bb * 2;
     if c.to_call == 0 {
-        if c.bucket <= 26
+        if pf.is_pair_or_suited_ace_broadway()
             && let Some(sa) = c.shove_action
         {
             return Some((sa, GuardId::ShortStackBbIsoPush));
@@ -439,7 +522,7 @@ fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
             return Some((sa, GuardId::ShortStackNashPush));
         }
     } else if c.to_call <= c.bb && c.pot <= c.bb * 4 {
-        if (c.bucket <= 26 || (c.pf_tier == 4 && c.my_chips <= c.bb * 7))
+        if (pf.is_pair_or_suited_ace_broadway() || (c.pf_tier == 4 && c.my_chips <= c.bb * 7))
             && let Some(sa) = c.shove_action
         {
             return Some((sa, GuardId::ShortStackBb3BetShove));
@@ -457,7 +540,7 @@ fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
             || c.my_chips <= c.bb * 2
             || (c.to_call <= c.max_call_bb * c.bb && (c.pf_tier <= 5 || c.is_maniac))
     } else {
-        let non_blind_offsuit_mw = c.seat_pos <= 3 && c.bucket >= 91;
+        let non_blind_offsuit_mw = c.seat_pos <= 3 && pf.is_offsuit();
         c.my_chips <= c.bb * 2
             || (c.pot_odds <= 0.33 && c.to_call * 3 < c.my_chips)
             || (!non_blind_offsuit_mw && c.to_call <= c.max_call_bb * c.bb && c.pf_tier <= 4)
@@ -479,6 +562,7 @@ fn decide_short_stack_mid_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
 }
 
 fn decide_short_stack_low_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
+    let pf = PreflopHand(c.bucket);
     let is_hu_sb_open = c.active_opponents == 1 && c.to_call <= c.bb / 2 && c.pot <= c.bb * 2;
     let is_multiway_unopened =
         c.active_opponents >= 2 && c.to_call > 0 && c.to_call <= c.bb && c.pot <= c.bb * 2;
@@ -499,7 +583,9 @@ fn decide_short_stack_low_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
         && c.pot <= c.bb * 2
         && (c.my_chips <= c.max_open_push_bb * c.bb
             || (c.active_opponents == 1 && c.my_chips <= c.bb * 2)
-            || (c.active_opponents == 1 && c.my_chips <= c.bb * 3 && c.bucket != 158))
+            || (c.active_opponents == 1
+                && c.my_chips <= c.bb * 3
+                && c.bucket != PreflopHand::SEVEN_TWO_O))
     {
         if let Some(sa) = c.shove_action {
             return Some((sa, GuardId::ShortStackNashPush));
@@ -514,7 +600,7 @@ fn decide_short_stack_low_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
                 && c.to_call <= c.bb
                 && c.pot <= c.bb * 3
                 && c.pot_odds <= 0.28
-                && (c.pf_tier <= 7 || (c.my_chips <= c.bb * 7 && c.bucket < 135)))
+                && (c.pf_tier <= 7 || (c.my_chips <= c.bb * 7 && c.bucket < PreflopHand::T7O)))
             || (!is_hu_sb_open
                 && c.pot_odds <= 0.22
                 && (c.pf_tier <= 6 || c.to_call <= c.bb * 2)
@@ -527,7 +613,7 @@ fn decide_short_stack_low_tier(c: &ShortStackCtx) -> Option<(u8, GuardId)> {
         }
     } else if c.to_call == 0 && c.has_call_check {
         return Some((CALL_CHECK, GuardId::ShortStackBbFreeCheck));
-    } else if is_hu_sb_open && c.bucket < 91 && c.pf_tier <= 7 && !c.is_maniac {
+    } else if is_hu_sb_open && pf.is_pair_or_suited() && c.pf_tier <= 7 && !c.is_maniac {
         return None;
     } else if c.can_fold {
         return Some((FOLD, GuardId::ShortStackFold));

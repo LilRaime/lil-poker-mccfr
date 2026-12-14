@@ -46,24 +46,124 @@ pub const PREFLOP_NAMES: [&str; NUM_PREFLOP_BUCKETS] = [
 pub struct PreflopHand(pub usize);
 
 impl PreflopHand {
+    pub const AA: usize = 0;
+    pub const KK: usize = 1;
+    pub const QQ: usize = 2;
+    pub const JJ: usize = 3;
+    pub const TT: usize = 4;
+    pub const NINES: usize = 5;
+    pub const SEVENS: usize = 7;
+    pub const AKS: usize = 13;
+    pub const AQS: usize = 14;
+    pub const KJS: usize = 26;
+    pub const T9S: usize = 55;
+    pub const OFFSUIT_MIN: usize = 91;
+    pub const KTO: usize = 105;
+    pub const QJO: usize = 114;
+    pub const Q8O: usize = 117;
+    pub const Q5O: usize = 120;
+    pub const J6O: usize = 128;
+    pub const T7O: usize = 135;
+    pub const T2O: usize = 140;
+    pub const NINE_EIGHT_O: usize = 141;
+    pub const SEVEN_TWO_O: usize = 158;
+
     #[inline(always)]
     pub const fn is_pair(self) -> bool {
         self.0 <= 12
     }
 
     #[inline(always)]
+    pub const fn is_aa_or_kk(self) -> bool {
+        self.0 <= Self::KK
+    }
+
+    #[inline(always)]
+    pub const fn is_premium_shove_call_hu(self) -> bool {
+        self.0 <= Self::QQ || self.0 == Self::AKS
+    }
+
+    #[inline(always)]
+    pub const fn is_jj_or_aqs(self) -> bool {
+        self.0 == Self::JJ || self.0 == Self::AQS
+    }
+
+    #[inline(always)]
+    pub const fn is_mid_pair(self) -> bool {
+        self.0 >= Self::NINES && self.0 <= Self::SEVENS
+    }
+
+    #[inline(always)]
     pub const fn is_low_pair(self) -> bool {
-        self.0 >= 5 && self.0 <= 12
+        self.0 >= Self::NINES && self.0 <= 12
     }
 
     #[inline(always)]
     pub const fn is_suited(self) -> bool {
-        self.0 >= 13 && self.0 < 91
+        self.0 >= Self::AKS && self.0 < Self::OFFSUIT_MIN
+    }
+
+    #[inline(always)]
+    pub const fn is_pair_or_suited(self) -> bool {
+        self.0 < Self::OFFSUIT_MIN
+    }
+
+    #[inline(always)]
+    pub const fn is_pair_or_suited_ace_broadway(self) -> bool {
+        self.0 <= Self::KJS
+    }
+
+    #[inline(always)]
+    pub const fn is_suited_wheel_ace(self) -> bool {
+        self.0 >= 21 && self.0 <= 24
+    }
+
+    #[inline(always)]
+    pub const fn is_suited_connector_tier4(self) -> bool {
+        matches!(self.0, 55 | 63 | 70 | 76)
+    }
+
+    #[inline(always)]
+    pub const fn is_bb_3bet_suited_connector(self) -> bool {
+        matches!(self.0, 46 | 55 | 63 | 70 | 76)
     }
 
     #[inline(always)]
     pub const fn is_offsuit(self) -> bool {
-        self.0 >= 91
+        self.0 >= Self::OFFSUIT_MIN
+    }
+
+    #[inline(always)]
+    pub const fn is_offsuit_mid_ace(self) -> bool {
+        self.0 >= 96 && self.0 <= 99
+    }
+
+    #[inline(always)]
+    pub const fn is_playable_offsuit_broadway_or_better(self) -> bool {
+        self.0 <= Self::Q8O
+    }
+
+    #[inline(always)]
+    pub const fn is_hu_sb_steal_t8_offsuit(self) -> bool {
+        matches!(self.0, 119..=123 | 128..=130 | 136)
+    }
+
+    #[inline(always)]
+    pub const fn is_hu_sb_playable_steal_hand(self) -> bool {
+        self.is_suited()
+            || (self.0 >= 111 && self.0 <= 123)
+            || (self.0 >= 128 && self.0 <= 130)
+            || self.0 == 136
+    }
+
+    #[inline(always)]
+    pub const fn is_hu_min_open_playable_t8(self) -> bool {
+        matches!(self.0, 121..=123 | 128..=132 | 136..=138 | 144)
+    }
+
+    #[inline(always)]
+    pub const fn is_low_offsuit_tier6(self) -> bool {
+        self.0 >= Self::NINE_EIGHT_O
     }
 
     /** Connected offsuit tier-6 hands (`98o`, `87o`, `76o`, `65o`, `54o`). */
@@ -75,7 +175,7 @@ impl PreflopHand {
     /** Hands eligible for limp-punishing isolation (`0..=117`, `Q9o`, `J9o`, or connected offsuit tier-6). */
     #[inline(always)]
     pub const fn is_limp_punish_candidate(self) -> bool {
-        self.0 <= 117 || matches!(self.0, 125 | 134 | 141 | 148 | 154 | 159 | 163)
+        self.0 <= Self::Q8O || matches!(self.0, 125 | 134 | 141 | 148 | 154 | 159 | 163)
     }
 }
 

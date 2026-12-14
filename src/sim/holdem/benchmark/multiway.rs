@@ -4,16 +4,13 @@ use rand::{RngExt, SeedableRng};
 use super::deal_cards_prefix;
 use crate::{
     cfr::{
-        OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver,
-        abstraction::{
-            BUCKET_WEAK_PAIR_MIN, detect_draws, postflop_equity_bucket, preflop_bucket,
-            preflop_strength_tier,
-        },
+        BubbleFactorRequest, OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver,
+        compute_bubble_factor,
     },
     game::{
         config::{
-            BIG_BLIND, BIG_BLIND_F64, MAX_RAISES_PER_ROUND, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
-            ROUND_TURN, SMALL_BLIND, STACK_SIZE,
+            BIG_BLIND, BIG_BLIND_F64, HOLDEM_NUM_ACTIONS, MAX_RAISES_PER_ROUND, ROUND_FLOP,
+            ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
         holdem::{
             ALL_IN, CALL_CHECK, Card, FOLD as H_FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
@@ -21,7 +18,7 @@ use crate::{
         },
     },
     live::{LiveDecisionRequest, decide_action_traced_with_rng},
-    sim::{CompactStrategy, OpponentArchetype, SimStats},
+    sim::{CompactStrategy, OppSpot, OpponentArchetype, SimStats, sample_archetype_action},
 };
 
 const NUM_SEATS: usize = 6;
@@ -35,6 +32,7 @@ pub struct MultiwayBenchmarkConfig<'a> {
     pub exploit_factor: f64,
     pub seed: Option<u64>,
     pub stack_size: i32,
+    pub icm_payouts: Option<&'a [f64]>,
 }
 
 impl Default for MultiwayBenchmarkConfig<'_> {
@@ -46,6 +44,7 @@ impl Default for MultiwayBenchmarkConfig<'_> {
             exploit_factor: 0.70,
             seed: Some(2026),
             stack_size: STACK_SIZE,
+            icm_payouts: None,
         }
     }
 }
@@ -57,6 +56,7 @@ struct MultiwayResources<'a> {
     subgame_solver: &'a SubgameSolver,
     enable_subgame_search: bool,
     stack_size: i32,
+    icm_payouts: Option<&'a [f64]>,
 }
 
 struct MultiwayTableState {
@@ -64,6 +64,7 @@ struct MultiwayTableState {
     contribs: [i32; 6],
     current_bet: i32,
     raises_this_round: u8,
+    last_aggressor_seat: Option<usize>,
     history: [RoundHistory; 4],
     opp_acted_pf: [bool; 5],
     opp_pf_vpip: [bool; 5],
@@ -121,6 +122,7 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
         subgame_solver: &subgame_solver,
         enable_subgame_search: cfg.enable_subgame_search,
         stack_size,
+        icm_payouts: cfg.icm_payouts,
     };
 
     let mut duplicate_stats = SimStats::default();
@@ -131,9 +133,14 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     println!("============================================================");
     println!("Table Lineup  : Bot + TAG + STATION + MANIAC + SHOVE_BOT + ROCK (6-Max)");
     println!(
-        "Stack Depth   : {} chips ({} BB)",
+        "Stack Depth   : {} chips ({} BB){}",
         stack_size,
-        stack_size / BIG_BLIND
+        stack_size / BIG_BLIND,
+        if cfg.icm_payouts.is_some() {
+            " | ICM Active"
+        } else {
+            ""
+        }
     );
     println!(
         "Total Deals   : {} (6-Seat Duplicate Rotation = {} hands)",
@@ -186,101 +193,6 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     bb100
 }
 
-fn decide_archetype_action(
-    arch: OpponentArchetype,
-    spot: &ArchetypeSpot<'_>,
-    rng: &mut SmallRng,
-) -> u8 {
-    let (idx, _) = preflop_bucket(spot.hole[0], spot.hole[1]);
-    let tier = preflop_strength_tier(idx);
-    let bucket = if spot.round == ROUND_PREFLOP {
-        (9 - tier as usize) * 8
-    } else {
-        postflop_equity_bucket(spot.hole, spot.board_slice)
-    };
-    let (has_fd, has_sd) = if spot.round >= ROUND_FLOP {
-        detect_draws(spot.hole, spot.board_slice)
-    } else {
-        (false, false)
-    };
-
-    match arch {
-        OpponentArchetype::CallingStation => {
-            if spot.to_call == 0
-                || (spot.round == ROUND_PREFLOP
-                    && (tier <= 6 || (tier == 7 && spot.to_call <= BIG_BLIND * 4)))
-                || (spot.round >= ROUND_FLOP
-                    && (bucket >= BUCKET_WEAK_PAIR_MIN || has_fd || has_sd))
-                || spot.to_call <= BIG_BLIND * 2
-            {
-                CALL_CHECK
-            } else {
-                H_FOLD
-            }
-        }
-        OpponentArchetype::Maniac => {
-            if spot.raises_this_round < MAX_RAISES_PER_ROUND && rng.random_bool(0.45) {
-                RAISE_HALF_POT
-            } else if spot.to_call == 0 || bucket >= 20 || rng.random_bool(0.50) {
-                CALL_CHECK
-            } else {
-                H_FOLD
-            }
-        }
-        OpponentArchetype::ShoveBot => {
-            if spot.raises_this_round < MAX_RAISES_PER_ROUND
-                && ((spot.round == ROUND_PREFLOP && tier <= 4)
-                    || bucket >= 36
-                    || rng.random_bool(0.20))
-            {
-                ALL_IN
-            } else if spot.to_call == 0 {
-                CALL_CHECK
-            } else {
-                H_FOLD
-            }
-        }
-        OpponentArchetype::Rock => {
-            if (spot.round == ROUND_PREFLOP && tier <= 1)
-                || (spot.round >= ROUND_FLOP && bucket >= 54)
-            {
-                if spot.raises_this_round < MAX_RAISES_PER_ROUND {
-                    RAISE_THIRD_POT
-                } else {
-                    CALL_CHECK
-                }
-            } else if spot.to_call == 0
-                || (spot.round == ROUND_PREFLOP && tier <= 2 && spot.to_call <= BIG_BLIND * 2)
-            {
-                CALL_CHECK
-            } else {
-                H_FOLD
-            }
-        }
-        _ => {
-            /* TAG */
-            if (spot.round == ROUND_PREFLOP && tier <= 2)
-                || (spot.round >= ROUND_FLOP && bucket >= 45)
-            {
-                if spot.raises_this_round < MAX_RAISES_PER_ROUND {
-                    RAISE_THIRD_POT
-                } else {
-                    CALL_CHECK
-                }
-            } else if spot.to_call == 0
-                || (spot.round == ROUND_PREFLOP && tier <= 4 && spot.to_call <= BIG_BLIND * 3)
-                || (spot.round >= ROUND_FLOP
-                    && (bucket >= 34 || has_fd || has_sd)
-                    && spot.to_call <= spot.pot / 2)
-            {
-                CALL_CHECK
-            } else {
-                H_FOLD
-            }
-        }
-    }
-}
-
 fn apply_bot_seat_action(
     res: &MultiwayResources<'_>,
     turn: &BotTurnInfo<'_>,
@@ -297,15 +209,48 @@ fn apply_bot_seat_action(
         legal_strs.push("raise".to_string());
         legal_strs.push("all_in".to_string());
     }
-    let primary_opp = (0..6)
-        .find(|&s| s != turn.bot_seat && !state.folded[s])
-        .unwrap_or((turn.bot_seat + 1) % 6);
+    let primary_opp = state
+        .last_aggressor_seat
+        .filter(|&s| s != turn.bot_seat && !state.folded[s])
+        .unwrap_or_else(|| {
+            (0..6)
+                .find(|&s| s != turn.bot_seat && !state.folded[s])
+                .unwrap_or((turn.bot_seat + 1) % 6)
+        });
     let primary_opp_idx = if primary_opp < turn.bot_seat {
         primary_opp
     } else {
         primary_opp - 1
     };
-    let my_pos = if turn.bot_seat >= 4 { 0 } else { 1 };
+    let mut active_opp_trackers: Vec<&OpponentTracker> = Vec::with_capacity(5);
+    for (s, &is_folded) in state.folded.iter().enumerate() {
+        if s != turn.bot_seat && !is_folded {
+            let slot = (if s < turn.bot_seat { s } else { s - 1 }) % res.opp_roster.len();
+            active_opp_trackers.push(&trackers[slot]);
+        }
+    }
+    let icm_bubble_factor = res.icm_payouts.and_then(|payouts| {
+        if turn.active_now < 3 || turn.pot <= 0 {
+            return None;
+        }
+        let stacks_f: [f64; 6] =
+            std::array::from_fn(|s| f64::from((res.stack_size - state.contribs[s]).max(0)));
+        let risk = if turn.to_call > 0 {
+            turn.to_call
+        } else {
+            (turn.pot / 2).max(BIG_BLIND).max(1)
+        };
+        Some(compute_bubble_factor(&BubbleFactorRequest {
+            hero_idx: turn.bot_seat,
+            opp_idx: primary_opp,
+            stacks: &stacks_f,
+            payouts,
+            pot_chips: f64::from(turn.pot.max(1)),
+            risk_chips: f64::from(risk),
+        }))
+    });
+    let seat_position = Some(((turn.bot_seat + 4) % 6) as u8);
+    let my_pos = if turn.bot_seat <= 1 { 1 } else { 0 };
     let opp_contrib = state.contribs[primary_opp];
     let engine_contribs = if my_pos == 0 {
         [state.contribs[turn.bot_seat], opp_contrib]
@@ -330,8 +275,11 @@ fn apply_bot_seat_action(
             my_chips: turn.my_remaining,
             opp_chips: None,
             current_bet: street_current_bet,
+            seat_position,
             strategy_index: Some(res.strategy_index),
             solver: Some(res.subgame_solver),
+            active_opp_trackers: &active_opp_trackers,
+            icm_bubble_factor,
             ..Default::default()
         },
         res.strategy,
@@ -397,7 +345,34 @@ fn step_multiway_opp_seat(
 ) {
     let opp_idx = if seat < bot_seat { seat } else { seat - 1 };
     let tracker_slot = opp_idx % res.opp_roster.len();
-    let act = decide_archetype_action(res.opp_roster[tracker_slot], spot, rng);
+    let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
+    let mut legal_len = 0usize;
+    if spot.to_call > 0 {
+        legal_buf[legal_len] = H_FOLD;
+        legal_len += 1;
+    }
+    legal_buf[legal_len] = CALL_CHECK;
+    legal_len += 1;
+    if spot.raises_this_round < MAX_RAISES_PER_ROUND
+        && state.contribs[seat] + spot.to_call < res.stack_size
+    {
+        for a in [RAISE_MIN, RAISE_THIRD_POT, RAISE_HALF_POT, ALL_IN] {
+            legal_buf[legal_len] = a;
+            legal_len += 1;
+        }
+    }
+    let act = sample_archetype_action(
+        res.opp_roster[tracker_slot],
+        &OppSpot {
+            round: spot.round,
+            hole: spot.hole,
+            board: spot.board_slice,
+            legal: &legal_buf[..legal_len],
+            to_call: spot.to_call,
+            pot: spot.pot,
+        },
+        rng,
+    );
     let prev_c = state.contribs[seat];
     match act {
         H_FOLD => {
@@ -525,6 +500,7 @@ fn run_multiway_round(
 
         needs_action[seat] = false;
         if state.current_bet > prev_current_bet {
+            state.last_aggressor_seat = Some(seat);
             for other in 0..6 {
                 if other != seat && !state.folded[other] && state.contribs[other] < res.stack_size {
                     needs_action[other] = true;
@@ -582,6 +558,7 @@ fn simulate_multiway_6max_hand(
         contribs: [SMALL_BLIND, BIG_BLIND, 0, 0, 0, 0],
         current_bet: BIG_BLIND,
         raises_this_round: 0,
+        last_aggressor_seat: None,
         history: [RoundHistory::new(); 4],
         opp_acted_pf: [false; 5],
         opp_pf_vpip: [false; 5],

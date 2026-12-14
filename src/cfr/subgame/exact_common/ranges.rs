@@ -1,46 +1,28 @@
-/*!
- * Shared Deterministic Range Clustering, Action-Tree Filtering, and Blocker Math
- * for Exact River, Turn, and Flop Solvers.
- */
+/*! Shared Range Clustering, Blocker-Aware Showdown Math, and Runout Stratification */
 
-use super::exact_cfr::ExactTreeArena;
-use super::reach::OpponentReachDistribution;
-use super::solver::{OppStreetProfile, SubgameIterContext};
-use super::traversal::{compute_opponent_node_lock_multipliers, filter_subgame_legal_actions_buf};
+use super::super::reach::{
+    NUM_HOLE_COMBOS, OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior,
+    combo_index,
+};
 use crate::{
-    cfr::{
-        abstraction::postflop_equity_bucket_with_score, fallback::get_postflop_fallback_by_bucket,
-    },
+    cfr::abstraction::postflop_equity_bucket_with_score,
     game::{
-        config::{
-            CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_CARDS_DECK, NUM_RANKS, NUM_SUITS,
-            RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-        },
-        holdem::{Board, Card, DeckRemaining, Rank, TexasHoldemGame, evaluate_7cards},
+        config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_RANKS, NUM_SUITS},
+        holdem::{Card, Rank, evaluate_7cards},
     },
 };
 
-pub(super) const PRIOR_REGRET_WEIGHT: f64 = 2.0;
-
-/** Solved deterministic root distribution and per-action EVs for Hero's exact hand. */
-pub(super) struct ExactSolveResult {
-    pub root_strategy: [f64; HOLDEM_NUM_ACTIONS],
-    pub root_legal: [u8; HOLDEM_NUM_ACTIONS],
-    pub root_legal_len: usize,
-    pub root_action_evs: [f64; HOLDEM_NUM_ACTIONS],
-}
-
 /** Packed `(score, card0_id, card1_id, norm_weight)` entry for $O(|H|+|O|)$ blocker-aware sweeps. */
-pub(super) type ScoredCardCombo = (u64, u8, u8, f64);
+pub(in crate::cfr::subgame) type ScoredCardCombo = (u64, u8, u8, f64);
 
 /** Street-level quantile bucket holding normalized member hole combos. */
-pub(super) struct RangeBucket {
+pub(in crate::cfr::subgame) struct RangeBucket {
     pub base_bucket: u8,
     pub combos: Vec<([Card; 2], f64)>,
 }
 
 /** Clustered Turn or Flop ranges with Hero's exact hand isolated in slot 0. */
-pub(super) struct ClusteredStreetRanges {
+pub(in crate::cfr::subgame) struct ClusteredStreetRanges {
     pub hero_buckets: Vec<RangeBucket>,
     pub opp_buckets: Vec<RangeBucket>,
     pub hero_bases: Vec<u8>,
@@ -49,14 +31,260 @@ pub(super) struct ClusteredStreetRanges {
     pub opp_reach_init: Vec<f64>,
 }
 
+/** Shared runout branch matrix used for stratified Turn branches (Flop) and River branches (Turn). */
+pub(in crate::cfr::subgame) struct RunoutBranchMatrix {
+    pub card: Card,
+    pub prob: f64,
+    pub win_mat: Vec<f32>,
+    pub lose_mat: Vec<f32>,
+    pub compat_mat: Vec<f32>,
+    pub hero_base: Vec<u8>,
+    pub opp_base: Vec<u8>,
+}
+
+/** Borrowed grid of evaluated hero/opponent buckets and precomputed blocker totals. */
+pub(in crate::cfr::subgame) struct EvalBucketGrid<'a> {
+    pub hero_eval: &'a [Vec<ScoredCardCombo>],
+    pub hero_valid: &'a [bool],
+    pub opp_eval: &'a [Vec<ScoredCardCombo>],
+    pub opp_valid: &'a [bool],
+    pub opp_totals: &'a [OppComboTotals],
+}
+
+/** Mutable accumulator matrices for probability-weighted win/lose/compatibility sums. */
+pub(in crate::cfr::subgame) struct EquitySumMats {
+    pub win_sum: Vec<f64>,
+    pub lose_sum: Vec<f64>,
+    pub compat_sum: Vec<f64>,
+    pub w_sum: Vec<f64>,
+}
+
+impl EquitySumMats {
+    pub(in crate::cfr::subgame) fn zeros(mat_len: usize) -> Self {
+        Self {
+            win_sum: vec![0.0f64; mat_len],
+            lose_sum: vec![0.0f64; mat_len],
+            compat_sum: vec![0.0f64; mat_len],
+            w_sum: vec![0.0f64; mat_len],
+        }
+    }
+
+    pub(in crate::cfr::subgame) fn normalize(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        normalize_weighted_equity_mats(&self.win_sum, &self.lose_sum, &self.compat_sum, &self.w_sum)
+    }
+
+    pub(in crate::cfr::subgame) fn add_weighted_mats(
+        &mut self,
+        weight: f64,
+        win_mat: &[f32],
+        lose_mat: &[f32],
+        compat_mat: &[f32],
+        child_w_sum: &[f64],
+    ) {
+        for c in 0..self.w_sum.len() {
+            if child_w_sum[c] > 1e-12 {
+                self.win_sum[c] += weight * (win_mat[c] as f64);
+                self.lose_sum[c] += weight * (lose_mat[c] as f64);
+                self.compat_sum[c] += weight * (compat_mat[c] as f64);
+                self.w_sum[c] += weight;
+            }
+        }
+    }
+}
+
+/** Spec bundling range metadata needed to finalize a `SolvedStreetPosterior`. */
+pub(in crate::cfr::subgame) struct StreetPosteriorSpec<'a> {
+    pub round: u8,
+    pub my_player: usize,
+    pub board: &'a [Card],
+    pub root_actions_len: usize,
+    pub hero_buckets: &'a [RangeBucket],
+    pub opp_buckets: &'a [RangeBucket],
+    pub hero_dist: &'a OpponentReachDistribution,
+    pub opp_dist: &'a OpponentReachDistribution,
+}
+
+/** Maps a range's quantile buckets and 1326-combo distribution into fixed cross-street arrays. */
+pub(in crate::cfr::subgame) fn build_street_posterior_from_paths(
+    spec: &StreetPosteriorSpec<'_>,
+    paths: Vec<StreetActionPosterior>,
+) -> Option<SolvedStreetPosterior> {
+    if paths.is_empty() {
+        return None;
+    }
+    let map_side = |buckets: &[RangeBucket], dist: &OpponentReachDistribution| {
+        let mut combo_bucket = Box::new([u8::MAX; NUM_HOLE_COMBOS]);
+        for (b_idx, rb) in buckets.iter().enumerate() {
+            let b_u8 = b_idx.min(u8::MAX as usize - 1) as u8;
+            for &(combo, _) in &rb.combos {
+                if combo[0] != combo[1] {
+                    combo_bucket[combo_index(combo[0], combo[1])] = b_u8;
+                }
+            }
+        }
+        let mut base_weights = Box::new([1e-5f64; NUM_HOLE_COMBOS]);
+        let inv = if dist.total_weight > 1e-12 {
+            1.0 / dist.total_weight
+        } else {
+            1.0
+        };
+        for (&combo, &w) in dist.combos.iter().zip(dist.weights.iter()) {
+            if combo[0] != combo[1] {
+                base_weights[combo_index(combo[0], combo[1])] = (w * inv).max(1e-6);
+            }
+        }
+        (combo_bucket, base_weights)
+    };
+    let (hero_combo_bucket, hero_base_weights) = map_side(spec.hero_buckets, spec.hero_dist);
+    let (opp_combo_bucket, opp_base_weights) = map_side(spec.opp_buckets, spec.opp_dist);
+    let mut board_prefix = [Card::default(); 5];
+    let board_len = spec.board.len().min(5);
+    board_prefix[..board_len].copy_from_slice(&spec.board[..board_len]);
+    Some(SolvedStreetPosterior {
+        round: spec.round,
+        my_player: spec.my_player,
+        board_prefix,
+        board_len,
+        root_actions_len: spec.root_actions_len,
+        hero_combo_bucket,
+        opp_combo_bucket,
+        hero_base_weights,
+        opp_base_weights,
+        paths,
+    })
+}
+
 #[inline(always)]
-pub(super) fn card_id(c: Card) -> u8 {
+pub(in crate::cfr::subgame) fn card_id(c: Card) -> u8 {
     (c.rank as u8) * (NUM_SUITS as u8) + (c.suit as u8)
 }
 
 #[inline]
-pub(super) fn same_hole_cards(a: [Card; 2], b: [Card; 2]) -> bool {
+pub(in crate::cfr::subgame) fn same_hole_cards(a: [Card; 2], b: [Card; 2]) -> bool {
     (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
+}
+
+/**
+ * Evaluates every combo in `bucket` not blocked by `excluded` against `board_5`,
+ * sorting `out_combos` by 7-card score and normalizing weights to sum to 1.0.
+ * Returns `Some((best_combo, best_score))` when at least one unblocked combo remains.
+ */
+pub(in crate::cfr::subgame) fn eval_bucket_combos_excluding(
+    bucket: &RangeBucket,
+    board_5: &[Card; NUM_COMMUNITY_CARDS],
+    excluded: &[Card],
+    out_combos: &mut Vec<ScoredCardCombo>,
+) -> Option<([Card; 2], u64)> {
+    out_combos.clear();
+    let mut best_w = -1.0f64;
+    let mut best_score = 0u64;
+    let mut best_combo = bucket.combos[0].0;
+    let mut sum_w = 0.0f64;
+
+    for &(combo, w) in &bucket.combos {
+        if excluded.contains(&combo[0]) || excluded.contains(&combo[1]) {
+            continue;
+        }
+        let score = evaluate_7cards(&combo, board_5);
+        out_combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
+        sum_w += w;
+        if w > best_w {
+            best_w = w;
+            best_score = score;
+            best_combo = combo;
+        }
+    }
+    if sum_w <= 1e-15 {
+        return None;
+    }
+    out_combos.sort_unstable_by_key(|&(score, _, _, _)| score);
+    let inv = 1.0 / sum_w;
+    for c in out_combos.iter_mut() {
+        c.3 *= inv;
+    }
+    Some((best_combo, best_score))
+}
+
+/** Accumulates probability-weighted pairwise blocker-aware equity across all `(hero, opp)` bucket pairs. */
+pub(in crate::cfr::subgame) fn accumulate_pairwise_equity_mat(
+    grid: &EvalBucketGrid<'_>,
+    weight: f64,
+    sums: &mut EquitySumMats,
+) {
+    let h_len = grid.hero_eval.len();
+    let o_len = grid.opp_eval.len();
+    for h in 0..h_len {
+        if !grid.hero_valid[h] {
+            continue;
+        }
+        for o in 0..o_len {
+            if !grid.opp_valid[o] {
+                continue;
+            }
+            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
+                &grid.hero_eval[h],
+                &grid.opp_eval[o],
+                &grid.opp_totals[o],
+            );
+            let cell = h * o_len + o;
+            sums.win_sum[cell] += weight * win_c;
+            sums.lose_sum[cell] += weight * lose_c;
+            sums.compat_sum[cell] += weight * compat_c;
+            sums.w_sum[cell] += weight;
+        }
+    }
+}
+
+/** Computes exact single-runout `(win_mat, lose_mat, compat_mat)` and per-cell validity mask. */
+pub(in crate::cfr::subgame) fn compute_runout_equity_mats(
+    grid: &EvalBucketGrid<'_>,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>) {
+    let h_len = grid.hero_eval.len();
+    let o_len = grid.opp_eval.len();
+    let mat_len = h_len * o_len;
+    let mut s_win = vec![0.5f32; mat_len];
+    let mut s_lose = vec![0.5f32; mat_len];
+    let mut s_compat = vec![1.0f32; mat_len];
+    let mut s_valid = vec![0u8; mat_len];
+
+    for h in 0..h_len {
+        if !grid.hero_valid[h] {
+            continue;
+        }
+        for o in 0..o_len {
+            if !grid.opp_valid[o] {
+                continue;
+            }
+            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
+                &grid.hero_eval[h],
+                &grid.opp_eval[o],
+                &grid.opp_totals[o],
+            );
+            let cell = h * o_len + o;
+            s_win[cell] = win_c as f32;
+            s_lose[cell] = lose_c as f32;
+            s_compat[cell] = compat_c as f32;
+            s_valid[cell] = 1;
+        }
+    }
+    (s_win, s_lose, s_compat, s_valid)
+}
+
+/** Merges a single runout's `f32` matrices into running `f64` all-in sums. */
+pub(in crate::cfr::subgame) fn accum_valid_runout_into_sums(
+    weight: f64,
+    branch: &RunoutBranchMatrix,
+    valid: &[u8],
+    allin_sums: &mut EquitySumMats,
+) {
+    for (cell, &v) in valid.iter().enumerate() {
+        if v != 0 {
+            allin_sums.win_sum[cell] += weight * (branch.win_mat[cell] as f64);
+            allin_sums.lose_sum[cell] += weight * (branch.lose_mat[cell] as f64);
+            allin_sums.compat_sum[cell] += weight * (branch.compat_mat[cell] as f64);
+            allin_sums.w_sum[cell] += weight;
+        }
+    }
 }
 
 fn finalize_range_bucket(group: &[(u8, u64, [Card; 2], f64)]) -> (RangeBucket, f64) {
@@ -118,7 +346,7 @@ fn cluster_range_quantiles(
     (buckets, weights)
 }
 
-pub(super) fn build_clustered_street_ranges(
+pub(in crate::cfr::subgame) fn build_clustered_street_ranges(
     hole: [Card; 2],
     board: &[Card],
     opp_dist: &OpponentReachDistribution,
@@ -191,64 +419,38 @@ pub(super) fn build_clustered_street_ranges(
     })
 }
 
-pub(super) fn normalize_weighted_equity_mats(
+pub(in crate::cfr::subgame) fn normalize_weighted_equity_mats(
     win_sum: &[f64],
     lose_sum: &[f64],
     compat_sum: &[f64],
     w_sum: &[f64],
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let mat_len = w_sum.len();
-    let mut win_mat = vec![0.5f64; mat_len];
-    let mut lose_mat = vec![0.5f64; mat_len];
-    let mut compat_mat = vec![1.0f64; mat_len];
+    let mut win_mat = vec![0.5f32; mat_len];
+    let mut lose_mat = vec![0.5f32; mat_len];
+    let mut compat_mat = vec![1.0f32; mat_len];
     for c in 0..mat_len {
         let w = w_sum[c];
         if w > 1e-12 {
             let inv = 1.0 / w;
-            win_mat[c] = win_sum[c] * inv;
-            lose_mat[c] = lose_sum[c] * inv;
-            compat_mat[c] = compat_sum[c] * inv;
+            win_mat[c] = (win_sum[c] * inv) as f32;
+            lose_mat[c] = (lose_sum[c] * inv) as f32;
+            compat_mat[c] = (compat_sum[c] * inv) as f32;
         }
     }
     (win_mat, lose_mat, compat_mat)
 }
 
-pub(super) fn build_exact_root_game(
-    iter_ctx: &SubgameIterContext<'_>,
-    board_slice: &[Card],
-    deck_rem: &[Card],
-    round: u8,
-) -> TexasHoldemGame {
-    let is_wet_flop = board_slice[0].suit == board_slice[1].suit
-        || board_slice[1].suit == board_slice[2].suit
-        || board_slice[0].suit == board_slice[2].suit;
-    TexasHoldemGame {
-        hole: [*iter_ctx.hole, *iter_ctx.hole],
-        board: Board::from_slice(board_slice),
-        deck_remaining: DeckRemaining::from_slice(deck_rem),
-        history: *iter_ctx.hist_rounds,
-        contributions: iter_ctx.contributions,
-        current_player: iter_ctx.my_player,
-        round,
-        raises_this_round: iter_ctx.raises_this_round,
-        stack_size: iter_ctx.stack_size,
-        terminal: false,
-        returns: [0.0, 0.0],
-        showdown_outcome: i8::MIN,
-        is_wet_flop,
-    }
-}
-
 /** Precomputed opponent bucket total weight and 52-card blocker histogram. */
 #[derive(Clone, Copy)]
-pub(super) struct OppComboTotals {
+pub(in crate::cfr::subgame) struct OppComboTotals {
     pub all_total: f64,
     pub all_card: [f64; NUM_CARDS_DECK],
 }
 
 impl OppComboTotals {
     #[inline]
-    pub(super) fn from_combos(o_combos: &[ScoredCardCombo]) -> Self {
+    pub(in crate::cfr::subgame) fn from_combos(o_combos: &[ScoredCardCombo]) -> Self {
         let mut all_total = 0.0f64;
         let mut all_card = [0.0f64; NUM_CARDS_DECK];
         for &(_, c0, c1, wo) in o_combos {
@@ -269,7 +471,7 @@ impl OppComboTotals {
  * reusing precomputed `OppComboTotals`.
  */
 #[inline]
-pub(super) fn pairwise_sorted_win_lose_compat_with_totals(
+pub(in crate::cfr::subgame) fn pairwise_sorted_win_lose_compat_with_totals(
     h_combos: &[ScoredCardCombo],
     o_combos: &[ScoredCardCombo],
     o_totals: &OppComboTotals,
@@ -343,7 +545,7 @@ pub(super) fn pairwise_sorted_win_lose_compat_with_totals(
  * Deterministic board-texture stratification selecting up to `max_groups`
  * representative runout cards with exact stratum probability weights summing to 1.0.
  */
-pub(super) fn select_stratified_cards(
+pub(in crate::cfr::subgame) fn select_stratified_cards(
     all_cards: &[Card],
     board: &[Card],
     max_groups: usize,
@@ -429,252 +631,4 @@ pub(super) fn select_stratified_cards(
         .into_iter()
         .map(|g| (g[g.len() / 2], g.len() as f64 * inv_total))
         .collect()
-}
-
-/** Writes dense regret-matched action probabilities into `out[..regrets.len()]`. */
-#[inline(always)]
-pub(super) fn regret_match_dense(regrets: &[f64], out: &mut [f64; HOLDEM_NUM_ACTIONS]) {
-    let n = regrets.len();
-    let mut sum = 0.0f64;
-    for k in 0..n {
-        let pos = regrets[k].max(0.0);
-        out[k] = pos;
-        sum += pos;
-    }
-    if sum > 1e-12 {
-        let inv = 1.0 / sum;
-        for item in out.iter_mut().take(n) {
-            *item *= inv;
-        }
-    } else if n > 0 {
-        let u = 1.0 / n as f64;
-        for item in out.iter_mut().take(n) {
-            *item = u;
-        }
-    }
-}
-
-/** Normalizes dense `strat_sum[..legal.len()]` into a sparse `[f64; HOLDEM_NUM_ACTIONS]` array,
- * falling back to positive regret-matching on `regrets` when `strat_sum` is zero. */
-#[inline]
-pub(super) fn normalize_avg_dense(
-    strat_sum: &[f64],
-    regrets: &[f64],
-    legal: &[u8],
-) -> [f64; HOLDEM_NUM_ACTIONS] {
-    let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
-    let mut sum = 0.0f64;
-    for (k, &a) in legal.iter().enumerate() {
-        let v = strat_sum[k].max(0.0);
-        out[a as usize] = v;
-        sum += v;
-    }
-    if sum > 1e-12 {
-        let inv = 1.0 / sum;
-        for &a in legal {
-            out[a as usize] *= inv;
-        }
-    } else {
-        let mut dense = [0.0f64; HOLDEM_NUM_ACTIONS];
-        regret_match_dense(regrets, &mut dense);
-        for (k, &a) in legal.iter().enumerate() {
-            out[a as usize] = dense[k];
-        }
-    }
-    out
-}
-
-#[inline]
-pub(super) fn push_unique_action(buf: &mut [u8; HOLDEM_NUM_ACTIONS], len: &mut usize, action: u8) {
-    if !buf[..*len].contains(&action) && *len < HOLDEM_NUM_ACTIONS {
-        buf[*len] = action;
-        *len += 1;
-    }
-}
-
-#[inline]
-pub(super) fn filter_exact_tree_actions_buf(
-    game: &TexasHoldemGame,
-    cur_p: usize,
-    is_root: bool,
-    max_raises_branch: u8,
-    buf: &mut [u8; HOLDEM_NUM_ACTIONS],
-) -> usize {
-    let len = filter_subgame_legal_actions_buf(game, cur_p, buf);
-    if is_root || game.raises_this_round < max_raises_branch || len <= 3 {
-        return len;
-    }
-    let src = *buf;
-    let mut out_len = 0usize;
-    let mut max_raise: Option<u8> = None;
-    for &a in &src[..len] {
-        if a == FOLD || a == CALL_CHECK {
-            buf[out_len] = a;
-            out_len += 1;
-        } else if a >= RAISE_MIN {
-            max_raise = Some(max_raise.map_or(a, |prev| prev.max(a)));
-        }
-    }
-    if let Some(mr) = max_raise {
-        buf[out_len] = mr;
-        out_len += 1;
-    }
-    out_len
-}
-
-#[inline]
-pub(super) fn filter_street_tree_actions_buf(
-    game: &TexasHoldemGame,
-    cur_p: usize,
-    is_root: bool,
-    in_next_street: bool,
-    buf: &mut [u8; HOLDEM_NUM_ACTIONS],
-) -> usize {
-    let raw_len = filter_subgame_legal_actions_buf(game, cur_p, buf);
-    if is_root {
-        return raw_len;
-    }
-    let src = *buf;
-    let src_slice = &src[..raw_len];
-    let mid_raise = if src_slice.contains(&RAISE_THIRD_POT) {
-        Some(RAISE_THIRD_POT)
-    } else {
-        src_slice.iter().copied().find(|&a| a >= RAISE_MIN)
-    };
-    let half_or_max = if src_slice.contains(&RAISE_HALF_POT) {
-        Some(RAISE_HALF_POT)
-    } else {
-        src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max()
-    };
-    let max_raise = src_slice.iter().copied().filter(|&a| a >= RAISE_MIN).max();
-
-    let mut out_len = 0usize;
-    if src_slice.contains(&FOLD) {
-        push_unique_action(buf, &mut out_len, FOLD);
-    }
-    if src_slice.contains(&CALL_CHECK) {
-        push_unique_action(buf, &mut out_len, CALL_CHECK);
-    }
-
-    if in_next_street {
-        if game.raises_this_round == 0 {
-            if let Some(m) = mid_raise {
-                push_unique_action(buf, &mut out_len, m);
-            }
-            if let Some(h) = half_or_max {
-                push_unique_action(buf, &mut out_len, h);
-            }
-        } else if game.raises_this_round == 1
-            && let Some(mx) = max_raise
-        {
-            push_unique_action(buf, &mut out_len, mx);
-        }
-    } else if game.raises_this_round == 0 {
-        if let Some(m) = mid_raise {
-            push_unique_action(buf, &mut out_len, m);
-        }
-        if let Some(mx) = max_raise {
-            push_unique_action(buf, &mut out_len, mx);
-        }
-    } else if game.raises_this_round == 1
-        && let Some(h) = half_or_max
-    {
-        push_unique_action(buf, &mut out_len, h);
-    }
-    out_len
-}
-
-pub(super) struct DecisionNodeInitCfg<'a> {
-    pub cur_p: usize,
-    pub my_player: usize,
-    pub is_root: bool,
-    pub legal: &'a [u8],
-    pub hero_bases: &'a [u8],
-    pub opp_bases: &'a [u8],
-    pub blueprint_root_opt: Option<&'a [f64; HOLDEM_NUM_ACTIONS]>,
-    pub opp_prior_bias: Option<(f64, f64)>,
-    pub opp_profile: Option<OppStreetProfile>,
-}
-
-/** Appends dense per-bucket decision priors, strategy sums, and optional opponent locks
- * into `arena`, returning `(data_offset, lock_offset)`. */
-pub(super) fn push_decision_node_tables(
-    arena: &mut ExactTreeArena,
-    game: &TexasHoldemGame,
-    cfg: &DecisionNodeInitCfg<'_>,
-) -> (usize, usize) {
-    let cur_p = cfg.cur_p;
-    let legal = cfg.legal;
-    let legal_len = legal.len();
-    let opp = 1 - cur_p;
-    let to_call = (game.contributions[opp] - game.contributions[cur_p]).max(0);
-    let pot = game.contributions[0] + game.contributions[1];
-    let facing_bet = to_call > 0;
-
-    let data_offset = arena.regrets.len();
-    if cur_p == cfg.my_player {
-        let h_len = cfg.hero_bases.len();
-        let total = h_len * legal_len;
-        arena.regrets.reserve(total);
-        arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
-        for (h, &b) in cfg.hero_bases.iter().enumerate() {
-            let base_b = b as usize;
-            let prior = if cfg.is_root
-                && h == 0
-                && let Some(bp) = cfg.blueprint_root_opt
-            {
-                let mut arr = [0.0f64; HOLDEM_NUM_ACTIONS];
-                let mut s = 0.0f64;
-                for &a in legal {
-                    let v = bp[a as usize].max(0.0);
-                    arr[a as usize] = v;
-                    s += v;
-                }
-                if s > 1e-12 {
-                    for &a in legal {
-                        arr[a as usize] /= s;
-                    }
-                    arr
-                } else {
-                    get_postflop_fallback_by_bucket(base_b, game.round, to_call, pot, legal)
-                }
-            } else {
-                get_postflop_fallback_by_bucket(base_b, game.round, to_call, pot, legal)
-            };
-            for &a in legal {
-                arena.regrets.push(prior[a as usize] * PRIOR_REGRET_WEIGHT);
-            }
-        }
-        (data_offset, usize::MAX)
-    } else {
-        let o_len = cfg.opp_bases.len();
-        let total = o_len * legal_len;
-        arena.regrets.reserve(total);
-        arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
-        let has_lock = cfg.opp_prior_bias.is_some() || cfg.opp_profile.is_some();
-        let lock_offset = if has_lock {
-            let off = arena.opp_locks.len();
-            arena.opp_locks.reserve(o_len);
-            off
-        } else {
-            usize::MAX
-        };
-        for &b in cfg.opp_bases {
-            let base_b = b as usize;
-            let prior = get_postflop_fallback_by_bucket(base_b, game.round, to_call, pot, legal);
-            for &a in legal {
-                arena.regrets.push(prior[a as usize] * PRIOR_REGRET_WEIGHT);
-            }
-            if has_lock {
-                arena.opp_locks.push(compute_opponent_node_lock_multipliers(
-                    game,
-                    facing_bet,
-                    Some(base_b),
-                    cfg.opp_prior_bias,
-                    cfg.opp_profile,
-                ));
-            }
-        }
-        (data_offset, lock_offset)
-    }
 }

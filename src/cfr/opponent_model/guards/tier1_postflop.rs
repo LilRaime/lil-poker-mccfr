@@ -45,7 +45,7 @@ impl OpponentTracker {
         let is_low_spr_strong = ctx.my_chips > 0
             && ctx.pot > 0
             && ctx.my_chips * 20 <= ctx.pot * 13
-            && ctx.bucket >= 46
+            && ctx.post_bucket.as_u8() >= PostflopBucket::GOOD_DRY_TOP_PAIR_MIN
             && !(ctx.is_three_flush && ctx.bucket < BUCKET_FLUSH_MIN)
             && !(ctx.is_paired_board && ctx.bucket < BUCKET_OVERPAIR_MIN);
         let is_3bet_pot_flop_overpair_plus = ctx.round == ROUND_FLOP
@@ -166,14 +166,16 @@ impl OpponentTracker {
             || ctx.profile.is_overbet_bluffer
             || ctx.profile.is_hyper_aggressor;
         let is_frequent_cbettor = self.flop_cbet_opps >= 4 && self.flop_cbet_freq() >= 0.65;
-        let eligible_hand = ctx.bucket >= 48
-            || (ctx.bucket >= 47 && !ctx.is_paired_board)
+        let eligible_hand = pb.as_u8() >= PostflopBucket::TOP_PAIR_REDRAW_MIN
+            || (pb.as_u8() >= PostflopBucket::TOP_PAIR_TOP_KICKER_MIN && !ctx.is_paired_board)
             || pb.is_combo_draw()
             || (pb.is_nut_or_combo_draw()
                 && ctx.to_call <= ctx.bb * 4
                 && ctx.pot_odds <= 0.30
                 && !ctx.is_paired_board)
-            || (is_frequent_cbettor && ctx.bucket >= 46 && !ctx.is_paired_board)
+            || (is_frequent_cbettor
+                && pb.as_u8() >= PostflopBucket::GOOD_DRY_TOP_PAIR_MIN
+                && !ctx.is_paired_board)
             || (is_aggro_opp && pb.as_u8() >= PostflopBucket::DRY_WEAK_TOP_PAIR);
         if ctx.round != ROUND_FLOP
             || ctx.to_call <= 0
@@ -211,70 +213,30 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        if ctx.is_preflop
+        if ctx.from_subgame
+            || ctx.round < ROUND_TURN
             || ctx.to_call != 0
-            || ctx.is_four_board_danger
+            || ctx.is_paired_board
+            || ctx.is_dangerous_board
             || ctx.is_three_flush
+            || ctx.is_four_board_danger
+            || ctx.bucket < BUCKET_TRIPS_MIN
+            || ctx.post_bucket.is_board_chop_or_idiot_straight()
             || !self.is_guard_enabled(GuardId::PostPolarizedValueSizing)
         {
             return;
         }
-        let pb = ctx.post_bucket;
-        if ctx.round == ROUND_FLOP
-            && !ctx.profile.is_passive_station
-            && (pb.is_nut_or_combo_draw() || (pb.is_non_nut_draw() && ctx.pot < ctx.bb * 8))
-            && let Some(hp_i) =
-                first_action_idx(ctx.legal_actions, &[RAISE_HALF_POT, RAISE_THIRD_POT])
-        {
-            let mut shifted = 0.0f64;
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK)
-                && probs[c_i] > 0.35
-            {
-                let s = probs[c_i] * 0.40;
-                probs[c_i] -= s;
-                shifted += s;
-            }
-            if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN)
-                && m_i != hp_i
-            {
-                let s = probs[m_i] * 0.40;
-                probs[m_i] -= s;
-                shifted += s;
-            }
-            if shifted > 0.0 {
-                probs[hp_i] += shifted;
-                reasons.insert(GuardId::PostPolarizedValueSizing);
-            }
-            return;
-        }
-        let turn_river_eligible = !ctx.from_subgame
-            && ctx.round >= ROUND_TURN
-            && !pb.is_board_chop_or_idiot_straight()
-            && (ctx.bucket >= BUCKET_TRIPS_MIN
-                || (!ctx.is_paired_board
-                    && !ctx.is_dangerous_board
-                    && pb.as_u8() >= PostflopBucket::CLEAN_TWO_PAIR_MIN))
-            && (!ctx.is_dangerous_board
-                || pb.as_u8() >= PostflopBucket::CLEAN_UNPAIRED_STRAIGHT_MIN);
-        if turn_river_eligible && let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT) {
+        if let Some(hp_i) = action_idx(ctx.legal_actions, RAISE_HALF_POT) {
             let mut shifted = 0.0f64;
             if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
-                let frac = if ctx.round == ROUND_RIVER
-                    && ctx.bucket >= BUCKET_TRIPS_MIN
-                    && !ctx.is_dangerous_board
-                {
-                    0.65
-                } else {
-                    0.45
-                };
-                let s = probs[m_i] * frac;
+                let s = probs[m_i] * 0.55;
                 probs[m_i] -= s;
                 shifted += s;
             }
             if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK)
-                && probs[c_i] > 0.30
+                && probs[c_i] > 0.40
             {
-                let s = probs[c_i] * 0.30;
+                let s = probs[c_i] * 0.20;
                 probs[c_i] -= s;
                 shifted += s;
             }
@@ -325,6 +287,9 @@ impl OpponentTracker {
         };
         let check_thresh = if is_strong_tp_or_two_pair { 0.45 } else { 0.50 };
         let shift_frac = if is_strong_tp_or_two_pair { 0.50 } else { 0.45 };
+        if ctx.from_subgame && probs[c_i] >= 0.95 {
+            return;
+        }
         if probs[c_i] > check_thresh {
             let shift = probs[c_i] * shift_frac;
             probs[c_i] -= shift;

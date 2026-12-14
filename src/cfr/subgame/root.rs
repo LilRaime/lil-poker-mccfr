@@ -215,35 +215,55 @@ where
     H: HistoryActions + ?Sized,
     S: StrategySource + ?Sized,
 {
+    let opp = 1 - req.my_player;
+    let to_call = (req.contributions[opp] - req.contributions[req.my_player]).max(0);
+    let pot = req.contributions[0] + req.contributions[1];
+    let pre_pot = (pot - to_call).max(1);
+    let facing_bet_pot_ratio = (to_call > 0).then(|| to_call as f64 / pre_pot as f64);
+
+    let opp_req = ReachRequest {
+        remaining_deck,
+        board: req.board,
+        round: req.round,
+        target_player: Some(opp),
+        active_player: Some(req.my_player),
+        opp_vpip: req.opp_vpip,
+        opp_pfr: req.opp_pfr,
+        opp_aggression: req.opp_aggression,
+        opp_overbet_value_rate: req.opp_profile.and_then(|p| p.overbet_value_rate),
+        opp_small_bet_bluff_rate: req.opp_profile.and_then(|p| p.small_bet_bluff_rate),
+        facing_bet_pot_ratio,
+    };
+    let opp_prior_storage = ctx
+        .last_solved_posterior
+        .as_ref()
+        .and_then(|p| p.project_for_next_street(&opp_req, history));
+    let eff_opp_prior = opp_prior_storage.as_ref().or(ctx.last_opp_reach.as_ref());
     let reach_dist = OpponentReachDistribution::build_with_source_prior(
-        &ReachRequest {
-            remaining_deck,
-            board: req.board,
-            round: req.round,
-            target_player: Some(1 - req.my_player),
-            active_player: Some(req.my_player),
-            opp_vpip: req.opp_vpip,
-            opp_pfr: req.opp_pfr,
-            opp_aggression: req.opp_aggression,
-            opp_overbet_value_rate: req.opp_profile.and_then(|p| p.overbet_value_rate),
-            opp_small_bet_bluff_rate: req.opp_profile.and_then(|p| p.small_bet_bluff_rate),
-        },
+        &opp_req,
         history,
         strategy_source,
-        ctx.last_opp_reach.as_ref(),
+        eff_opp_prior,
     );
+
+    let hero_req = ReachRequest {
+        remaining_deck: board_only_deck,
+        board: req.board,
+        round: req.round,
+        target_player: Some(req.my_player),
+        active_player: Some(req.my_player),
+        ..Default::default()
+    };
+    let hero_prior_storage = ctx
+        .last_solved_posterior
+        .as_ref()
+        .and_then(|p| p.project_for_next_street(&hero_req, history));
+    let eff_hero_prior = hero_prior_storage.as_ref().or(ctx.last_hero_reach.as_ref());
     let hero_reach = OpponentReachDistribution::build_with_source_prior(
-        &ReachRequest {
-            remaining_deck: board_only_deck,
-            board: req.board,
-            round: req.round,
-            target_player: Some(req.my_player),
-            active_player: Some(req.my_player),
-            ..Default::default()
-        },
+        &hero_req,
         history,
         strategy_source,
-        ctx.last_hero_reach.as_ref(),
+        eff_hero_prior,
     );
     (reach_dist, hero_reach)
 }
