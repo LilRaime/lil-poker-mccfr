@@ -18,9 +18,9 @@ use super::exact_common::{
     OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
     StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
     accumulate_pairwise_equity_mat, build_clustered_street_ranges, build_exact_root_game,
-    build_street_posterior_from_paths, collect_street_decision_transitions,
-    eval_bucket_combos_excluding, eval_chance_branches_avg, normalize_weighted_equity_mats,
-    prepare_street_decision_node, select_stratified_cards,
+    build_street_posterior_from_paths, collect_street_decision_transitions, count_active_combos,
+    dynamic_street_bucket_cap, eval_bucket_combos_excluding, eval_chance_branches_avg,
+    normalize_weighted_equity_mats, prepare_street_decision_node, select_stratified_cards,
 };
 use super::leaf::{build_turn_leaf_payoff_mat, fill_turn_leaf_ev};
 use super::reach::{OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior};
@@ -34,7 +34,6 @@ use crate::{
 };
 use rayon::prelude::*;
 
-const MAX_FLOP_BUCKETS: usize = 14;
 const MAX_STRATIFIED_TURNS_D2: usize = 6;
 const MAX_STRATIFIED_TURNS_D1: usize = 10;
 const RIVERS_PER_TURN: usize = 4;
@@ -87,22 +86,28 @@ impl ExactDecisionNode for FlopNode {
 }
 
 fn representative_turn_base(bucket: &RangeBucket, board_4: [Card; 4], turn_card: Card) -> u8 {
-    let mut best_w = -1.0f64;
-    let mut best_combo = bucket.combos[0].0;
+    let mut entries: Vec<(u8, f64)> = Vec::with_capacity(bucket.combos.len());
+    let mut total_w = 0.0f64;
     for &(combo, w) in &bucket.combos {
-        if combo[0] == turn_card || combo[1] == turn_card {
+        if combo[0] == turn_card || combo[1] == turn_card || w <= 0.0 {
             continue;
         }
-        if w > best_w {
-            best_w = w;
-            best_combo = combo;
+        entries.push((postflop_equity_bucket(&combo, &board_4) as u8, w));
+        total_w += w;
+    }
+    if entries.is_empty() || total_w <= 0.0 {
+        return bucket.base_bucket;
+    }
+    entries.sort_unstable_by_key(|&(base, _)| base);
+    let half_w = total_w * 0.5;
+    let mut cum_w = 0.0f64;
+    for (base, w) in entries {
+        cum_w += w;
+        if cum_w >= half_w {
+            return base;
         }
     }
-    if best_w > 0.0 {
-        postflop_equity_bucket(&best_combo, &board_4) as u8
-    } else {
-        bucket.base_bucket
-    }
+    bucket.base_bucket
 }
 
 fn compute_flop_turn_branch(
@@ -194,6 +199,7 @@ fn build_flop_ranges(
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
     effective_max_depth: u8,
+    max_buckets: usize,
     threads: usize,
 ) -> Option<FlopRanges> {
     if board.len() != FLOP_BOARD_CARDS {
@@ -201,7 +207,7 @@ fn build_flop_ranges(
     }
     let board_3: [Card; FLOP_BOARD_CARDS] = [board[0], board[1], board[2]];
     let clustered =
-        build_clustered_street_ranges(hole, &board_3, opp_dist, hero_dist, MAX_FLOP_BUCKETS)?;
+        build_clustered_street_ranges(hole, &board_3, opp_dist, hero_dist, max_buckets)?;
 
     let all_turns: Vec<Card> = ALL_52_CARDS
         .iter()
@@ -697,12 +703,23 @@ pub(super) fn solve_exact_flop(
     params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
+    let pot = iter_ctx.contributions[0] + iter_ctx.contributions[1];
+    let eff_rem =
+        (iter_ctx.stack_size - iter_ctx.contributions[0].max(iter_ctx.contributions[1])).max(0);
+    let max_buckets = dynamic_street_bucket_cap(
+        ROUND_FLOP,
+        params.effective_max_depth,
+        pot,
+        eff_rem,
+        count_active_combos(iter_ctx.reach_dist),
+    );
     let ranges = build_flop_ranges(
         *iter_ctx.hole,
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
         params.effective_max_depth,
+        max_buckets,
         params.threads,
     )?;
 

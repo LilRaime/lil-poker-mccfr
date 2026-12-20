@@ -401,6 +401,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         table_bb: 400,
         my_chips: 20000,
         current_bet: 400,
+        ..Default::default()
     })
     .expect("map limp iso");
     assert_eq!(
@@ -419,6 +420,7 @@ fn test_protocol_6max_limp_pot_and_multiway_3bet_sizing() {
         table_bb: 400,
         my_chips: 20000,
         current_bet: 1200,
+        ..Default::default()
     })
     .expect("map multiway 3bet");
     assert_eq!(
@@ -518,6 +520,7 @@ fn test_sb_150_300_allin_never_leaves_one_chip() {
             table_bb: bb,
             my_chips: stack,
             current_bet: bb,
+            ..Default::default()
         })
         .expect("map SB all_in");
         assert_eq!(act, "all_in");
@@ -533,6 +536,7 @@ fn test_sb_150_300_allin_never_leaves_one_chip() {
             table_bb: bb,
             my_chips: stack,
             current_bet: bb,
+            ..Default::default()
         })
         .expect("map SB raise fallback for full stack");
         assert_eq!(raise_act, "raise");

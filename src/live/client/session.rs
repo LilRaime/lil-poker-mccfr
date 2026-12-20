@@ -239,6 +239,7 @@ impl LiveSession {
         let big_blind = turn.snapshot.big_blind;
         let opp_chips = turn.snapshot.opp_chips;
         let current_bet_now = turn.snapshot.current_bet;
+        let my_bet_now = turn.snapshot.my_bet;
         let seat_position = Some(turn.snapshot.seat_position);
         let engine_contributions = turn.engine_contributions;
         let raises_this_round = turn.raises_this_round;
@@ -268,6 +269,7 @@ impl LiveSession {
                     my_chips: eff_chips,
                     opp_chips,
                     current_bet: current_bet_now,
+                    my_bet: my_bet_now,
                     seat_position,
                     active_bet_blend,
                     strategy_index: Some(&index_clone),

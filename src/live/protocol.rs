@@ -204,6 +204,7 @@ pub struct ActionMapRequest<'a> {
     pub table_bb: i32,
     pub my_chips: i32,
     pub current_bet: i32,
+    pub my_bet: i32,
 }
 
 impl Default for ActionMapRequest<'_> {
@@ -218,6 +219,7 @@ impl Default for ActionMapRequest<'_> {
             table_bb: BIG_BLIND,
             my_chips: 0,
             current_bet: 0,
+            my_bet: 0,
         }
     }
 }
@@ -374,7 +376,11 @@ fn compute_raise_amount(idx: u8, c: &ActionMapRequest<'_>) -> (i32, i32) {
     } else {
         c.to_call
     };
-    let my_posted_bet = c.current_bet.saturating_sub(c.to_call);
+    let my_posted_bet = if c.my_bet > 0 {
+        c.my_bet
+    } else {
+        c.current_bet.saturating_sub(c.to_call)
+    };
     let is_preflop_4bet_plus = c.round == ROUND_PREFLOP
         && !is_unopened_or_limped_pf
         && c.to_call > 0
@@ -489,7 +495,11 @@ fn map_raise_action(
 }
 
 fn map_allin_action(c: &ActionMapRequest<'_>, legal: LegalActions) -> Option<(String, i32)> {
-    let my_posted_bet = c.current_bet.saturating_sub(c.to_call);
+    let my_posted_bet = if c.my_bet > 0 {
+        c.my_bet
+    } else {
+        c.current_bet.saturating_sub(c.to_call)
+    };
     let allin_amt = if c.my_chips > 0 {
         c.my_chips + my_posted_bet
     } else {

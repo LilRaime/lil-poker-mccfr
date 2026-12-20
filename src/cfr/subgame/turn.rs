@@ -18,8 +18,9 @@ use super::exact_common::{
     StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
     accum_valid_runout_into_sums, build_clustered_street_ranges, build_exact_root_game,
     build_street_posterior_from_paths, collect_street_decision_transitions,
-    compute_runout_equity_mats, eval_bucket_combos_excluding, eval_chance_branches_avg,
-    prepare_street_decision_node, select_stratified_cards,
+    compute_runout_equity_mats, count_active_combos, dynamic_street_bucket_cap,
+    eval_bucket_combos_excluding, eval_chance_branches_avg, prepare_street_decision_node,
+    select_stratified_cards,
 };
 use super::reach::{OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior};
 use super::solver::{OppStreetProfile, SubgameIterContext};
@@ -32,7 +33,6 @@ use crate::{
 };
 use rayon::prelude::*;
 
-const MAX_TURN_BUCKETS: usize = 14;
 const MAX_STRATIFIED_RIVERS: usize = 8;
 const TURN_BOARD_CARDS: usize = 4;
 
@@ -150,6 +150,7 @@ fn build_turn_ranges(
     board: &[Card],
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
+    max_buckets: usize,
     threads: usize,
 ) -> Option<TurnRanges> {
     if board.len() != TURN_BOARD_CARDS {
@@ -157,7 +158,7 @@ fn build_turn_ranges(
     }
     let board_4: [Card; TURN_BOARD_CARDS] = [board[0], board[1], board[2], board[3]];
     let clustered =
-        build_clustered_street_ranges(hole, &board_4, opp_dist, hero_dist, MAX_TURN_BUCKETS)?;
+        build_clustered_street_ranges(hole, &board_4, opp_dist, hero_dist, max_buckets)?;
 
     let all_rivers: Vec<Card> = ALL_52_CARDS
         .iter()
@@ -622,11 +623,22 @@ pub(super) fn solve_exact_turn(
     params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
+    let pot = iter_ctx.contributions[0] + iter_ctx.contributions[1];
+    let eff_rem =
+        (iter_ctx.stack_size - iter_ctx.contributions[0].max(iter_ctx.contributions[1])).max(0);
+    let max_buckets = dynamic_street_bucket_cap(
+        ROUND_TURN,
+        params.effective_max_depth,
+        pot,
+        eff_rem,
+        count_active_combos(iter_ctx.reach_dist),
+    );
     let ranges = build_turn_ranges(
         *iter_ctx.hole,
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
+        max_buckets,
         params.threads,
     )?;
 

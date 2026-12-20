@@ -277,8 +277,12 @@ fn test_subgame_street_profile_node_locking_and_carryover() {
     let p_vs_station = river_spot
         .profile(station_prof)
         .solve(&nl_solver, &hist_river, None);
-    let bet_folder: f64 = p_vs_folder[2..=5].iter().sum();
-    let bet_station: f64 = p_vs_station[2..=5].iter().sum();
+    let bet_folder: f64 = p_vs_folder[RAISE_MIN as usize..HOLDEM_NUM_ACTIONS]
+        .iter()
+        .sum();
+    let bet_station: f64 = p_vs_station[RAISE_MIN as usize..HOLDEM_NUM_ACTIONS]
+        .iter()
+        .sum();
     assert!(
         bet_folder > bet_station,
         "Node-locking against 90% river folder should bet missed bluff ({bet_folder:.3}) more often than vs 5% folder ({bet_station:.3})"
@@ -735,5 +739,46 @@ fn test_multiway_range_equity_and_fold_equity_invariants() {
     assert!(
         chosen == "call" || chosen == "raise" || chosen == "allin",
         "Top set in 4-way pot must continue, got {chosen}"
+    );
+}
+
+#[test]
+fn test_dynamic_subgame_bucketing_determinism_and_dry_ace_flop_continue() {
+    let solver = SubgameSolver::new(1600).with_threads(2);
+    let hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, RAISE_HALF_POT],
+        vec![],
+        vec![],
+    ];
+    let spot = SubgameSpot::new("As 6h", "Ac Td 5s")
+        .player(1)
+        .contribs(600, 300)
+        .raises(1);
+    let p1 = assert_deterministic(&solver, &spot, &hist, "dynamic flop subgame determinism");
+    assert_valid_probs(&p1, 1e-6, "dynamic flop subgame");
+
+    /* River dynamic bucketing with wide and narrow ranges remains deterministic and valid */
+    let river_hist = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, RAISE_THIRD_POT, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+    ];
+    let river_spot = SubgameSpot::new("Kd Qh", "Kc 8d 4s 2h 9c").contribs(1500, 1500);
+    let r1 = assert_deterministic(
+        &solver,
+        &river_spot,
+        &river_hist,
+        "dynamic river subgame determinism",
+    );
+    assert_valid_probs(&r1, 1e-6, "dynamic river subgame");
+
+    /* Top pair Aces facing a 50% pot c-bet on a dry A-high flop should predominantly continue */
+    let cont_prob = 1.0 - p1[FOLD as usize];
+    assert!(
+        cont_prob >= 0.45,
+        "Top pair Aces facing 50% pot c-bet on dry A-T-5 flop should continue, got fold={:.3} probs={p1:?}",
+        p1[FOLD as usize]
     );
 }

@@ -12,21 +12,23 @@ use super::exact_cfr::{
     fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_exact_decision,
 };
 use super::exact_common::{
-    DecisionNodeInitCfg, ExactSolveParams, ExactSolveResult, OppComboTotals, ScoredCardCombo,
-    build_exact_root_game, card_id, filter_exact_tree_actions_buf,
+    DecisionNodeInitCfg, ExactSolveParams, ExactSolveResult, NUM_SEMANTIC_BANDS, OppComboTotals,
+    RIVER_BAND_PRIORITIES, ScoredCardCombo, allocate_band_slots, build_exact_root_game, card_id,
+    count_active_combos, dynamic_street_bucket_cap, filter_exact_tree_actions_buf,
     pairwise_sorted_win_lose_compat_with_totals, push_decision_node_tables, same_hole_cards,
 };
 use super::reach::OpponentReachDistribution;
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
-    cfr::abstraction::postflop_equity_bucket_with_score,
+    cfr::abstraction::{
+        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+        postflop_equity_bucket_with_score,
+    },
     game::{
         config::{FOLD, HOLDEM_NUM_ACTIONS, NUM_COMMUNITY_CARDS, NUM_SUITS, ROUND_RIVER},
         holdem::{Card, TexasHoldemGame, evaluate_7cards},
     },
 };
-
-const MAX_RIVER_BUCKETS: usize = 22;
 
 struct RiverBucket {
     base_bucket: u8,
@@ -151,28 +153,29 @@ impl RiverBlockerMask {
     }
 }
 
-fn finalize_quantile_bucket(
-    group: &[(u8, u8, u64, [Card; 2], f64)],
-    board_5: &[Card; NUM_COMMUNITY_CARDS],
-) -> (RiverBucket, f64) {
+type RiverClusterEntry = (u8, u8, u64, [Card; 2], f64);
+
+fn finalize_quantile_bucket(group: &[RiverClusterEntry]) -> (RiverBucket, f64) {
     let mut combos: Vec<ScoredCardCombo> = Vec::with_capacity(group.len());
-    let mut best_score = group[0].2;
-    let mut best_combo = group[0].3;
-    let mut best_w = -1.0f64;
     let mut total_w = 0.0f64;
 
     for &(_, _, score, combo, w) in group {
         combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
         total_w += w;
-        if w > best_w {
-            best_w = w;
-            best_combo = combo;
-            best_score = score;
+    }
+
+    let half_w = total_w * 0.5;
+    let mut cum_w = 0.0f64;
+    let mut base_bucket = group[group.len() / 2].1;
+    for &(_, base, _, _, w) in group {
+        cum_w += w;
+        if cum_w >= half_w {
+            base_bucket = base;
+            break;
         }
     }
 
     combos.sort_unstable_by_key(|&(score, _, _, _)| score);
-    let base_bucket = postflop_equity_bucket_with_score(&best_combo, board_5, best_score) as u8;
     let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
     for c in &mut combos {
         c.3 *= inv;
@@ -188,63 +191,103 @@ fn finalize_quantile_bucket(
 }
 
 fn push_river_entry(
-    entries: &mut Vec<(u8, u8, u64, [Card; 2], f64)>,
+    entries: &mut [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS],
+    band_masses: &mut [f64; NUM_SEMANTIC_BANDS],
+    board_5: &[Card; NUM_COMMUNITY_CARDS],
     score: u64,
     combo: [Card; 2],
     w: f64,
     blocker_mask: &RiverBlockerMask,
 ) {
     let category = score >> 32;
-    let band = match category {
-        0 => 0,
-        1 => 1,
-        _ => 2,
+    let base = postflop_equity_bucket_with_score(&combo, board_5, score) as u8;
+    let band = if category == 0 {
+        0
+    } else if base < BUCKET_TOP_PAIR_MIN as u8 {
+        1
+    } else if base < BUCKET_TWO_PAIR_MIN as u8 {
+        2
+    } else if base < BUCKET_TRIPS_MIN as u8 {
+        3
+    } else {
+        4
     };
     let blocker = if band < 2 {
         blocker_mask.blocker_tag(combo, category)
     } else {
         0
     };
-    entries.push((band, blocker, score, combo, w));
+    entries[band].push((blocker, base, score, combo, w));
+    band_masses[band] += w;
 }
 
-fn cluster_by_score_quantiles(
-    mut entries: Vec<(u8, u8, u64, [Card; 2], f64)>,
-    board_5: &[Card; NUM_COMMUNITY_CARDS],
-) -> (Vec<RiverBucket>, Vec<f64>) {
+fn count_distinct_river_keys(entries: &[RiverClusterEntry]) -> usize {
     if entries.is_empty() {
-        return (Vec::new(), Vec::new());
+        return 0;
     }
-    entries.sort_unstable_by_key(|&(band, blocker, score, _, _)| (band, blocker, score));
+    let mut cnt = 1usize;
+    for i in 1..entries.len() {
+        if (entries[i].0, entries[i].2) != (entries[i - 1].0, entries[i - 1].2) {
+            cnt += 1;
+        }
+    }
+    cnt
+}
 
-    let total_w: f64 = entries.iter().map(|e| e.4).sum();
-    let target_w = (total_w / MAX_RIVER_BUCKETS as f64).max(1e-15);
-    let mut buckets = Vec::with_capacity(MAX_RIVER_BUCKETS);
-    let mut bucket_weights = Vec::with_capacity(MAX_RIVER_BUCKETS);
+fn cluster_river_dynamic(
+    mut band_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS],
+    band_masses: &[f64; NUM_SEMANTIC_BANDS],
+    max_buckets: usize,
+) -> (Vec<RiverBucket>, Vec<f64>) {
+    let mut band_distinct = [0usize; NUM_SEMANTIC_BANDS];
+    for b in 0..NUM_SEMANTIC_BANDS {
+        band_entries[b].sort_unstable_by_key(|&(blocker, _, score, _, _)| (blocker, score));
+        band_distinct[b] = count_distinct_river_keys(&band_entries[b]);
+    }
+    let slots = allocate_band_slots(
+        band_masses,
+        &band_distinct,
+        &RIVER_BAND_PRIORITIES,
+        max_buckets,
+    );
 
-    let mut start = 0usize;
-    let mut cur_w = 0.0f64;
-    for idx in 0..entries.len() {
-        cur_w += entries[idx].4;
-        let is_last = idx + 1 == entries.len();
-        let next_same_key = !is_last
-            && (entries[idx + 1].0, entries[idx + 1].1, entries[idx + 1].2)
-                == (entries[idx].0, entries[idx].1, entries[idx].2);
-        let blocker_boundary =
-            !is_last && entries[idx].0 == 0 && entries[idx + 1].1 != entries[idx].1;
-        let band_boundary = !is_last && entries[idx + 1].0 != entries[idx].0;
-        let can_split = buckets.len() + 1 < MAX_RIVER_BUCKETS;
-        if is_last
-            || (!next_same_key
-                && can_split
-                && (cur_w >= target_w
-                    || ((blocker_boundary || band_boundary) && cur_w >= target_w * 0.20)))
-        {
-            let (b, bw) = finalize_quantile_bucket(&entries[start..=idx], board_5);
-            buckets.push(b);
-            bucket_weights.push(bw);
-            start = idx + 1;
-            cur_w = 0.0;
+    let mut buckets = Vec::with_capacity(max_buckets);
+    let mut bucket_weights = Vec::with_capacity(max_buckets);
+    for b in 0..NUM_SEMANTIC_BANDS {
+        let cap = slots[b];
+        let list = &band_entries[b];
+        if cap == 0 || list.is_empty() {
+            continue;
+        }
+        let mut rem_w = band_masses[b];
+        let exact_keys = band_distinct[b] <= cap;
+        let mut emitted = 0usize;
+        let mut start = 0usize;
+        let mut cur_w = 0.0f64;
+        for idx in 0..list.len() {
+            cur_w += list[idx].4;
+            let is_last = idx + 1 == list.len();
+            let next_same_key =
+                !is_last && (list[idx + 1].0, list[idx + 1].2) == (list[idx].0, list[idx].2);
+            let blocker_boundary = !is_last && b == 0 && list[idx + 1].0 != list[idx].0;
+            let can_split = emitted + 1 < cap;
+            let rem_slots = (cap - emitted).max(1) as f64;
+            let dyn_target = (rem_w / rem_slots).max(1e-15);
+            if is_last
+                || (!next_same_key
+                    && can_split
+                    && (exact_keys
+                        || cur_w >= dyn_target
+                        || (blocker_boundary && cur_w >= dyn_target * 0.20)))
+            {
+                let (rb, bw) = finalize_quantile_bucket(&list[start..=idx]);
+                buckets.push(rb);
+                bucket_weights.push(bw);
+                emitted += 1;
+                rem_w = (rem_w - bw).max(0.0);
+                start = idx + 1;
+                cur_w = 0.0;
+            }
         }
     }
 
@@ -256,6 +299,7 @@ fn build_river_ranges(
     board: &[Card],
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
+    max_buckets: usize,
 ) -> Option<RiverRanges> {
     if board.len() != NUM_COMMUNITY_CARDS {
         return None;
@@ -263,15 +307,25 @@ fn build_river_ranges(
     let board_5: [Card; NUM_COMMUNITY_CARDS] = [board[0], board[1], board[2], board[3], board[4]];
     let blocker_mask = RiverBlockerMask::from_board(&board_5);
 
-    let mut opp_entries = Vec::with_capacity(opp_dist.combos.len());
+    let mut opp_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS] = Default::default();
+    let mut opp_masses = [0.0f64; NUM_SEMANTIC_BANDS];
     for (&combo, &w) in opp_dist.combos.iter().zip(opp_dist.weights.iter()) {
         if !w.is_finite() || w <= 1e-12 {
             continue;
         }
         let score = evaluate_7cards(&combo, &board_5);
-        push_river_entry(&mut opp_entries, score, combo, w, &blocker_mask);
+        push_river_entry(
+            &mut opp_entries,
+            &mut opp_masses,
+            &board_5,
+            score,
+            combo,
+            w,
+            &blocker_mask,
+        );
     }
-    let (opp_buckets, mut opp_reach_init) = cluster_by_score_quantiles(opp_entries, &board_5);
+    let (opp_buckets, mut opp_reach_init) =
+        cluster_river_dynamic(opp_entries, &opp_masses, max_buckets);
     let opp_total: f64 = opp_reach_init.iter().sum();
     if opp_buckets.is_empty() || opp_total <= 1e-12 {
         return None;
@@ -284,7 +338,8 @@ fn build_river_ranges(
     let hero_score = evaluate_7cards(&hole, &board_5);
     let hero_base = postflop_equity_bucket_with_score(&hole, &board_5, hero_score) as u8;
     let mut exact_hole_w = 0.0f64;
-    let mut hero_entries = Vec::with_capacity(hero_dist.combos.len());
+    let mut hero_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS] = Default::default();
+    let mut hero_masses = [0.0f64; NUM_SEMANTIC_BANDS];
 
     for (&combo, &w) in hero_dist.combos.iter().zip(hero_dist.weights.iter()) {
         if !w.is_finite() || w <= 1e-12 {
@@ -295,11 +350,19 @@ fn build_river_ranges(
             continue;
         }
         let score = evaluate_7cards(&combo, &board_5);
-        push_river_entry(&mut hero_entries, score, combo, w, &blocker_mask);
+        push_river_entry(
+            &mut hero_entries,
+            &mut hero_masses,
+            &board_5,
+            score,
+            combo,
+            w,
+            &blocker_mask,
+        );
     }
 
     let (mut other_hero_buckets, other_hero_weights) =
-        cluster_by_score_quantiles(hero_entries, &board_5);
+        cluster_river_dynamic(hero_entries, &hero_masses, max_buckets);
     let mut hero_buckets = Vec::with_capacity(other_hero_buckets.len() + 1);
     let mut hero_reach_init = Vec::with_capacity(other_hero_weights.len() + 1);
 
@@ -540,11 +603,22 @@ pub(super) fn solve_exact_river(
     params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
     let hero_dist = iter_ctx.hero_reach_opt?;
+    let pot = iter_ctx.contributions[0] + iter_ctx.contributions[1];
+    let eff_rem =
+        (iter_ctx.stack_size - iter_ctx.contributions[0].max(iter_ctx.contributions[1])).max(0);
+    let max_buckets = dynamic_street_bucket_cap(
+        ROUND_RIVER,
+        1,
+        pot,
+        eff_rem,
+        count_active_combos(iter_ctx.reach_dist),
+    );
     let ranges = build_river_ranges(
         *iter_ctx.hole,
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
+        max_buckets,
     )?;
 
     let board_5 = [

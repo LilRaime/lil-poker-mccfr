@@ -395,6 +395,39 @@ fn test_preflop_deep_and_multiway_shove_defense() {
         "Deep 100 BB JTs facing non-all-in 11 BB raise must not force-fold (reasons: {:?})",
         tr_jts.guard_reasons
     );
+
+    /* HU AKo facing a 5-bet shove after committing a 4-bet must call instead of ShoveDefenseFold */
+    let (act_ako, tr_ako) = Spot::preflop("Ad Kc")
+        .pot(7_338, 12_062)
+        .stacks(100, 7_938)
+        .once(
+            &tracker,
+            &probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+            &LEGAL_SHOVE,
+            &mut rng,
+        );
+    assert!(
+        act_ako != FOLD && !tr_ako.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "HU AKo facing 5-bet shove must call without ShoveDefenseFold (act={act_ako}, reasons={:?})",
+        tr_ako.guard_reasons
+    );
+
+    /* Multiway offsuit Tier-2 (AQo) facing heavy 3-bet suppresses 4-bet shove into call */
+    let (act_aqo_mw, tr_aqo_mw) = Spot::preflop("Qs Ac")
+        .active(2)
+        .pot(2_400, 3_750)
+        .stacks(300, 5_575)
+        .once(
+            &tracker,
+            &probs6([0.0, 0.56, 0.0, 0.11, 0.0, 0.33]),
+            &LEGAL_FULL,
+            &mut rng,
+        );
+    assert!(
+        act_aqo_mw < RAISE_MIN,
+        "Multiway offsuit AQo facing heavy 3-bet must cap 4-bet shove (act={act_aqo_mw}, reasons={:?})",
+        tr_aqo_mw.guard_reasons
+    );
 }
 
 #[test]

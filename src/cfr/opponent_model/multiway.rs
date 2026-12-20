@@ -3,8 +3,8 @@ use super::guards::{GuardContext, action_idx, drain_where_frac, force_action, ze
 use super::tracker::OpponentTracker;
 use crate::{
     cfr::abstraction::{
-        BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_FLUSH_MIN, BUCKET_TRIPS_MIN,
-        BUCKET_TWO_PAIR_MIN, PostflopBucket, PreflopHand, preflop_strength_tier,
+        BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_FLUSH_MIN, BUCKET_TOP_PAIR_MIN,
+        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, PostflopBucket, PreflopHand, preflop_strength_tier,
     },
     game::config::{CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, ROUND_RIVER},
 };
@@ -106,8 +106,16 @@ impl OpponentTracker {
             Self::apply_multiway_preflop_speculative(
                 probs, ctx, extra_opps, is_offsuit, fold_idx, call_idx,
             )
-        } else if (pf_tier == 3 || pf_tier == 4) && ctx.to_call >= ctx.bb * 4 {
-            /* Tier 3-4 facing heavy multi-way action: suppress 4-bet shoves, fold offsuit hands */
+        } else if (pf_tier == 2
+            && is_offsuit
+            && ctx.to_call >= ctx.bb * 7
+            && ctx.pot >= ctx.bb * 10
+            && !ctx.profile.is_known_maniac
+            && !ctx.profile.is_overbet_bluffer)
+            || ((pf_tier == 3 || pf_tier == 4) && ctx.to_call >= ctx.bb * 4)
+        {
+            /* Tier 2 offsuit facing heavy multi-way 3-bet or Tier 3-4 facing heavy multi-way action:
+             * suppress 4-bet shoves, fold offsuit Tier 3-4 hands in 4+ way pots. */
             let shifted_raise = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
             let mut changed = shifted_raise > 0.0;
             if shifted_raise > 0.0
@@ -115,7 +123,8 @@ impl OpponentTracker {
             {
                 probs[c_i] += shifted_raise;
             }
-            if is_offsuit
+            if pf_tier >= 3
+                && is_offsuit
                 && ctx.active_opponents >= 3
                 && ctx.pot_odds > 0.26
                 && let Some(f_i) = fold_idx
@@ -306,8 +315,9 @@ impl OpponentTracker {
         });
         let mut changed = shifted > 0.0;
         if ctx.to_call > 0
-            && ((ctx.post_bucket.as_u8() <= PostflopBucket::VULNERABLE_TOP_PAIR_MAX
-                && ctx.pot_odds >= 0.18)
+            && ((ctx.bucket < BUCKET_TOP_PAIR_MIN && ctx.pot_odds >= 0.18)
+                || (ctx.post_bucket.as_u8() <= PostflopBucket::VULNERABLE_TOP_PAIR_MAX
+                    && ctx.pot_odds >= 0.26)
                 || (ctx.bucket < BUCKET_OVERPAIR_MIN
                     && ctx.pot_odds >= 0.28
                     && ctx.active_opponents >= 3))

@@ -206,6 +206,94 @@ fn test_subgame_river_bluff_catch_and_non_fold_invariants() {
         "Affordable paired-river all-in with confident solver call must preserve CALL (act={act_paired_catch}, reasons={:?})",
         tr_paired_catch.guard_reasons
     );
+
+    /* Paired 3-in-4 connected river facing affordable bet (<=15 BB, <=1.25x pot) preserves CALL */
+    for (cards, board_s, to_call, pot, bb, stack, label) in [
+        (
+            "5s Qs",
+            "4s Qd 3d 3s Ah",
+            1_271,
+            2_901,
+            100,
+            8_545,
+            "b=34 paired river",
+        ),
+        (
+            "Jd 8h",
+            "Qh 5s Jc 9d Qs",
+            2_520,
+            4_620,
+            200,
+            9_835,
+            "b=34 paired 3-in-4 river",
+        ),
+        (
+            "6h 6s",
+            "7s Jh 4h Tc 7d",
+            2_116,
+            5_494,
+            300,
+            14_506,
+            "b=32 paired river <=29% odds",
+        ),
+    ] {
+        let (act, tr) = Spot::post(cards, board_s)
+            .pot(to_call, pot)
+            .stacks(bb, stack)
+            .subgame()
+            .once(&neutral, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+        assert!(
+            act == CALL_CHECK && !tr.guard_reasons.contains(GuardId::ShoveDefenseFold),
+            "{label} must preserve confident subgame CALL (act={act}, reasons={:?})",
+            tr.guard_reasons
+        );
+    }
+
+    /* 4-flush river baby flush (b=79) must NOT force 100% pot lead via PostNutValueFloor,
+     * and must fold to extreme >=20 BB / >=2x pot shove even vs overbet bluffer. */
+    let lead_check_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.79, 0.10, 0.03, 0.05, 0.03]);
+    let (act_baby_lead, tr_baby_lead) = Spot::post("6c Ts", "Td Js Qs 7s 2s")
+        .pot(0, 1_200)
+        .stacks(150, 9_200)
+        .subgame()
+        .once(&neutral, &lead_check_heavy, &LEGAL_OPEN, &mut rng);
+    assert!(
+        !tr_baby_lead
+            .guard_reasons
+            .contains(GuardId::PostNutValueFloor)
+            && act_baby_lead != RAISE_POT,
+        "Baby flush (b=79) on 4-flush river must not trigger PostNutValueFloor lead (act={act_baby_lead}, reasons={:?})",
+        tr_baby_lead.guard_reasons
+    );
+    let (act_baby_jam, tr_baby_jam) = Spot::post("6c Ts", "Td Js Qs 7s 2s")
+        .pot(8_400, 12_000)
+        .stacks(150, 8_000)
+        .subgame()
+        .once(&overbet, &CALL_HEAVY_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_baby_jam == FOLD
+            && tr_baby_jam
+                .guard_reasons
+                .contains(GuardId::ShoveDefenseFold),
+        "Baby flush (b=79) on 4-flush river facing extreme 56 BB shove must fold even vs overbet bluffer (act={act_baby_jam}, reasons={:?})",
+        tr_baby_jam.guard_reasons
+    );
+
+    /* Paired river extreme >=3x pot / >=20 BB shove with one pair folds even vs maniac */
+    let maniac = crate::opponent::make_aggro_maniac();
+    let (act_maniac_jam, tr_maniac_jam) = Spot::post("Kc Qh", "6s 4d Qd 8d 6h")
+        .pot(9_360, 11_602)
+        .stacks(100, 8_398)
+        .subgame()
+        .once(&maniac, &PURE_CALL, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_maniac_jam == FOLD
+            && tr_maniac_jam
+                .guard_reasons
+                .contains(GuardId::ShoveDefenseFold),
+        "One pair on paired river facing 3.75x pot / 84 BB jam must fold even vs maniac (act={act_maniac_jam}, reasons={:?})",
+        tr_maniac_jam.guard_reasons
+    );
 }
 
 #[test]

@@ -134,11 +134,65 @@ pub(super) fn parse_cards_array_strict(val: Option<&Value>) -> Option<Vec<Card>>
     }
 }
 
-pub(super) fn is_player_folded(p: &Value) -> bool {
-    p.get("folded")
-        .or_else(|| p.get("is_folded"))
+pub(super) fn is_player_all_in(p: &Value) -> bool {
+    p.get("all_in")
+        .or_else(|| p.get("allin"))
+        .or_else(|| p.get("is_all_in"))
+        .or_else(|| p.get("is_allin"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
+        || p.get("status")
+            .or_else(|| p.get("state"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| {
+                s.eq_ignore_ascii_case("all_in")
+                    || s.eq_ignore_ascii_case("allin")
+                    || s.eq_ignore_ascii_case("all-in")
+            })
+}
+
+pub(super) fn is_player_eliminated(p: &Value, p_chips: Option<i32>, p_bet: i32) -> bool {
+    let explicit_elim = p
+        .get("eliminated")
+        .or_else(|| p.get("is_eliminated"))
+        .or_else(|| p.get("busted"))
+        .or_else(|| p.get("is_busted"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || p.get("status")
+            .or_else(|| p.get("state"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| {
+                s.eq_ignore_ascii_case("eliminated")
+                    || s.eq_ignore_ascii_case("busted")
+                    || s.eq_ignore_ascii_case("out")
+                    || s.eq_ignore_ascii_case("sitout")
+                    || s.eq_ignore_ascii_case("sit_out")
+            });
+    if explicit_elim {
+        return true;
+    }
+    let total_bet = parse_json_i32(p.get("total_bet").or_else(|| p.get("committed")));
+    !is_player_all_in(p) && p_chips == Some(0) && p_bet == 0 && total_bet == 0
+}
+
+pub(super) fn is_player_folded(p: &Value) -> bool {
+    let explicitly_inactive = p
+        .get("active")
+        .or_else(|| p.get("is_active"))
+        .or_else(|| p.get("in_hand"))
+        .or_else(|| p.get("inHand"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false);
+    explicitly_inactive
+        || p.get("folded")
+            .or_else(|| p.get("is_folded"))
+            .or_else(|| p.get("eliminated"))
+            .or_else(|| p.get("is_eliminated"))
+            .or_else(|| p.get("busted"))
+            .or_else(|| p.get("is_busted"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
         || p.get("status")
             .or_else(|| p.get("state"))
             .and_then(|v| v.as_str())
@@ -146,6 +200,12 @@ pub(super) fn is_player_folded(p: &Value) -> bool {
                 s.eq_ignore_ascii_case("folded")
                     || s.eq_ignore_ascii_case("out")
                     || s.eq_ignore_ascii_case("sitout")
+                    || s.eq_ignore_ascii_case("sit_out")
+                    || s.eq_ignore_ascii_case("eliminated")
+                    || s.eq_ignore_ascii_case("busted")
+                    || s.eq_ignore_ascii_case("inactive")
+                    || s.eq_ignore_ascii_case("disconnected")
+                    || s.eq_ignore_ascii_case("away")
             })
 }
 

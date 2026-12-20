@@ -42,6 +42,7 @@ pub struct LiveDecisionRequest<'a> {
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
     pub current_bet: i32,
+    pub my_bet: i32,
     pub seat_position: Option<u8>,
     pub active_bet_blend: Option<ActionTranslationBlend>,
     pub strategy_index: Option<&'a StrategyLookupIndex>,
@@ -71,6 +72,7 @@ impl Default for LiveDecisionRequest<'_> {
             my_chips: 0,
             opp_chips: None,
             current_bet: 0,
+            my_bet: 0,
             seat_position: None,
             active_bet_blend: None,
             strategy_index: None,
@@ -139,6 +141,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         my_chips: req.my_chips,
         eff_chips,
         current_bet: req.current_bet,
+        my_bet: req.my_bet,
         seat_position: req.seat_position,
         active_opponents,
         my_player: req.my_player,
@@ -205,6 +208,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         table_bb: state.bb,
         my_chips: state.my_chips,
         current_bet: state.current_bet,
+        my_bet: posted_bet(&state),
     }) {
         return (act, amt, trace);
     }
@@ -227,6 +231,7 @@ struct LiveDecisionState<'a> {
     my_chips: i32,
     eff_chips: i32,
     current_bet: i32,
+    my_bet: i32,
     seat_position: Option<u8>,
     active_opponents: usize,
     my_player: usize,
@@ -307,8 +312,10 @@ fn try_extreme_pot_commit_rescue(
         return None;
     }
     let new_pot = (s.pot + s.to_call).max(1);
-    let is_extreme_commit =
-        s.to_call * 8 <= new_pot || (s.my_chips > 0 && s.my_chips <= s.bb / 2 && s.pot >= s.bb * 4);
+    let is_extreme_commit = s.to_call * 8 <= new_pot
+        || (s.my_chips > 0
+            && s.my_chips <= s.bb / 2
+            && (s.pot >= s.bb * 4 || (s.to_call >= s.my_chips && s.pot >= s.bb * 2)));
     if !(is_extreme_commit
         && (s.round >= ROUND_FLOP
             || preflop_strength_tier(s.bucket) <= 6
@@ -333,6 +340,15 @@ fn try_extreme_pot_commit_rescue(
         s.legal_flags.first_allin_token().unwrap_or("call")
     };
     Some((tok.to_string(), 0, tr))
+}
+
+#[inline]
+fn posted_bet(s: &LiveDecisionState<'_>) -> i32 {
+    if s.my_bet > 0 {
+        s.my_bet
+    } else {
+        s.current_bet.saturating_sub(s.to_call)
+    }
 }
 
 fn try_short_stack_nash_decision(
@@ -369,7 +385,7 @@ fn try_short_stack_nash_decision(
     };
     match short_act {
         ALL_IN => {
-            let my_posted_bet = s.current_bet.saturating_sub(s.to_call);
+            let my_posted_bet = posted_bet(s);
             let allin_total = s.my_chips + my_posted_bet;
             if s.to_call >= s.my_chips && s.legal_flags.call {
                 Some(("call".to_string(), 0, tr))

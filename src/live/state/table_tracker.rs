@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{
     board_len_to_round_idx, extract_blind_flags, extract_player_bet, extract_player_chips,
-    extract_player_id, extract_player_profile_key, is_player_folded, parse_cards_array,
-    resolve_blinds,
+    extract_player_id, extract_player_profile_key, is_player_eliminated, is_player_folded,
+    parse_cards_array, resolve_blinds,
 };
 use crate::{
     cfr::OpponentTracker,
@@ -247,7 +247,9 @@ impl LiveTableTracker {
             if st.is_folded {
                 continue;
             }
-            let now_folded = is_player_folded(p);
+            let now_folded =
+                is_player_eliminated(p, extract_player_chips(p), extract_player_bet(p))
+                    || is_player_folded(p);
             let tracker = trackers.entry(opp_key).or_default();
             if now_folded {
                 let facing_bet = self.street_max_bet > st.last_bet;
@@ -358,7 +360,7 @@ impl LiveTableTracker {
         let p_bet = extract_player_bet(p);
         let p_chips = extract_player_chips(p);
         let (is_sb, is_bb) = extract_blind_flags(p);
-        let now_folded = is_player_folded(p);
+        let now_folded = is_player_eliminated(p, p_chips, p_bet) || is_player_folded(p);
         let now_allin = p_chips == Some(0) && p_bet > 0;
 
         let mut st = self

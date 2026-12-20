@@ -177,7 +177,7 @@ impl OpponentTracker {
         let is_river_nut = ctx.round == ROUND_RIVER
             && ((pb.as_u8() >= PostflopBucket::CLEAN_UNPAIRED_STRAIGHT_MIN
                 && !(ctx.is_paired_board && ctx.bucket <= BUCKET_STRAIGHT_MAX)
-                && !(ctx.is_four_flush_board && ctx.bucket <= BUCKET_STRAIGHT_MAX))
+                && !(ctx.is_four_flush_board && ctx.bucket < BUCKET_SECOND_NUT_FLUSH))
                 || (pb.is_trips_or_set() && !ctx.is_four_board_danger && !ctx.is_dangerous_board));
         let is_low_spr_two_pair_plus = ctx.round >= ROUND_TURN
             && pb.as_u8() >= PostflopBucket::TOP_TWO_PAIR_MIN

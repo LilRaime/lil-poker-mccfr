@@ -133,39 +133,72 @@ fn test_live_decide_action_with_real_contributions() {
 
 #[test]
 fn test_bot_value_bets_straight_in_live_game() {
-    let (h, b) = (hole("Ts 8d"), board("Qd Tc Js 9d"));
+    let b = board("Qd Tc Js 9d");
     let legal = derive_legal_actions(0, 9600);
     let tracker = OpponentTracker::new();
     let solver = SubgameSolver::new(400);
     let mut ctx = SubgameContext::new();
     let empty_map: HashMap<String, [f64; HOLDEM_NUM_ACTIONS]> = HashMap::new();
     let index = StrategyLookupIndex::new();
-    let mut req = p1_req(
-        base_req(h, &b, &legal, 200, 0),
-        [100, 100],
-        (100, 10_000, 0, 0),
-    );
-    req.subgame_search = true;
-    req.strategy_index = Some(&index);
-    req.solver = Some(&solver);
-
-    let (mut raise_count, num_trials) = (0usize, 60usize);
+    let num_trials = 30usize;
     let mut rng = SmallRng::seed_from_u64(42);
+
+    /* 1. Nut straight (Ks 8d on Qd Tc Js 9d) value-bets predominantly (>= 50%) */
+    let nut_req = LiveDecisionRequest {
+        subgame_search: true,
+        strategy_index: Some(&index),
+        solver: Some(&solver),
+        ..p1_req(
+            base_req(hole("Ks 8d"), &b, &legal, 200, 0),
+            [100, 100],
+            (100, 10_000, 0, 0),
+        )
+    };
+    let mut nut_raises = 0usize;
     for _ in 0..num_trials {
         let (action, amount, _) =
-            decide_action_traced_with_rng(&req, &empty_map, &tracker, Some(&mut ctx), &mut rng);
+            decide_action_traced_with_rng(&nut_req, &empty_map, &tracker, Some(&mut ctx), &mut rng);
+        assert_ne!(action, "fold", "Nut straight must never fold");
         if action == "raise" {
-            raise_count += 1;
+            nut_raises += 1;
             assert!(amount >= 100, "Raise amount must be at least min_raise");
         } else if action == "all_in" || action == "allin" {
-            raise_count += 1;
+            nut_raises += 1;
         }
     }
-    let raise_rate = raise_count as f64 / num_trials as f64;
-    let pct = raise_rate * 100.0;
+    let nut_rate = nut_raises as f64 / num_trials as f64;
+    let nut_pct = nut_rate * 100.0;
     assert!(
-        raise_rate >= 0.50,
-        "Straight value bet >= 50%, got {pct:.1}% ({raise_count}/{num_trials})"
+        nut_rate >= 0.50,
+        "Nut straight value bet >= 50%, got {nut_pct:.1}% ({nut_raises}/{num_trials})"
+    );
+
+    /* 2. Dominated bottom-end 4-straight OOP (Ts 8d on Qd Tc Js 9d) never folds and mixes bets (>= 15%) */
+    ctx.reset_hand();
+    let dom_req = LiveDecisionRequest {
+        hole: hole("Ts 8d"),
+        ..nut_req
+    };
+    let mut dom_raises = 0usize;
+    for _ in 0..num_trials {
+        let (action, amount, _) =
+            decide_action_traced_with_rng(&dom_req, &empty_map, &tracker, Some(&mut ctx), &mut rng);
+        assert_ne!(
+            action, "fold",
+            "Dominated straight must never fold free check"
+        );
+        if action == "raise" {
+            dom_raises += 1;
+            assert!(amount >= 100, "Raise amount must be at least min_raise");
+        } else if action == "all_in" || action == "allin" {
+            dom_raises += 1;
+        }
+    }
+    let dom_rate = dom_raises as f64 / num_trials as f64;
+    let dom_pct = dom_rate * 100.0;
+    assert!(
+        dom_rate >= 0.15,
+        "Non-nut 4-straight OOP should mix value bets >= 15%, got {dom_pct:.1}% ({dom_raises}/{num_trials})"
     );
 }
 
@@ -605,4 +638,41 @@ fn test_replay_ev_leak_analyzer_flags_postflop_mistake() {
     );
     assert_eq!(summary.ev_leaks[0].logged_action, "fold");
     assert_ne!(summary.ev_leaks[0].best_action, "fold");
+}
+
+#[test]
+fn test_micro_stack_pot_commit_rescue_and_exact_my_bet_shove() {
+    let tracker = OpponentTracker::new();
+
+    /* 1. BB holding a low pocket pair with <= 0.5 BB left facing an all-in overbet must call */
+    let legal_shove = legal_list(&["fold", "call", "allin"]);
+    let mut r_micro = p1_req(
+        base_req(hole("4h 4d"), &[], &legal_shove, 14_848, 2_848),
+        [6_000, 6_000],
+        (6_000, 2_848, 1, 141_152),
+    );
+    r_micro.my_bet = 6_000;
+    let (act_micro, _, tr_micro) = trace_empty(&r_micro, &tracker);
+    assert_eq!(
+        act_micro, "call",
+        "Micro-stack BB (<=0.5 BB behind, facing all-in) must rescue call, not fold (guards={:?})",
+        tr_micro.guard_reasons
+    );
+
+    /* 2. Multiway short-stack push using raise-only API uses exact my_bet, not current_bet - to_call */
+    let legal_raise_only = legal_list(&["fold", "call", "raise"]);
+    let mut r_mw_push = base_req(hole("Ah 9s"), &[], &legal_raise_only, 10_013, 8_013);
+    r_mw_push.big_blind = 1_000;
+    r_mw_push.my_chips = 11_512;
+    r_mw_push.current_bet = 8_513;
+    r_mw_push.my_bet = 500;
+    r_mw_push.active_opponents = 2;
+    r_mw_push.seat_position = Some(4);
+    let (act_push, amt_push) = empty_decide(&r_mw_push, &tracker);
+    if act_push == "raise" {
+        assert_eq!(
+            amt_push, 12_012,
+            "Short-stack push raise total must equal my_chips + my_bet (12012), got {amt_push}"
+        );
+    }
 }

@@ -59,6 +59,7 @@ impl PostflopBucket {
     pub const CRUSHED_PAIR: u8 = 28;
     pub const THREE_FLUSH_BOTTOM_PAIR: u8 = 29;
     pub const DRY_WEAK_BOTTOM_PAIR_MAX: u8 = 30;
+    pub const WEAK_UNDERPAIR_MIN: u8 = 32;
     pub const BOTTOM_PAIR_REDRAW: u8 = 33;
     pub const MID_UNDERPAIR_MIN: u8 = 34;
     pub const CLEAN_MID_PAIR_MIN: u8 = 35;

@@ -219,6 +219,32 @@ fn test_multiway_6max_state_and_decisions() {
     let mut sd_tr = OpponentTracker::new();
     process_showdown(&sd_6max, "bot_hero", &mut sd_tr, &RoundHistory::new(), 400);
     assert_eq!(sd_tr.showdown_hands, 2);
+
+    /* Eliminated seats (chips=0, bet=0 / status=eliminated / active=false) must not inflate
+     * active_opponents, whereas an explicit all-in opponent (chips=0, all_in=true) remains active. */
+    let table_down_to_hu = json!({
+        "hand_id": 102, "phase": "Flop", "active_player_id": "bot_hero", "pot": 1200, "current_bet": 400, "board": ["Kh", "9d", "4c"],
+        "dealer_seat": 1,
+        "players": [
+            { "id": "p_elim1", "seat": 0, "bet": 0, "chips": 0, "folded": false },
+            { "id": "bot_hero", "seat": 1, "hole": ["Ah", "Kd"], "bet": 0, "chips": 9600, "is_small_blind": true },
+            { "id": "p_elim2", "seat": 2, "bet": 0, "chips": 1000, "status": "eliminated" },
+            { "id": "p_elim3", "seat": 3, "bet": 0, "chips": 0, "active": false },
+            { "id": "p_live", "seat": 4, "name": "final_opp", "bet": 400, "chips": 0, "all_in": true, "is_big_blind": true }
+        ],
+        "legal_actions": ["fold", "call"]
+    });
+    let hu_snap = parse_live_state(&table_down_to_hu, "bot_hero").expect("parse HU final table");
+    assert_eq!(
+        (
+            hu_snap.active_opponents,
+            hu_snap.my_player,
+            hu_snap.seat_position
+        ),
+        (1, 0, 4),
+        "Eliminated seats must be ignored so final-table HU uses active_opponents=1 and HU SB position"
+    );
+    assert_eq!(hu_snap.opp_name, "final_opp");
 }
 
 #[test]

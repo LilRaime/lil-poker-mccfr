@@ -58,6 +58,7 @@ impl PreflopHand {
     pub const KJS: usize = 26;
     pub const T9S: usize = 55;
     pub const OFFSUIT_MIN: usize = 91;
+    pub const AKO: usize = 91;
     pub const KTO: usize = 105;
     pub const QJO: usize = 114;
     pub const Q8O: usize = 117;
@@ -80,7 +81,7 @@ impl PreflopHand {
 
     #[inline(always)]
     pub const fn is_premium_shove_call_hu(self) -> bool {
-        self.0 <= Self::QQ || self.0 == Self::AKS
+        self.0 <= Self::QQ || self.0 == Self::AKS || self.0 == Self::AKO
     }
 
     #[inline(always)]

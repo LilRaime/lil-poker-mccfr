@@ -7,8 +7,8 @@ use super::exact_common::{ExactSolveResult, normalize_avg_dense, regret_match_de
 use super::traversal::apply_opponent_node_lock_weights;
 use crate::game::config::{CALL_CHECK, HOLDEM_NUM_ACTIONS};
 
-/** Fixed upper bound on per-side range clusters (`River <= 23`, `Turn/Flop <= 15`, aligned to 4 lanes). */
-pub(super) const MAX_EXACT_BUCKETS: usize = 24;
+/** Fixed upper bound on per-side range clusters (`River <= 31`, `Turn/Flop <= 17`, aligned to 8 lanes). */
+pub(super) const MAX_EXACT_BUCKETS: usize = 32;
 const MIN_GADGET_FOLLOW: f64 = 0.70;
 
 /** Contiguous dense arena holding decision regrets, predictive regrets, strategy sums, locks, and chance branches. */

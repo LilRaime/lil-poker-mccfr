@@ -2,8 +2,8 @@ use serde_json::Value;
 
 use super::{
     extract_blind_flags, extract_hand_id, extract_player_bet, extract_player_chips,
-    extract_player_id, extract_player_profile_key, is_player_folded, parse_cards_array_strict,
-    resolve_blinds,
+    extract_player_id, extract_player_profile_key, is_player_eliminated, is_player_folded,
+    parse_cards_array_strict, resolve_blinds,
 };
 use crate::{
     game::{config::STACK_SIZE, holdem::Card},
@@ -55,7 +55,7 @@ struct TablePlayersSummary {
     bb_posted_bet: i32,
     opp_name: String,
     active_opps: usize,
-    total_opps: usize,
+    alive_opps: usize,
     opp_bets: Vec<i32>,
     nonzero_bets: Vec<i32>,
     table_stacks: Vec<i32>,
@@ -92,7 +92,7 @@ pub fn derive_legal_actions(to_call: i32, my_chips: i32) -> Vec<String> {
 
 fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary {
     let mut sum = TablePlayersSummary::default();
-    let mut best_opp_key: Option<(bool, i32, i32)> = None;
+    let mut best_opp_key: Option<(bool, bool, i32, i32)> = None;
 
     for p in players {
         let p_bet = extract_player_bet(p);
@@ -127,9 +127,12 @@ fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary 
             sum.my_is_bb = is_bb;
             sum.hero_stack_idx = p_stack_idx;
         } else {
-            sum.total_opps += 1;
             sum.opp_bets.push(p_bet);
-            let is_folded = is_player_folded(p);
+            let is_elim = is_player_eliminated(p, p_chips, p_bet);
+            let is_folded = is_elim || is_player_folded(p);
+            if !is_elim {
+                sum.alive_opps += 1;
+            }
             if !is_folded {
                 sum.active_opps += 1;
                 if let Some(c) = p_chips {
@@ -140,8 +143,8 @@ fn summarize_players(players: &[Value], player_id: &str) -> TablePlayersSummary 
                     );
                 }
             }
-            /* Prioritize active opponents with the highest current bet, then highest stack */
-            let opp_rank = (!is_folded, p_bet, p_chips.unwrap_or(0));
+            /* Prioritize active, non-eliminated opponents with highest current bet, then highest stack */
+            let opp_rank = (!is_folded, !is_elim, p_bet, p_chips.unwrap_or(0));
             if best_opp_key.is_none_or(|best| opp_rank >= best) {
                 best_opp_key = Some(opp_rank);
                 sum.opp_bet = p_bet;
@@ -200,10 +203,10 @@ fn compute_pot_and_to_call(
 }
 
 fn compute_hero_position(sum: &TablePlayersSummary) -> usize {
-    /* In Heads-Up (total_opps <= 1): player 0 = SB/Button (IP postflop), player 1 = BB (OOP postflop).
-     * In Multi-way (total_opps >= 2): blinds (SB/BB) act first postflop (OOP -> player 1),
+    /* In Heads-Up (alive_opps <= 1): player 0 = SB/Button (IP postflop), player 1 = BB (OOP postflop).
+     * In Multi-way (alive_opps >= 2): blinds (SB/BB) act first postflop (OOP -> player 1),
      * while non-blind seats (UTG/MP/CO/BTN) act in position relative to blinds (IP -> player 0). */
-    if sum.total_opps <= 1 {
+    if sum.alive_opps <= 1 {
         if sum.my_is_sb {
             0
         } else if sum.opp_is_sb || sum.my_is_bb {
@@ -287,7 +290,7 @@ fn resolve_seat_position(
     if sum.my_is_bb {
         return 5;
     }
-    if sum.total_opps <= 1 {
+    if sum.alive_opps <= 1 {
         return 3;
     }
     let Some(arr) = players else {
@@ -300,9 +303,13 @@ fn resolve_seat_position(
     let mut seated: Vec<(i64, usize)> = arr
         .iter()
         .enumerate()
+        .filter(|(_, p)| {
+            extract_player_id(p).eq_ignore_ascii_case(player_id)
+                || !is_player_eliminated(p, extract_player_chips(p), extract_player_bet(p))
+        })
         .filter_map(|(idx, p)| p.get("seat").and_then(Value::as_i64).map(|s| (s, idx)))
         .collect();
-    if seated.len() == arr.len()
+    if seated.len() >= 2
         && let Some(ds) = dealer_seat
     {
         seated.sort_unstable_by_key(|&(s, _)| s);
@@ -369,7 +376,7 @@ pub fn parse_live_state_with_hint(
     let active_opponents = if sum.active_opps > 0 {
         sum.active_opps
     } else {
-        sum.total_opps.max(1)
+        sum.alive_opps.max(1)
     };
     sum.my_chips = resolve_hero_chips(state, sum.my_chips);
 

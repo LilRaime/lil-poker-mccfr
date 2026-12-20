@@ -5,12 +5,253 @@ use super::super::reach::{
     combo_index,
 };
 use crate::{
-    cfr::abstraction::postflop_equity_bucket_with_score,
+    cfr::abstraction::{
+        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
+        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket, postflop_equity_bucket_with_score,
+    },
     game::{
-        config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_RANKS, NUM_SUITS},
+        config::{
+            BIG_BLIND, NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_RANKS, NUM_SUITS, ROUND_FLOP,
+            ROUND_RIVER, ROUND_TURN,
+        },
         holdem::{Card, Rank, evaluate_7cards},
     },
 };
+
+pub(in crate::cfr::subgame) const NUM_SEMANTIC_BANDS: usize = 5;
+pub(in crate::cfr::subgame) const FLOP_TURN_BAND_PRIORITIES: [f64; NUM_SEMANTIC_BANDS] =
+    [0.70, 1.35, 1.00, 1.45, 1.55];
+pub(in crate::cfr::subgame) const RIVER_BAND_PRIORITIES: [f64; NUM_SEMANTIC_BANDS] =
+    [0.75, 1.05, 1.35, 1.35, 1.50];
+
+/** Lightweight Flop/Turn dominant-suit blocker mask for separating nut-blocker air from dead rag. */
+struct StreetFeatureMask {
+    flush_suit: Option<usize>,
+    nut_rank: u8,
+    second_nut_rank: u8,
+}
+
+impl StreetFeatureMask {
+    fn from_board(board: &[Card]) -> Self {
+        let mut suit_counts = [0u8; NUM_SUITS];
+        let mut suit_masks = [0u16; NUM_SUITS];
+        for &c in board {
+            let s = c.suit as usize;
+            suit_counts[s] += 1;
+            suit_masks[s] |= 1u16 << (c.rank as usize);
+        }
+        let mut best_suit: Option<usize> = None;
+        let mut best_cnt = 1u8;
+        for (s, &cnt) in suit_counts.iter().enumerate() {
+            if cnt > best_cnt {
+                best_cnt = cnt;
+                best_suit = Some(s);
+            }
+        }
+        if let Some(fs) = best_suit {
+            let unseen = 0x1FFFu16 & !suit_masks[fs];
+            if unseen != 0 {
+                let nut_rank = (15 - unseen.leading_zeros()) as u8;
+                let unseen_no_nut = unseen & !(1u16 << nut_rank);
+                let second_nut_rank = if unseen_no_nut != 0 {
+                    (15 - unseen_no_nut.leading_zeros()) as u8
+                } else {
+                    nut_rank
+                };
+                return Self {
+                    flush_suit: Some(fs),
+                    nut_rank,
+                    second_nut_rank,
+                };
+            }
+        }
+        Self {
+            flush_suit: None,
+            nut_rank: 0,
+            second_nut_rank: 0,
+        }
+    }
+
+    #[inline]
+    fn sub_tag(&self, band: usize, combo: [Card; 2], base: u8) -> u8 {
+        match band {
+            0 => {
+                if let Some(fs) = self.flush_suit {
+                    let mut tag = 0u8;
+                    for c in combo {
+                        if c.suit as usize == fs {
+                            let r = c.rank as u8;
+                            if r == self.nut_rank {
+                                return 2;
+                            }
+                            if r == self.second_nut_rank {
+                                tag = 1;
+                            }
+                        }
+                    }
+                    tag
+                } else {
+                    0
+                }
+            }
+            1 => {
+                if base >= PostflopBucket::COMBO_DRAW_MIN {
+                    3
+                } else if base >= PostflopBucket::NUT_DRAW_MIN {
+                    2
+                } else if base >= PostflopBucket::FLUSH_OESD_DRAW_MIN {
+                    1
+                } else {
+                    0
+                }
+            }
+            2 => u8::from(base >= PostflopBucket::MID_UNDERPAIR_MIN),
+            3 => {
+                if base >= BUCKET_OVERPAIR_MIN as u8 {
+                    2
+                } else if base >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN {
+                    1
+                } else {
+                    0
+                }
+            }
+            _ => {
+                if base >= BUCKET_FLUSH_MIN as u8 {
+                    3
+                } else if base >= BUCKET_STRAIGHT_MIN as u8 {
+                    2
+                } else if base >= BUCKET_TRIPS_MIN as u8 {
+                    1
+                } else {
+                    0
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+pub(in crate::cfr::subgame) const fn street_semantic_band(base: u8) -> usize {
+    if base < BUCKET_WEAK_DRAW_MIN as u8 {
+        0
+    } else if base < BUCKET_WEAK_PAIR_MIN as u8 {
+        1
+    } else if base < BUCKET_TOP_PAIR_MIN as u8 {
+        2
+    } else if base < BUCKET_TWO_PAIR_MIN as u8 {
+        3
+    } else {
+        4
+    }
+}
+
+/** Counts active combos with finite weight above `1e-12` in a reach distribution. */
+#[inline]
+pub(in crate::cfr::subgame) fn count_active_combos(dist: &OpponentReachDistribution) -> usize {
+    dist.weights
+        .iter()
+        .filter(|&&w| w.is_finite() && w > 1e-12)
+        .count()
+}
+
+/** Computes an adaptive per-side range bucket cap from street, depth, SPR, and range width. */
+pub(in crate::cfr::subgame) fn dynamic_street_bucket_cap(
+    round: u8,
+    max_depth_streets: u8,
+    pot: i32,
+    eff_rem: i32,
+    active_combos: usize,
+) -> usize {
+    let pot_safe = pot.max(1);
+    let is_shallow = eff_rem <= pot_safe.saturating_mul(2);
+    match round {
+        ROUND_RIVER => {
+            if is_shallow || pot >= BIG_BLIND * 12 || active_combos <= 140 {
+                30
+            } else {
+                26
+            }
+        }
+        ROUND_TURN => {
+            if max_depth_streets <= 1 || is_shallow || active_combos <= 120 {
+                16
+            } else if eff_rem > pot_safe.saturating_mul(6) {
+                12
+            } else {
+                14
+            }
+        }
+        ROUND_FLOP => {
+            if max_depth_streets <= 1 || is_shallow {
+                16
+            } else if eff_rem > pot_safe.saturating_mul(8) {
+                12
+            } else {
+                14
+            }
+        }
+        _ => 14,
+    }
+}
+
+/**
+ * Allocates up to `max_buckets` cluster slots across semantic bands proportional to
+ * `mass^0.65 * priority`, capping each band at its distinct equivalence-class count
+ * and redistributing surplus slots to unsaturated bands.
+ */
+pub(in crate::cfr::subgame) fn allocate_band_slots(
+    band_masses: &[f64; NUM_SEMANTIC_BANDS],
+    band_distinct: &[usize; NUM_SEMANTIC_BANDS],
+    band_priorities: &[f64; NUM_SEMANTIC_BANDS],
+    max_buckets: usize,
+) -> [usize; NUM_SEMANTIC_BANDS] {
+    let mut slots = [0usize; NUM_SEMANTIC_BANDS];
+    if max_buckets == 0 {
+        return slots;
+    }
+
+    let mut remaining = max_buckets;
+    let mut order = [0usize, 1, 2, 3, 4];
+    order.sort_by(|&a, &b| {
+        band_priorities[b]
+            .total_cmp(&band_priorities[a])
+            .then_with(|| band_masses[b].total_cmp(&band_masses[a]))
+    });
+    for b in order {
+        if remaining == 0 {
+            break;
+        }
+        if band_distinct[b] > 0 && band_masses[b] > 0.0 {
+            slots[b] = 1;
+            remaining -= 1;
+        }
+    }
+
+    while remaining > 0 {
+        let mut best_band: Option<usize> = None;
+        let mut best_score = -1.0f64;
+        for b in 0..NUM_SEMANTIC_BANDS {
+            if slots[b] >= band_distinct[b] || band_masses[b] <= 0.0 {
+                continue;
+            }
+            let desired_weight = band_masses[b].powf(0.65) * band_priorities[b];
+            let score = desired_weight / (slots[b] as f64 + 1.0);
+            if score > best_score {
+                best_score = score;
+                best_band = Some(b);
+            }
+        }
+        match best_band {
+            Some(b) => {
+                slots[b] += 1;
+                remaining -= 1;
+            }
+            None => break,
+        }
+    }
+    slots
+}
 
 /** Packed `(score, card0_id, card1_id, norm_weight)` entry for $O(|H|+|O|)$ blocker-aware sweeps. */
 pub(in crate::cfr::subgame) type ScoredCardCombo = (u64, u8, u8, f64);
@@ -289,15 +530,20 @@ pub(in crate::cfr::subgame) fn accum_valid_runout_into_sums(
 
 fn finalize_range_bucket(group: &[(u8, u64, [Card; 2], f64)]) -> (RangeBucket, f64) {
     let mut combos = Vec::with_capacity(group.len());
-    let mut best_base = group[0].0;
-    let mut best_w = -1.0f64;
     let mut total_w = 0.0f64;
-    for &(base, _, combo, w) in group {
+    for &(_, _, combo, w) in group {
         combos.push((combo, w));
         total_w += w;
-        if w > best_w {
-            best_w = w;
-            best_base = base;
+    }
+    /* Pick the weighted-median base bucket so leaf/blueprint lookups represent the cluster center. */
+    let half_w = total_w * 0.5;
+    let mut cum_w = 0.0f64;
+    let mut median_base = group[group.len() / 2].0;
+    for &(base, _, _, w) in group {
+        cum_w += w;
+        if cum_w >= half_w {
+            median_base = base;
+            break;
         }
     }
     let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
@@ -306,41 +552,103 @@ fn finalize_range_bucket(group: &[(u8, u64, [Card; 2], f64)]) -> (RangeBucket, f
     }
     (
         RangeBucket {
-            base_bucket: best_base,
+            base_bucket: median_base,
             combos,
         },
         total_w,
     )
 }
 
-fn cluster_range_quantiles(
-    mut entries: Vec<(u8, u64, [Card; 2], f64)>,
+type StreetClusterEntry = (u8, u8, u64, [Card; 2], f64);
+
+fn count_distinct_street_keys(entries: &[StreetClusterEntry]) -> usize {
+    if entries.is_empty() {
+        return 0;
+    }
+    let mut cnt = 1usize;
+    for i in 1..entries.len() {
+        let prev = (entries[i - 1].0, entries[i - 1].1, entries[i - 1].2);
+        let cur = (entries[i].0, entries[i].1, entries[i].2);
+        if cur != prev {
+            cnt += 1;
+        }
+    }
+    cnt
+}
+
+fn cluster_dynamic_street_range(
+    entries: Vec<(usize, u8, u8, u64, [Card; 2], f64)>,
     max_buckets: usize,
 ) -> (Vec<RangeBucket>, Vec<f64>) {
     if entries.is_empty() || max_buckets == 0 {
         return (Vec::new(), Vec::new());
     }
-    entries.sort_unstable_by_key(|&(base, score, _, _)| (base, score));
 
-    let total_w: f64 = entries.iter().map(|e| e.3).sum();
-    let target_w = (total_w / max_buckets as f64).max(1e-15);
+    let mut band_entries: [Vec<StreetClusterEntry>; NUM_SEMANTIC_BANDS] = Default::default();
+    let mut band_masses = [0.0f64; NUM_SEMANTIC_BANDS];
+    for (band, sub_tag, base, score, combo, w) in entries {
+        band_entries[band].push((sub_tag, base, score, combo, w));
+        band_masses[band] += w;
+    }
+
+    let mut band_distinct = [0usize; NUM_SEMANTIC_BANDS];
+    for b in 0..NUM_SEMANTIC_BANDS {
+        band_entries[b]
+            .sort_unstable_by_key(|&(sub_tag, base, score, _, _)| (sub_tag, base, score));
+        band_distinct[b] = count_distinct_street_keys(&band_entries[b]);
+    }
+
+    let slots = allocate_band_slots(
+        &band_masses,
+        &band_distinct,
+        &FLOP_TURN_BAND_PRIORITIES,
+        max_buckets,
+    );
+
     let mut buckets = Vec::with_capacity(max_buckets);
     let mut weights = Vec::with_capacity(max_buckets);
+    let mut scratch: Vec<(u8, u64, [Card; 2], f64)> = Vec::new();
+    for b in 0..NUM_SEMANTIC_BANDS {
+        let cap = slots[b];
+        let list = &band_entries[b];
+        if cap == 0 || list.is_empty() {
+            continue;
+        }
+        let mut rem_w = band_masses[b];
+        let exact_keys = band_distinct[b] <= cap;
+        let mut emitted = 0usize;
+        let mut start = 0usize;
+        let mut cur_w = 0.0f64;
 
-    let mut start = 0usize;
-    let mut cur_w = 0.0f64;
-    for idx in 0..entries.len() {
-        cur_w += entries[idx].3;
-        let is_last = idx + 1 == entries.len();
-        let next_same_group = !is_last
-            && (entries[idx + 1].0, entries[idx + 1].1) == (entries[idx].0, entries[idx].1);
-        let can_split = buckets.len() + 1 < max_buckets;
-        if is_last || (!next_same_group && cur_w >= target_w && can_split) {
-            let (b, bw) = finalize_range_bucket(&entries[start..=idx]);
-            buckets.push(b);
-            weights.push(bw);
-            start = idx + 1;
-            cur_w = 0.0;
+        for idx in 0..list.len() {
+            cur_w += list[idx].4;
+            let is_last = idx + 1 == list.len();
+            let next_same_key = !is_last
+                && (list[idx + 1].0, list[idx + 1].1, list[idx + 1].2)
+                    == (list[idx].0, list[idx].1, list[idx].2);
+            let sub_boundary = !is_last && list[idx + 1].0 != list[idx].0;
+            let can_split = emitted + 1 < cap;
+            let rem_slots = (cap - emitted).max(1) as f64;
+            let dyn_target = (rem_w / rem_slots).max(1e-15);
+            if is_last
+                || (!next_same_key
+                    && can_split
+                    && (exact_keys
+                        || cur_w >= dyn_target
+                        || (sub_boundary && cur_w >= dyn_target * 0.25)))
+            {
+                scratch.clear();
+                for &(_, base, score, combo, w) in &list[start..=idx] {
+                    scratch.push((base, score, combo, w));
+                }
+                let (rb, bw) = finalize_range_bucket(&scratch);
+                buckets.push(rb);
+                weights.push(bw);
+                emitted += 1;
+                rem_w = (rem_w - bw).max(0.0);
+                start = idx + 1;
+                cur_w = 0.0;
+            }
         }
     }
     (buckets, weights)
@@ -353,6 +661,7 @@ pub(in crate::cfr::subgame) fn build_clustered_street_ranges(
     hero_dist: &OpponentReachDistribution,
     max_buckets: usize,
 ) -> Option<ClusteredStreetRanges> {
+    let feature_mask = StreetFeatureMask::from_board(board);
     let mut opp_entries = Vec::with_capacity(opp_dist.combos.len());
     for (&combo, &w) in opp_dist.combos.iter().zip(opp_dist.weights.iter()) {
         if !w.is_finite() || w <= 1e-12 {
@@ -360,9 +669,11 @@ pub(in crate::cfr::subgame) fn build_clustered_street_ranges(
         }
         let score = evaluate_7cards(&combo, board);
         let base = postflop_equity_bucket_with_score(&combo, board, score) as u8;
-        opp_entries.push((base, score, combo, w));
+        let band = street_semantic_band(base);
+        let sub_tag = feature_mask.sub_tag(band, combo, base);
+        opp_entries.push((band, sub_tag, base, score, combo, w));
     }
-    let (opp_buckets, mut opp_reach_init) = cluster_range_quantiles(opp_entries, max_buckets);
+    let (opp_buckets, mut opp_reach_init) = cluster_dynamic_street_range(opp_entries, max_buckets);
     let opp_total: f64 = opp_reach_init.iter().sum();
     if opp_buckets.is_empty() || opp_total <= 1e-12 {
         return None;
@@ -386,10 +697,12 @@ pub(in crate::cfr::subgame) fn build_clustered_street_ranges(
         }
         let score = evaluate_7cards(&combo, board);
         let base = postflop_equity_bucket_with_score(&combo, board, score) as u8;
-        hero_entries.push((base, score, combo, w));
+        let band = street_semantic_band(base);
+        let sub_tag = feature_mask.sub_tag(band, combo, base);
+        hero_entries.push((band, sub_tag, base, score, combo, w));
     }
     let (mut other_hero_buckets, other_hero_weights) =
-        cluster_range_quantiles(hero_entries, max_buckets);
+        cluster_dynamic_street_range(hero_entries, max_buckets);
     let mut hero_buckets = Vec::with_capacity(other_hero_buckets.len() + 1);
     let mut hero_reach_init = Vec::with_capacity(other_hero_weights.len() + 1);
 

@@ -682,4 +682,17 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
             && c_turn_red[CALL_CHECK as usize] <= 5,
         "Capped bluff-raise on Turn (pot_odds >= 0.35) with <=10% solver call must redirect to FOLD (counts: {c_turn_red:?}, reasons: {r_turn_red:?})"
     );
+
+    /* 5. Paired 3-flush Turn Top Pair (b=41) with 99% subgame call must not force PostBarrelFold */
+    let turn_pure_call: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.99, 0.0, 0.01, 0.0, 0.0]);
+    let (act_p3f_tp, tr_p3f_tp) = Spot::post("As 3h", "7h 2h Ah 7s")
+        .pot(1_135, 2_757)
+        .stacks(150, 11_759)
+        .subgame()
+        .once(&neutral, &turn_pure_call, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_p3f_tp == CALL_CHECK && !tr_p3f_tp.guard_reasons.contains(GuardId::PostBarrelFold),
+        "Paired 3-flush Turn Top Pair with <15% subgame fold must preserve CALL (act={act_p3f_tp}, reasons={:?})",
+        tr_p3f_tp.guard_reasons
+    );
 }
