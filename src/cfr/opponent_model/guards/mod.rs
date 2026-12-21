@@ -19,9 +19,13 @@ mod tier2_shove;
 pub mod tuning;
 
 use super::tracker::OpponentTracker;
-use crate::game::config::ROUND_TURN;
+use crate::{
+    cfr::abstraction::preflop_strength_tier,
+    game::config::{ALL_IN, CALL_CHECK, FOLD, ROUND_TURN},
+};
 pub(super) use context::{GuardContext, GuardInput};
 pub use guard_id::{GuardId, GuardSet, GuardSetIter};
+use helpers::shift_action_to;
 pub(super) use helpers::{
     action_idx, apply_pot_commit_rescue, drain_action_frac, drain_where_frac, first_action_idx,
     force_action, zero_and_sum,
@@ -40,6 +44,45 @@ impl OpponentTracker {
         reasons: &mut GuardSet,
     ) {
         let ctx = GuardContext::new(self, input);
+
+        /* Standalone 6-max preflop CFR solutions bypass HU preflop heuristics and coarse
+         * multiway folds; retain only confirmed deep-jam exploit call-offs, pot-commitment rescue,
+         * and extreme off-tree jam trash protection. */
+        if ctx.is_preflop && ctx.from_preflop_6max {
+            let pf_tier = preflop_strength_tier(ctx.bucket);
+            let facing_deep_jam = ctx.to_call >= ctx.bb * 15
+                && (ctx.is_allin_call
+                    || !ctx.can_raise
+                    || ctx.to_call >= ctx.bb * 25
+                    || (ctx.my_chips > 0 && ctx.to_call * 2 >= ctx.my_chips));
+            if facing_deep_jam && self.is_guard_enabled(GuardId::ShoveDefenseFold) {
+                let exploit_shove_call = ctx.preflop_hand.is_aa_or_kk()
+                    || (ctx.profile.is_extreme_shove_bot
+                        && (pf_tier <= 3 || (pf_tier <= 4 && ctx.to_call <= ctx.bb * 35)))
+                    || (ctx.profile.is_known_maniac
+                        && (pf_tier <= 2 || (ctx.active_opponents == 1 && pf_tier <= 3)));
+                if exploit_shove_call {
+                    shift_action_to(probs, ctx.legal_actions, FOLD, &[CALL_CHECK, ALL_IN]);
+                }
+            }
+            if ctx.to_call >= ctx.bb * 12
+                && pf_tier >= 7
+                && !ctx.allow_pot_commit_rescue
+                && self.is_guard_enabled(GuardId::ShoveDefenseFold)
+                && force_action(probs, ctx.legal_actions, FOLD)
+            {
+                reasons.insert(GuardId::ShoveDefenseFold);
+            }
+            apply_pot_commit_rescue(
+                self,
+                probs,
+                &ctx,
+                reasons,
+                GuardId::PotCommitTerminal,
+                false,
+            );
+            return;
+        }
 
         /* Priority Tier 1: Soft Value / Sizing Shifts & Situational Exploits */
         self.apply_tier1_soft_boosts(probs, &ctx, reasons);

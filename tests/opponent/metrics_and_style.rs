@@ -398,11 +398,53 @@ fn test_showdown_thin_value_pair_not_counted_as_bluff_and_street_profile() {
     );
     let prof = tracker
         .subgame_street_profile()
-        .expect("street profile should populate after >= 3 facing samples");
+        .expect("street profile should populate after >= 2 facing samples");
     assert!(
         prof.turn_fold_to_barrel.unwrap_or(0.0) > 0.65
             && prof.river_fold_to_bet.unwrap_or(0.0) > 0.55
+            && prof.has_significant_deviation()
     );
+
+    /* Fresh tracker stays None; near-prior profile is not marked as significant deviation;
+     * small-sample Beta shrinkage pulls extreme observations smoothly toward prior. */
+    let mut beta_t = OpponentTracker::new();
+    assert!(beta_t.subgame_street_profile().is_none());
+    for _ in 0..2 {
+        beta_t.record_action_street_detailed(FOLD, 4, true, 0, 1000);
+        beta_t.end_hand();
+    }
+    let p_small = beta_t
+        .subgame_street_profile()
+        .expect("Beta-shrunk profile activates at n=2");
+    let r2 = p_small
+        .river_fold_to_bet
+        .expect("river_fold_to_bet populated at n=2");
+    assert!(
+        r2 > 0.38 && r2 < 0.70,
+        "n=2 all-folds must shrink smoothly between prior 0.38 and 1.0, got {r2:.3}"
+    );
+    for _ in 0..6 {
+        beta_t.record_action_street_detailed(FOLD, 4, true, 0, 1000);
+        beta_t.end_hand();
+    }
+    let r8 = beta_t
+        .subgame_street_profile()
+        .and_then(|p| p.river_fold_to_bet)
+        .expect("river_fold_to_bet populated at n=8");
+    assert!(
+        r8 > r2 && r8 < 1.0,
+        "More observations must monotonically shift posterior ({r2:.3} -> {r8:.3})"
+    );
+    let gto_prof = lil_poker_mccfr::cfr::OppStreetProfile {
+        flop_fold_to_cbet: Some(0.42),
+        turn_fold_to_barrel: Some(0.40),
+        river_fold_to_bet: Some(0.38),
+        postflop_raise_rate: Some(0.22),
+        overbet_freq: Some(0.12),
+        overbet_value_rate: Some(0.55),
+        small_bet_bluff_rate: Some(0.25),
+    };
+    assert!(!gto_prof.has_significant_deviation());
 
     tracker.apply_session_decay(0.50);
     assert!(

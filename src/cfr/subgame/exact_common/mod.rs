@@ -6,7 +6,7 @@
 mod ranges;
 mod tree;
 
-use super::reach::SolvedStreetPosterior;
+use super::reach::{CachedStreetCfv, SolvedStreetPosterior};
 use super::solver::OppStreetProfile;
 use crate::game::config::HOLDEM_NUM_ACTIONS;
 
@@ -22,6 +22,7 @@ pub(super) struct ExactSolveParams<'a> {
     pub threads: usize,
     pub safe_gadget: bool,
     pub compute_root_evs: bool,
+    pub prior_opp_cfv: Option<&'a CachedStreetCfv>,
 }
 
 /** Solved deterministic root distribution, per-action EVs, and optional street posterior. */

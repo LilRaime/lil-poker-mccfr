@@ -398,7 +398,7 @@ impl OpponentTracker {
         reasons: &mut GuardSet,
     ) {
         Self::apply_preflop_pair_setmine_guard(probs, ctx, reasons);
-        Self::apply_preflop_open_jam_cap(probs, ctx, pf_tier);
+        Self::apply_preflop_open_jam_cap(probs, ctx, pf_tier, reasons);
         Self::apply_preflop_deep_3bet_caps(probs, ctx, pf_tier, reasons);
     }
 
@@ -453,18 +453,25 @@ impl OpponentTracker {
         }
     }
 
-    fn apply_preflop_open_jam_cap(probs: &mut [f64], ctx: &GuardContext<'_>, pf_tier: u8) {
+    fn apply_preflop_open_jam_cap(
+        probs: &mut [f64],
+        ctx: &GuardContext<'_>,
+        pf_tier: u8,
+        reasons: &mut GuardSet,
+    ) {
         if ctx.eff_stack_bb > 20
             && (ctx.to_call <= ctx.bb
                 || (ctx.to_call <= ctx.bb * 4
                     && (ctx.bucket >= PreflopHand::JJ || ctx.active_opponents >= 2)))
         {
-            shift_action_to(
-                probs,
-                ctx.legal_actions,
-                ALL_IN,
-                &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK],
-            );
+            let targets: &[u8] = if ctx.to_call > ctx.bb && pf_tier >= 4 {
+                &[CALL_CHECK, RAISE_MIN]
+            } else {
+                &[RAISE_THIRD_POT, RAISE_MIN, CALL_CHECK]
+            };
+            if shift_action_to(probs, ctx.legal_actions, ALL_IN, targets) > 0.0 {
+                reasons.insert(GuardId::PfDisciplineGuard);
+            }
         }
         if ctx.eff_stack_bb > 20
             && !ctx.is_allin_call
@@ -478,7 +485,9 @@ impl OpponentTracker {
             } else {
                 FOLD
             };
-            shift_action_to(probs, ctx.legal_actions, ALL_IN, &[target, CALL_CHECK]);
+            if shift_action_to(probs, ctx.legal_actions, ALL_IN, &[target, CALL_CHECK]) > 0.0 {
+                reasons.insert(GuardId::PfDisciplineGuard);
+            }
         }
     }
 
@@ -488,7 +497,12 @@ impl OpponentTracker {
         pf_tier: u8,
         reasons: &mut GuardSet,
     ) {
-        if ctx.to_call >= ctx.bb && ctx.to_call <= ctx.bb * 3 && ctx.pot < ctx.bb * 6 {
+        let is_facing_single_open = ctx.to_call >= ctx.bb
+            && ((ctx.to_call <= ctx.bb * 3 && ctx.pot < ctx.bb * 6)
+                || (ctx.to_call <= ctx.bb * 4
+                    && ctx.pot < ctx.bb * 7
+                    && ctx.pot - ctx.to_call <= ctx.bb * 3));
+        if is_facing_single_open {
             if ctx.my_chips > 0 && ctx.eff_stack_bb <= 20 && pf_tier <= 2 {
                 let s = zero_and_sum(probs, ctx.legal_actions, |a| {
                     a == RAISE_THIRD_POT || a == RAISE_HALF_POT
@@ -500,8 +514,9 @@ impl OpponentTracker {
                     probs[t_i] += s;
                 }
             } else if ctx.my_chips > 0 && ctx.eff_stack_bb <= 22 && pf_tier >= 3 {
+                let cap_min = pf_tier >= 4 && ctx.to_call >= ctx.bb * 3;
                 let s = zero_and_sum(probs, ctx.legal_actions, |a| {
-                    a == RAISE_THIRD_POT || a == RAISE_HALF_POT
+                    a == RAISE_THIRD_POT || a == RAISE_HALF_POT || (cap_min && a == RAISE_MIN)
                 });
                 if s > 0.0 {
                     reasons.insert(GuardId::PfDisciplineGuard);
@@ -521,13 +536,21 @@ impl OpponentTracker {
                     }
                 }
             } else if ctx.my_chips > 0 && ctx.eff_stack_bb <= 35 {
-                let cap_third = pf_tier >= 4 && ctx.to_call >= ctx.bb * 2;
+                let cap_all_3bets = pf_tier >= 4 && ctx.to_call >= ctx.bb * 3;
+                let cap_third = (pf_tier >= 4 && ctx.to_call >= ctx.bb * 2)
+                    || (pf_tier >= 3 && ctx.to_call >= ctx.bb * 3);
                 let s = zero_and_sum(probs, ctx.legal_actions, |a| {
-                    a == RAISE_HALF_POT || (cap_third && a == RAISE_THIRD_POT)
+                    a == RAISE_HALF_POT
+                        || (cap_third && a == RAISE_THIRD_POT)
+                        || (cap_all_3bets && a == RAISE_MIN)
                 });
                 if s > 0.0 {
                     reasons.insert(GuardId::PfDisciplineGuard);
-                    if pf_tier <= 3 {
+                    if cap_all_3bets {
+                        if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
+                            probs[c_i] += s;
+                        }
+                    } else if pf_tier <= 3 {
                         if let Some(m_i) =
                             first_action_idx(ctx.legal_actions, &[RAISE_MIN, CALL_CHECK])
                         {

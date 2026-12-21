@@ -8,8 +8,9 @@
 
 use super::exact_cfr::{
     ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
-    SolverWorkspace, eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg,
-    fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_exact_decision,
+    SolverWorkspace, eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg, eval_fold_avg,
+    eval_showdown_avg, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
+    traverse_exact_decision,
 };
 use super::exact_common::{
     DecisionNodeInitCfg, ExactSolveParams, ExactSolveResult, NUM_SEMANTIC_BANDS, OppComboTotals,
@@ -17,7 +18,7 @@ use super::exact_common::{
     count_active_combos, dynamic_street_bucket_cap, filter_exact_tree_actions_buf,
     pairwise_sorted_win_lose_compat_with_totals, push_decision_node_tables, same_hole_cards,
 };
-use super::reach::OpponentReachDistribution;
+use super::reach::{CachedStreetCfv, OpponentReachDistribution, combo_index_from_ids};
 use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
     cfr::abstraction::{
@@ -597,6 +598,35 @@ fn eval_hero_exact_avg(
     }
 }
 
+fn project_cfv_to_river_buckets(
+    cfv: &CachedStreetCfv,
+    opp_buckets: &[RiverBucket],
+) -> Option<Vec<f64>> {
+    let mut out = Vec::with_capacity(opp_buckets.len());
+    let mut any_valid = false;
+    for rb in opp_buckets {
+        let mut w_sum = 0.0f64;
+        let mut v_sum = 0.0f64;
+        for &(_, id0, id1, w) in &rb.combos {
+            if id0 == id1 || !w.is_finite() || w <= 0.0 {
+                continue;
+            }
+            let v = cfv.cfvs[combo_index_from_ids(id0, id1)];
+            if v.is_finite() {
+                w_sum += w;
+                v_sum += w * v;
+            }
+        }
+        if w_sum > 1e-12 {
+            out.push(v_sum / w_sum);
+            any_valid = true;
+        } else {
+            out.push(f64::NAN);
+        }
+    }
+    any_valid.then_some(out)
+}
+
 /** Runs exact deterministic vectorized PCFR+ on a 5-card River subgame. */
 pub(super) fn solve_exact_river(
     iter_ctx: &SubgameIterContext<'_>,
@@ -641,7 +671,13 @@ pub(super) fn solve_exact_river(
     let mut arena = ExactTreeArena::with_capacity(16_384, 2_048, 0);
     build_river_node(&mut nodes, &mut arena, &root_game, None, &cfg);
 
-    let has_opp_lock = params.opp_prior_bias.is_some() || params.opp_profile.is_some();
+    let has_opp_lock = params.opp_prior_bias.is_some()
+        || params
+            .opp_profile
+            .is_some_and(OppStreetProfile::has_significant_deviation);
+    let prior_opp_alt_ev = params
+        .prior_opp_cfv
+        .and_then(|c| project_cfv_to_river_buckets(c, &ranges.opp_buckets));
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
@@ -650,6 +686,8 @@ pub(super) fn solve_exact_river(
         use_safe_gadget: params.safe_gadget,
         num_iters: (params.effective_iterations / 4).clamp(64, 220),
         compute_root_evs: params.compute_root_evs,
+        initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
+        opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
     };
     run_exact_cfr_driver(
         &mut nodes,
@@ -668,4 +706,142 @@ pub(super) fn solve_exact_river(
             )
         },
     )
+}
+
+fn eval_river_pairwise_p0_ev_mat(
+    nodes: &[RiverNode],
+    arena: &ExactTreeArena,
+    ranges: &RiverRanges,
+    node_idx: usize,
+    my_player: usize,
+    out: &mut [f64],
+) {
+    let h_len = ranges.hero_buckets.len();
+    let o_len = ranges.opp_buckets.len();
+    let mat_len = h_len * o_len;
+    match &nodes[node_idx] {
+        RiverNode::Fold { payoffs } => {
+            for c in 0..mat_len {
+                out[c] = (ranges.compat_mat[c] as f64) * payoffs[0];
+            }
+        }
+        RiverNode::Showdown {
+            p0_contrib,
+            p1_contrib,
+        } => {
+            for c in 0..mat_len {
+                let (w0, l0) = if my_player == 0 {
+                    (ranges.win_mat[c] as f64, ranges.lose_mat[c] as f64)
+                } else {
+                    (ranges.lose_mat[c] as f64, ranges.win_mat[c] as f64)
+                };
+                out[c] = w0 * p1_contrib - l0 * p0_contrib;
+            }
+        }
+        RiverNode::Decision(data) => {
+            eval_decision_pairwise_p0_ev_mat(
+                data,
+                arena,
+                h_len,
+                o_len,
+                my_player,
+                out,
+                |child_idx, child_buf| {
+                    eval_river_pairwise_p0_ev_mat(
+                        nodes, arena, ranges, child_idx, my_player, child_buf,
+                    );
+                },
+            );
+        }
+    }
+}
+
+/** Solves a River spot with exact PCFR+ and emits `(features, exact_delta_norm)` leaf samples. */
+pub(super) fn solve_river_leaf_samples(
+    req: &super::leaf_training::LeafSpotSolveReq<'_>,
+) -> Vec<super::leaf_net::LeafTrainingSample> {
+    let iter_ctx = SubgameIterContext {
+        hole: &req.hole,
+        board: req.board,
+        round: ROUND_RIVER,
+        hist_rounds: req.hist_rounds,
+        contributions: req.contributions,
+        raises_this_round: 0,
+        my_player: 0,
+        stack_size: req.stack_size,
+        board_only_deck: &[],
+        reach_dist: req.opp_dist,
+        hero_reach_opt: Some(req.hero_dist),
+    };
+    let Some(ranges) = build_river_ranges(req.hole, req.board, req.opp_dist, req.hero_dist, 16)
+    else {
+        return Vec::new();
+    };
+    let board_5 = [
+        req.board[0],
+        req.board[1],
+        req.board[2],
+        req.board[3],
+        req.board[4],
+    ];
+    let root_game = build_exact_root_game(&iter_ctx, &board_5, &[], ROUND_RIVER);
+    let tree_cfg = TreeBuildCfg {
+        my_player: 0,
+        ranges: &ranges,
+        opp_prior_bias: None,
+        opp_profile: None,
+        blueprint_root_opt: None,
+    };
+    let mut nodes = Vec::with_capacity(128);
+    let mut arena = ExactTreeArena::with_capacity(16_384, 2_048, 0);
+    build_river_node(&mut nodes, &mut arena, &root_game, None, &tree_cfg);
+    let driver_cfg = ExactDriverCfg {
+        hero_reach_init: &ranges.hero_reach_init,
+        opp_reach_init: &ranges.opp_reach_init,
+        my_player: 0,
+        has_opp_lock: false,
+        use_safe_gadget: false,
+        num_iters: 140,
+        compute_root_evs: false,
+        initial_opp_alt_ev: None,
+        opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
+    };
+    if run_exact_cfr_driver(
+        &mut nodes,
+        &mut arena,
+        &driver_cfg,
+        |n, ar, ws, sweep_cfg| traverse_river_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
+        |_, _, _| 0.0,
+    )
+    .is_none()
+    {
+        return Vec::new();
+    }
+    let h_len = ranges.hero_buckets.len();
+    let o_len = ranges.opp_buckets.len();
+    let mut ev_mat = vec![0.0f64; h_len * o_len];
+    eval_river_pairwise_p0_ev_mat(&nodes, &arena, &ranges, 0, 0, &mut ev_mat);
+
+    let mut samples = Vec::with_capacity(h_len * o_len);
+    for h in 0..h_len {
+        let row = h * o_len;
+        let hw = ranges.hero_reach_init[h];
+        for o in 0..o_len {
+            let cell = row + o;
+            let ow = ranges.opp_reach_init[o];
+            super::leaf_training::push_leaf_cell_sample(
+                &mut samples,
+                req.emit_cfg,
+                (
+                    ranges.win_mat[cell] as f64,
+                    ranges.lose_mat[cell] as f64,
+                    ranges.compat_mat[cell] as f64,
+                ),
+                (ranges.hero_bases[h] as usize, ranges.opp_bases[o] as usize),
+                ev_mat[cell],
+                hw * ow,
+            );
+        }
+    }
+    samples
 }

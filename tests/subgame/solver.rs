@@ -615,6 +615,75 @@ fn test_subgame_mt_bit_identical_safe_gadget_and_posterior_carryover() {
 
     let p_turn_carry = turn_spot.solve(&solver_1t, &turn_hist, Some(&mut ctx));
     assert_valid_probs(&p_turn_carry, 1e-6, "Turn with Flop posterior carryover");
+
+    /* 4. Continual re-solving: opp_cfvs populated, pot-mismatch rejected, Turn->River chain valid */
+    let turn_posterior = ctx
+        .last_solved_posterior
+        .as_ref()
+        .expect("Exact Turn solve must populate last_solved_posterior");
+    assert!(
+        turn_posterior
+            .paths
+            .iter()
+            .any(|p| p.transition_pot > 0 && p.opp_cfvs.iter().all(|v| v.is_finite())),
+        "Turn posterior must carry finite opp_cfvs and positive transition_pot"
+    );
+    let river_board = board("Ah Ts 4c 2s 7d");
+    let river_rem = remaining_deck_excluding(&[
+        card("As"),
+        card("Kc"),
+        river_board[0],
+        river_board[1],
+        river_board[2],
+        river_board[3],
+        river_board[4],
+    ]);
+    let river_hist_chain = [
+        vec![RAISE_MIN, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK],
+        vec![],
+    ];
+    let r_cfv_req = ReachRequest {
+        remaining_deck: &river_rem,
+        board: &river_board,
+        round: 4,
+        target_player: Some(1),
+        active_player: Some(0),
+        ..Default::default()
+    };
+    assert!(
+        turn_posterior
+            .project_opp_cfv_for_next_street(&r_cfv_req, &river_hist_chain, 800, 10_000)
+            .is_some(),
+        "Matched Turn->River suffix and pot must project opp_cfv"
+    );
+    assert!(
+        turn_posterior
+            .project_opp_cfv_for_next_street(&r_cfv_req, &river_hist_chain, 2_500, 10_000)
+            .is_none(),
+        "Mismatched pot must reject opp_cfv carryover"
+    );
+    let river_chain_spot = SubgameSpot::new("As Kc", "Ah Ts 4c 2s 7d").contribs(400, 400);
+    let mut ctx_1t = SubgameContext::new();
+    let mut ctx_4t = SubgameContext::new();
+    let _ = flop_spot.solve(&solver_1t, &flop_hist, Some(&mut ctx_1t));
+    let _ = turn_spot.solve(&solver_1t, &turn_hist, Some(&mut ctx_1t));
+    let pr_1t = river_chain_spot.solve(&solver_1t, &river_hist_chain, Some(&mut ctx_1t));
+    let _ = flop_spot.solve(&solver_4t, &flop_hist, Some(&mut ctx_4t));
+    let _ = turn_spot.solve(&solver_4t, &turn_hist, Some(&mut ctx_4t));
+    let pr_4t = river_chain_spot.solve(&solver_4t, &river_hist_chain, Some(&mut ctx_4t));
+    assert_valid_probs(&pr_1t, 1e-6, "Continual River 1T");
+    assert_eq!(
+        pr_1t, pr_4t,
+        "1T vs 4T Flop->Turn->River continual re-solving must be bit-identical"
+    );
+    let r_rep = river_chain_spot.eval_convergence(&solver_1t, &river_hist_chain, Some(&mut ctx));
+    assert!(
+        r_rep.root_regret_bb < 1.0,
+        "Continual River root regret must be < 1.0 BB, got {:.3}",
+        r_rep.root_regret_bb
+    );
 }
 
 #[test]
@@ -668,6 +737,7 @@ fn test_multiway_range_equity_and_fold_equity_invariants() {
             opp_trackers: trackers,
             icm_bubble_factor: None,
             trials: 320,
+            ..Default::default()
         })
         .expect("multiway spot solves")
     };
@@ -780,5 +850,189 @@ fn test_dynamic_subgame_bucketing_determinism_and_dry_ace_flop_continue() {
         cont_prob >= 0.45,
         "Top pair Aces facing 50% pot c-bet on dry A-T-5 flop should continue, got fold={:.3} probs={p1:?}",
         p1[FOLD as usize]
+    );
+}
+
+#[test]
+fn test_leaf_value_net_bounds_and_3way_cfr_invariants() {
+    use lil_poker_mccfr::{
+        cfr::{
+            MultiwayEquityRequest, OpponentTracker, solve_multiway_postflop,
+            subgame::leaf_net::{
+                LEAF_NET_IN, LeafFeatureInputs, LeafValueNet, build_leaf_features,
+                leaf_max_future_swing,
+            },
+        },
+        game::{
+            config::{
+                ALL_IN, CALL_CHECK, FOLD, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, ROUND_RIVER,
+            },
+            holdem::RoundHistory,
+        },
+    };
+    use std::time::Instant;
+
+    /* 1. LeafValueNet invariants: exact zero swing when eff_rem==0 and finite bounded outputs */
+    assert_eq!(leaf_max_future_swing(1000.0, 0.0), 0.0);
+    let net = LeafValueNet::disabled();
+    let feats: [f32; LEAF_NET_IN] = build_leaf_features(&LeafFeatureInputs {
+        win_prob: 0.75,
+        lose_prob: 0.25,
+        b0_base: 60,
+        b1_base: 20,
+        spr: 3.0,
+        is_river_leaf: false,
+        board_paired: true,
+        board_flush_danger: 0.5,
+    });
+    assert!(
+        feats
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0 && *v <= 1.0)
+    );
+    let pred = net.predict_delta_norm(&feats);
+    assert!(pred.is_finite() && (-1.0..=1.0).contains(&pred));
+
+    /* 2. 3-way postflop PCFR+: nuts value-bets, air folds facing bet, IP vs OOP differ, ICM tightens */
+    let river = board("Kh 7d 2c 9s 3h");
+    let hist = [
+        vec![RAISE_MIN, CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK, CALL_CHECK],
+        vec![],
+    ];
+    let hist_arr: [RoundHistory; NUM_ROUNDS] = std::array::from_fn(|i| {
+        let mut rh = RoundHistory::new();
+        for &a in &hist[i] {
+            rh.push(a);
+        }
+        rh
+    });
+    let t_default = OpponentTracker::new();
+    let trackers = [&t_default, &t_default];
+    let legal_facing = [FOLD, CALL_CHECK, RAISE_HALF_POT, ALL_IN];
+    let legal_check = [CALL_CHECK, RAISE_HALF_POT, ALL_IN];
+
+    let t0 = Instant::now();
+    let set_oop = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ks Kd"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        my_player: Some(0),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ OOP set");
+    let solve_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_valid_probs(&set_oop.action_probs, 1e-6, "3-way CFR+ OOP set");
+    assert!(
+        set_oop.action_probs[RAISE_HALF_POT as usize] + set_oop.action_probs[ALL_IN as usize]
+            > 0.35,
+        "Top set on river in 3-way pot must value-bet strongly: {:?}",
+        set_oop.action_probs
+    );
+    assert!(
+        solve_ms < 250.0,
+        "3-way CFR+ River solve should remain fast even in debug ({solve_ms:.1} ms)"
+    );
+
+    let set_ip = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ks Kd"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ IP set");
+    assert_valid_probs(&set_ip.action_probs, 1e-6, "3-way CFR+ IP set");
+    let set_oop_rep = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ks Kd"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        my_player: Some(0),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ OOP repeat");
+    assert_eq!(set_oop.action_probs, set_oop_rep.action_probs);
+
+    let air_facing = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("5c 4c"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 800,
+        pot: 2000,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_facing,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ air facing bet");
+    assert_valid_probs(&air_facing.action_probs, 1e-6, "3-way CFR+ air facing bet");
+    assert!(
+        air_facing.action_probs[FOLD as usize] > 0.70,
+        "River 5-high air facing 3-way pot bet must fold > 0.70: {:?}",
+        air_facing.action_probs
+    );
+
+    let mid_no_icm = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ac Qc"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 800,
+        pot: 2000,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_facing,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        icm_bubble_factor: Some(1.0),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ no ICM");
+    let mid_icm = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ac Qc"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 800,
+        pot: 2000,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_facing,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        icm_bubble_factor: Some(2.0),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ ICM");
+    assert!(
+        mid_icm.action_probs[FOLD as usize] >= mid_no_icm.action_probs[FOLD as usize] - 1e-6,
+        "Higher ICM bubble factor must not reduce folding: no_icm={:.3} vs icm={:.3}",
+        mid_no_icm.action_probs[FOLD as usize],
+        mid_icm.action_probs[FOLD as usize]
     );
 }

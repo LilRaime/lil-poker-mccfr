@@ -40,7 +40,6 @@ impl OpponentTracker {
         self.apply_free_pot_control_caps(probs, ctx, reasons);
         self.apply_facing_bet_pot_control_caps(probs, ctx, reasons);
         self.apply_straight_flush_and_river_overbet_caps(probs, ctx, reasons);
-        self.apply_three_flush_no_raise_cap(probs, ctx, reasons);
     }
 
     fn apply_allin_bluff_and_air_gutshot_guards(
@@ -74,6 +73,27 @@ impl OpponentTracker {
                 reasons.insert(GuardId::PostAirGutshotGuard);
             }
             if ctx.to_call > 0 && (pb.is_air_or_weak_draw() || pb.is_crushed_pair()) {
+                let raise_p: f64 = ctx
+                    .legal_actions
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &a)| (RAISE_MIN..ALL_IN).contains(&a))
+                    .map(|(i, _)| probs[i])
+                    .sum();
+                let is_flop_subgame_bluff_raise = ctx.from_subgame
+                    && ctx.round == ROUND_FLOP
+                    && ctx.active_opponents == 1
+                    && !ctx.is_three_flush
+                    && (!ctx.is_paired_board || ctx.to_call <= ctx.bb * 2)
+                    && !ctx.profile.is_passive_station
+                    && pb.is_air_or_weak_draw()
+                    && ctx.pot_odds <= 0.30
+                    && ctx.raw_fold_prob < 0.30
+                    && raise_p >= 0.35
+                    && (ctx.my_chips <= 0 || ctx.to_call * 3 < ctx.my_chips);
+                if is_flop_subgame_bluff_raise {
+                    return;
+                }
                 let shifted_raise = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
                 let call_p = action_idx(ctx.legal_actions, CALL_CHECK).map_or(0.0, |i| probs[i]);
                 let is_flop_subgame_priced_float = ctx.from_subgame
@@ -83,7 +103,7 @@ impl OpponentTracker {
                     && !ctx.is_paired_board
                     && !ctx.profile.is_passive_station
                     && pb.is_air_or_weak_draw()
-                    && ctx.pot_odds <= 0.25
+                    && ctx.pot_odds <= 0.28
                     && call_p >= 0.60
                     && (ctx.my_chips <= 0 || ctx.to_call * 3 < ctx.my_chips);
                 let is_flop_small_overcard_float = ctx.round == ROUND_FLOP
@@ -242,6 +262,19 @@ impl OpponentTracker {
                 if oversized > 0.0 {
                     changed = true;
                     split_mass_with_small_raise(probs, ctx.legal_actions, oversized, 0.50);
+                }
+            }
+            let is_monotone_flop_bare_one_pair = ctx.is_three_flush
+                && ctx.bucket >= BUCKET_WEAK_PAIR_MIN
+                && ctx.bucket < BUCKET_TWO_PAIR_MIN
+                && !pb.has_one_pair_redraw()
+                && (ctx.my_chips == 0
+                    || (ctx.my_chips >= ctx.bb * 20 && ctx.my_chips * 10 > ctx.pot * 11));
+            if is_monotone_flop_bare_one_pair {
+                let oversized = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
+                if oversized > 0.0 {
+                    changed = true;
+                    split_mass_with_small_raise(probs, ctx.legal_actions, oversized, 0.70);
                 }
             }
             if changed {
@@ -507,30 +540,6 @@ impl OpponentTracker {
             };
             if changed {
                 reasons.insert(GuardId::PostRiverOverbetCap);
-            }
-        }
-    }
-
-    fn apply_three_flush_no_raise_cap(
-        &self,
-        probs: &mut [f64],
-        ctx: &GuardContext<'_>,
-        reasons: &mut GuardSet,
-    ) {
-        if !ctx.is_three_flush
-            || ctx.to_call <= 0
-            || ctx.pot_odds < 0.16
-            || ctx.bucket >= BUCKET_FLUSH_MIN
-            || ctx.post_bucket.has_trips_flush_redraw()
-            || !self.is_guard_enabled(GuardId::ThreeFlushNoRaise)
-        {
-            return;
-        }
-        let shifted_raise = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-        if shifted_raise > 0.0 {
-            reasons.insert(GuardId::ThreeFlushNoRaise);
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK) {
-                probs[c_i] += shifted_raise * 0.70;
             }
         }
     }

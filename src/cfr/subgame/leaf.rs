@@ -4,7 +4,9 @@ use rand::RngExt;
 use rand::rngs::SmallRng;
 
 use super::exact_cfr::{DepthFrame, ExactSweepCfg, MAX_EXACT_BUCKETS};
-use super::exact_common::RunoutBranchMatrix;
+use super::exact_common::{RunoutBranchMatrix, board_leaf_texture};
+use super::leaf_net::{LeafFeatureInputs, build_leaf_features, leaf_max_future_swing};
+use super::leaf_net_weights::DEFAULT_LEAF_NET;
 use super::traversal::{
     CHILD_PRIOR_REGRET_WEIGHT, TraversalCtx, compute_opponent_node_lock_multipliers,
     compute_subgame_key_hash,
@@ -263,7 +265,32 @@ pub(super) fn evaluate_continuation_leaf_payoff(
 
     let min_ev = -c0 - eff_rem;
     let max_ev = (pot - c0) + eff_rem;
-    let ev_p0 = (ret0 + ip_delta + oop_delta + implied).clamp(min_ev, max_ev);
+    let ev_p0 =
+        if p0_pol == POLICY_BALANCED && p1_pol == POLICY_BALANCED && DEFAULT_LEAF_NET.enabled {
+            let (win_p0, lose_p0) = if ret0 > 0.0 {
+                (1.0f32, 0.0f32)
+            } else if ret0 < 0.0 {
+                (0.0f32, 1.0f32)
+            } else {
+                (0.0f32, 0.0f32)
+            };
+            let (paired, flush_danger) = board_leaf_texture(game.board.as_slice());
+            let feats = build_leaf_features(&LeafFeatureInputs {
+                win_prob: win_p0,
+                lose_prob: lose_p0,
+                b0_base,
+                b1_base,
+                spr: (eff_rem / pot.max(1.0)) as f32,
+                is_river_leaf: game.round >= ROUND_RIVER,
+                board_paired: paired,
+                board_flush_danger: flush_danger,
+            });
+            let delta = DEFAULT_LEAF_NET.predict_delta_norm(&feats) as f64;
+            let max_swing = leaf_max_future_swing(pot, eff_rem);
+            (ret0 + delta * max_swing).clamp(min_ev, max_ev)
+        } else {
+            (ret0 + ip_delta + oop_delta + implied).clamp(min_ev, max_ev)
+        };
     if updating_player == 0 { ev_p0 } else { -ev_p0 }
 }
 
@@ -293,34 +320,44 @@ fn evaluate_leaf_rollout(game: &TexasHoldemGame, updating_player: usize) -> f64 
 }
 
 #[inline]
-fn turn_leaf_cell_payoff_p0(
-    tm: &RunoutBranchMatrix,
-    cell_ho: (usize, usize),
-    my_player: usize,
+pub(super) fn heuristic_delta_norm_for_cell(
+    win_lose_compat: (f64, f64, f64),
+    buckets: (usize, usize),
+    contribs: (f64, f64),
+    eff_rem: f64,
+    is_river_leaf: bool,
+) -> f32 {
+    let (_, _, compat) = win_lose_compat;
+    let (win_eff_p0, lose_eff_p0, _) = win_lose_compat;
+    let (p0_c, p1_c) = contribs;
+    let pot = p0_c + p1_c;
+    let max_swing = leaf_max_future_swing(pot, eff_rem);
+    if eff_rem <= 1.0 || compat <= 1e-12 || max_swing <= 1.0 {
+        return 0.0;
+    }
+    let ret0 = win_eff_p0 * p1_c - lose_eff_p0 * p0_c;
+    let ev_p0 = turn_leaf_cell_payoff_p0_heuristic(
+        win_lose_compat,
+        buckets,
+        contribs,
+        eff_rem,
+        is_river_leaf,
+    );
+    ((ev_p0 - ret0) / (compat * max_swing)).clamp(-1.0, 1.0) as f32
+}
+
+#[inline]
+fn turn_leaf_cell_payoff_p0_heuristic(
+    win_lose_compat: (f64, f64, f64),
+    buckets: (usize, usize),
     contribs: (f64, f64),
     eff_rem: f64,
     is_river_leaf: bool,
 ) -> f64 {
-    let (h, o) = cell_ho;
-    let o_len = tm.opp_base.len();
+    let (win_eff_p0, lose_eff_p0, compat) = win_lose_compat;
+    let (b0_base, b1_base) = buckets;
     let (p0_c, p1_c) = contribs;
-    let cell = h * o_len + o;
-    let compat = tm.compat_mat[cell] as f64;
-    let ret0 = (tm.win_mat[cell] as f64) * p1_c - (tm.lose_mat[cell] as f64) * p0_c;
-    let (win_eff_p0, lose_eff_p0) = if my_player == 0 {
-        (tm.win_mat[cell] as f64, tm.lose_mat[cell] as f64)
-    } else {
-        (tm.lose_mat[cell] as f64, tm.win_mat[cell] as f64)
-    };
-    if eff_rem <= 1.0 || compat <= 1e-12 {
-        return ret0;
-    }
-
-    let (b0_base, b1_base) = if my_player == 0 {
-        (tm.hero_base[h] as usize, tm.opp_base[o] as usize)
-    } else {
-        (tm.opp_base[o] as usize, tm.hero_base[h] as usize)
-    };
+    let ret0 = win_eff_p0 * p1_c - lose_eff_p0 * p0_c;
     let (leaf_round, street_mult) = if is_river_leaf {
         (ROUND_RIVER, 1.0f64)
     } else {
@@ -359,6 +396,63 @@ fn turn_leaf_cell_payoff_p0(
     };
 
     ret0 + ip_delta + oop_delta + implied
+}
+
+#[inline]
+fn turn_leaf_cell_payoff_p0(
+    tm: &RunoutBranchMatrix,
+    cell_ho: (usize, usize),
+    my_player: usize,
+    contribs: (f64, f64),
+    eff_rem: f64,
+    is_river_leaf: bool,
+) -> f64 {
+    let (h, o) = cell_ho;
+    let o_len = tm.opp_base.len();
+    let (p0_c, p1_c) = contribs;
+    let cell = h * o_len + o;
+    let compat = tm.compat_mat[cell] as f64;
+    let (win_eff_p0, lose_eff_p0) = if my_player == 0 {
+        (tm.win_mat[cell] as f64, tm.lose_mat[cell] as f64)
+    } else {
+        (tm.lose_mat[cell] as f64, tm.win_mat[cell] as f64)
+    };
+    let ret0 = win_eff_p0 * p1_c - lose_eff_p0 * p0_c;
+    if eff_rem <= 1.0 || compat <= 1e-12 {
+        return ret0;
+    }
+
+    let (b0_base, b1_base) = if my_player == 0 {
+        (tm.hero_base[h] as usize, tm.opp_base[o] as usize)
+    } else {
+        (tm.opp_base[o] as usize, tm.hero_base[h] as usize)
+    };
+    if DEFAULT_LEAF_NET.enabled {
+        let pot = p0_c + p1_c;
+        let feats = build_leaf_features(&LeafFeatureInputs {
+            win_prob: (win_eff_p0 / compat) as f32,
+            lose_prob: (lose_eff_p0 / compat) as f32,
+            b0_base,
+            b1_base,
+            spr: (eff_rem / pot.max(1.0)) as f32,
+            is_river_leaf,
+            board_paired: tm.board_paired,
+            board_flush_danger: tm.board_flush_danger,
+        });
+        let delta = DEFAULT_LEAF_NET.predict_delta_norm(&feats) as f64;
+        let max_swing = leaf_max_future_swing(pot, eff_rem);
+        let min_ev = compat * (-p0_c - eff_rem);
+        let max_ev = compat * (pot - p0_c + eff_rem);
+        return (ret0 + compat * delta * max_swing).clamp(min_ev, max_ev);
+    }
+
+    turn_leaf_cell_payoff_p0_heuristic(
+        (win_eff_p0, lose_eff_p0, compat),
+        (b0_base, b1_base),
+        contribs,
+        eff_rem,
+        is_river_leaf,
+    )
 }
 
 pub(super) fn build_turn_leaf_payoff_mat(

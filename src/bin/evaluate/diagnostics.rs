@@ -118,6 +118,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
                 opp_pfr: Some(0.22),
                 opp_aggression: Some(1.3),
                 opp_profile: None,
+                ..Default::default()
             },
             hist: build_round_histories(&[RAISE_MIN, CALL_CHECK], &[CALL_CHECK], &[]),
         },
@@ -137,6 +138,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
                 opp_pfr: Some(0.22),
                 opp_aggression: Some(1.3),
                 opp_profile: None,
+                ..Default::default()
             },
             hist: build_round_histories(
                 &[RAISE_MIN, RAISE_HALF_POT, CALL_CHECK],
@@ -160,6 +162,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
                 opp_pfr: Some(0.22),
                 opp_aggression: Some(1.3),
                 opp_profile: None,
+                ..Default::default()
             },
             hist: build_round_histories(&[RAISE_MIN, CALL_CHECK], &[], &[CALL_CHECK]),
         },
@@ -179,6 +182,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
                 opp_pfr: Some(0.25),
                 opp_aggression: Some(1.5),
                 opp_profile: None,
+                ..Default::default()
             },
             hist: build_round_histories(&[RAISE_MIN, CALL_CHECK], &[], &[RAISE_MIN]),
         },
@@ -198,6 +202,7 @@ fn default_diagnostic_spots() -> [DiagnosticSpot; 5] {
                 opp_pfr: Some(0.25),
                 opp_aggression: Some(1.5),
                 opp_profile: None,
+                ..Default::default()
             },
             hist: build_round_histories(&[RAISE_MIN, CALL_CHECK], &[], &[RAISE_MIN]),
         },

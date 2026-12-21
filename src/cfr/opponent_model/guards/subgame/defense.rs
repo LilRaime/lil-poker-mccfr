@@ -17,6 +17,15 @@ use crate::{
     game::config::{CALL_CHECK, FOLD, ROUND_RIVER, ROUND_TURN},
 };
 
+#[inline]
+fn is_river_subgame_showdown_catch(ctx: &GuardContext<'_>) -> bool {
+    ctx.round == ROUND_RIVER
+        && ctx.post_bucket.is_high_card()
+        && ctx.post_bucket.as_u8() >= PostflopBucket::SHOWDOWN_HIGH_CARD_MIN
+        && ctx.pot_odds <= 0.34
+        && ctx.raw_fold_prob < 0.25
+}
+
 impl OpponentTracker {
     pub(super) fn apply_subgame_air_and_draw_odds_fold(
         &self,
@@ -32,11 +41,13 @@ impl OpponentTracker {
             && !ctx.has_priced_turn_one_card_fd
             && self.is_guard_enabled(GuardId::PostAirGutshotGuard)
         {
-            let overpriced_air = is_turn_overpriced_air(ctx)
-                || (ctx.round == ROUND_RIVER
-                    && ctx.to_call >= ctx.bb * 2
-                    && ((ctx.pot_odds >= 0.18 && (pb.is_pure_rag_air() || pb.is_crushed_pair()))
-                        || (ctx.pot_odds >= 0.28 && pb.is_high_card())));
+            let overpriced_air = !is_river_subgame_showdown_catch(ctx)
+                && (is_turn_overpriced_air(ctx)
+                    || (ctx.round == ROUND_RIVER
+                        && ctx.to_call >= ctx.bb * 2
+                        && ((ctx.pot_odds >= 0.18
+                            && (pb.is_pure_rag_air() || pb.is_crushed_pair()))
+                            || (ctx.pot_odds >= 0.28 && pb.is_high_card()))));
             if overpriced_air && force_action(probs, ctx.legal_actions, FOLD) {
                 reasons.insert(GuardId::PostAirGutshotGuard);
                 return;
@@ -57,16 +68,28 @@ impl OpponentTracker {
         {
             return;
         }
+        let pre_pot = (ctx.pot - ctx.to_call).max(1);
+        let is_extreme_overbet_jam =
+            ctx.to_call >= ctx.bb * 20 && (ctx.to_call >= pre_pot * 2 || ctx.pot_odds >= 0.44);
         let is_subgame_shove =
             (ctx.is_allin_call && ctx.to_call >= ctx.bb * 5 && ctx.pot_odds >= 0.22)
-                || (ctx.round == ROUND_RIVER && ctx.to_call >= ctx.bb * 12 && ctx.pot_odds >= 0.30)
-                || (ctx.round == ROUND_TURN && ctx.to_call >= ctx.bb * 12 && ctx.pot_odds >= 0.30);
+                || is_extreme_overbet_jam
+                || (ctx.round == ROUND_TURN
+                    && ctx.is_three_flush
+                    && ctx.to_call >= ctx.bb * 18
+                    && ctx.pot_odds >= 0.30)
+                || (ctx.round == ROUND_TURN
+                    && ctx.to_call >= ctx.bb * 20
+                    && ctx.pot_odds >= 0.30
+                    && ctx.pot >= ctx.bb * 30
+                    && ctx.post_bucket.as_u8() <= PostflopBucket::DRY_WEAK_TOP_PAIR)
+                || (ctx.round >= ROUND_TURN
+                    && ctx.to_call >= ctx.bb * 15
+                    && ctx.pot_odds >= 0.30
+                    && (ctx.bucket < BUCKET_TOP_PAIR_MIN || ctx.raw_fold_prob >= 0.25));
         if !is_subgame_shove {
             return;
         }
-        let pre_pot = (ctx.pot - ctx.to_call).max(1);
-        let is_extreme_overbet_jam =
-            ctx.to_call >= ctx.bb * 20 && (ctx.to_call >= pre_pot * 3 || ctx.pot_odds >= 0.44);
         let mut is_trash = self.is_subgame_river_shove_trash(ctx, pre_pot, is_extreme_overbet_jam)
             || Self::is_subgame_turn_shove_trash(ctx, is_extreme_overbet_jam);
         if !is_trash
@@ -117,12 +140,24 @@ impl OpponentTracker {
         } else {
             PostflopBucket::DRY_WEAK_TOP_PAIR as usize
         };
+        let is_confident_paired_river_tp = ctx.is_paired_board
+            && !ctx.is_three_flush
+            && !ctx.is_four_board_danger
+            && !ctx.profile.is_tight_passive_postflop
+            && !is_extreme_overbet_jam
+            && pb.as_u8() >= PostflopBucket::PAIRED_FLUSH_TP_BUCKET
+            && ctx.to_call * 20 <= pre_pot * 23
+            && ctx.pot_odds <= 0.36
+            && ctx.raw_fold_prob < 0.20;
         let is_river_one_pair_jam = !ctx.profile.is_overbet_bluffer
-            && ((!ctx.profile.is_known_maniac && ctx.bucket < river_one_pair_floor)
+            && ((!ctx.profile.is_known_maniac
+                && !is_confident_paired_river_tp
+                && ctx.bucket < river_one_pair_floor)
                 || (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW
                     && ctx.to_call >= ctx.bb * 10
                     && ctx.pot_odds >= 0.25)
                 || (ctx.is_paired_board
+                    && !is_confident_paired_river_tp
                     && ctx.bucket < BUCKET_OVERPAIR_MIN
                     && ctx.to_call >= ctx.bb * 15
                     && ctx.pot_odds >= 0.23
@@ -271,6 +306,7 @@ impl OpponentTracker {
             && ctx.to_call >= ctx.bb * 4
             && ctx.pot_odds >= 0.24
             && ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
+                && !is_river_subgame_showdown_catch(ctx)
                 && !allow_sub_tp_river_overbet_catch(self, ctx))
                 || (ctx.is_three_flush
                     && (pb.as_u8() < PostflopBucket::COUNTERFEITED_TOP_PAIR

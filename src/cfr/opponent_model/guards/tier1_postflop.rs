@@ -5,12 +5,12 @@ use super::guard_id::{GuardId, GuardSet};
 use super::helpers::{action_idx, apply_pot_commit_rescue, first_action_idx, split_mass_between};
 use crate::{
     cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_TRIPS_MIN, BoardFlushTexture, PostflopBucket,
+        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BoardFlushTexture, PostflopBucket,
         detect_board_texture,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
-        RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
+        RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER,
     },
 };
 
@@ -31,7 +31,6 @@ impl OpponentTracker {
         self.apply_river_nut_blocker_bluff(probs, ctx, reasons);
         self.apply_flop_wet_set_value(probs, ctx, reasons);
         self.apply_flop_value_check_raise(probs, ctx, reasons);
-        self.apply_polarized_value_and_draw_sizing(probs, ctx, reasons);
         self.apply_river_thin_value_boost(probs, ctx, reasons);
         self.apply_low_spr_strong_hand_value_floor(probs, ctx, reasons);
     }
@@ -213,53 +212,14 @@ impl OpponentTracker {
         }
     }
 
-    fn apply_polarized_value_and_draw_sizing(
-        &self,
-        probs: &mut [f64],
-        ctx: &GuardContext<'_>,
-        reasons: &mut GuardSet,
-    ) {
-        if ctx.from_subgame
-            || ctx.round < ROUND_TURN
-            || ctx.to_call != 0
-            || ctx.is_paired_board
-            || ctx.is_dangerous_board
-            || ctx.is_three_flush
-            || ctx.is_four_board_danger
-            || ctx.bucket < BUCKET_TRIPS_MIN
-            || ctx.post_bucket.is_board_chop_or_idiot_straight()
-            || !self.is_guard_enabled(GuardId::PostPolarizedValueSizing)
-        {
-            return;
-        }
-        if let Some(hp_i) = first_action_idx(ctx.legal_actions, &[RAISE_POT, RAISE_HALF_POT]) {
-            let mut shifted = 0.0f64;
-            if let Some(m_i) = action_idx(ctx.legal_actions, RAISE_MIN) {
-                let s = probs[m_i] * 0.55;
-                probs[m_i] -= s;
-                shifted += s;
-            }
-            if let Some(c_i) = action_idx(ctx.legal_actions, CALL_CHECK)
-                && probs[c_i] > 0.40
-            {
-                let s = probs[c_i] * 0.20;
-                probs[c_i] -= s;
-                shifted += s;
-            }
-            if shifted > 0.0 {
-                probs[hp_i] += shifted;
-                reasons.insert(GuardId::PostPolarizedValueSizing);
-            }
-        }
-    }
-
     fn apply_river_thin_value_boost(
         &self,
         probs: &mut [f64],
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        if ctx.round != ROUND_RIVER
+        if ctx.from_subgame
+            || ctx.round != ROUND_RIVER
             || ctx.to_call != 0
             || ctx.profile.is_passive_station
             || ctx.is_three_flush
@@ -291,11 +251,8 @@ impl OpponentTracker {
         let Some(r_i) = target_idx else {
             return;
         };
-        let check_thresh = if is_strong_tp_or_two_pair { 0.45 } else { 0.50 };
-        let shift_frac = if is_strong_tp_or_two_pair { 0.50 } else { 0.45 };
-        if ctx.from_subgame && probs[c_i] >= 0.95 {
-            return;
-        }
+        let check_thresh = if is_strong_tp_or_two_pair { 0.70 } else { 0.75 };
+        let shift_frac = 0.35;
         if probs[c_i] > check_thresh {
             let shift = probs[c_i] * shift_frac;
             probs[c_i] -= shift;

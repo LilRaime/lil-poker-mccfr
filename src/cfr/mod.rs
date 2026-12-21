@@ -6,6 +6,7 @@ pub mod holdem_mccfr;
 pub mod mccfr;
 pub mod node;
 pub mod opponent_model;
+pub mod preflop_6max;
 pub mod subgame;
 pub mod train_state;
 pub mod vanilla;
@@ -20,8 +21,14 @@ pub use opponent_model::{
     OpponentTracker, PolicyRequest, ShortStackRequest, compute_bubble_factor, compute_icm_equities,
     icm_adjusted_pot_odds, parse_icm_payouts,
 };
+pub use preflop_6max::{
+    DEFAULT_PREFLOP_6MAX_PATH, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE,
+    Pf6ActionMapRequest, Preflop6MaxLine, Preflop6MaxModel, Preflop6MaxSolver,
+    Preflop6MaxTrainConfig,
+};
 pub use subgame::{
-    MultiwayEquityRequest, MultiwayEvalResult, OppStreetProfile, OpponentReachDistribution,
-    ReachRequest, SubgameContext, SubgameRequest, SubgameSolver, solve_multiway_postflop,
+    CachedStreetCfv, MultiwayEquityRequest, MultiwayEvalResult, OppStreetProfile,
+    OpponentReachDistribution, ReachRequest, SubgameContext, SubgameRequest, SubgameSolver,
+    solve_multiway_postflop,
 };
 pub use vanilla::VanillaCFRSolver;

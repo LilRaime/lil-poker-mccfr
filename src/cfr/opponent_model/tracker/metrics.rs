@@ -413,24 +413,53 @@ impl OpponentTracker {
         ratio_or(post_raises, post_total, 0.22)
     }
 
-    /** Measured street-level opponent behavioral frequencies for `SubgameSolver` node-locking. */
+    pub fn smoothed_postflop_raise_rate(&self) -> f64 {
+        let post_total = self.postflop_total_actions();
+        let post_raises = self.flop_actions[2] + self.turn_actions[2] + self.river_actions[2];
+        beta_smooth(post_raises, post_total, 0.22, 8.0)
+    }
+
+    pub fn smoothed_postflop_overbet_ratio(&self) -> f64 {
+        beta_smooth(self.postflop_overbets, self.postflop_bets_total, 0.12, 6.0)
+    }
+
+    pub fn smoothed_overbet_value_rate(&self) -> f64 {
+        beta_smooth(
+            self.showdown_overbet_value_hands,
+            self.showdown_overbet_hands,
+            0.55,
+            4.0,
+        )
+    }
+
+    pub fn smoothed_small_bet_bluff_rate(&self) -> f64 {
+        beta_smooth(
+            self.showdown_small_bet_bluffs,
+            self.showdown_small_bet_hands,
+            0.25,
+            4.0,
+        )
+    }
+
+    /** Measured street-level opponent behavioral frequencies with Beta shrinkage for `SubgameSolver` node-locking. */
     pub fn subgame_street_profile(&self) -> Option<crate::cfr::subgame::OppStreetProfile> {
         if !self.exploit_enabled {
             return None;
         }
         let post_total = self.postflop_total_actions();
         let flop_fold_to_cbet =
-            (self.flop_cbet_faced >= 4).then(|| self.smoothed_flop_fold_to_cbet());
+            (self.flop_cbet_faced >= 2).then(|| self.smoothed_flop_fold_to_cbet());
         let turn_fold_to_barrel =
-            (self.turn_cbet_faced >= 3).then(|| self.smoothed_turn_fold_to_cbet());
+            (self.turn_cbet_faced >= 2).then(|| self.smoothed_turn_fold_to_cbet());
         let river_fold_to_bet =
-            (self.river_bet_faced >= 3).then(|| self.smoothed_river_fold_to_bet());
-        let postflop_raise_rate = (post_total >= 8).then(|| self.postflop_raise_rate());
-        let overbet_freq = (self.postflop_bets_total >= 3).then(|| self.postflop_overbet_ratio());
+            (self.river_bet_faced >= 2).then(|| self.smoothed_river_fold_to_bet());
+        let postflop_raise_rate = (post_total >= 4).then(|| self.smoothed_postflop_raise_rate());
+        let overbet_freq =
+            (self.postflop_bets_total >= 2).then(|| self.smoothed_postflop_overbet_ratio());
         let overbet_value_rate =
-            (self.showdown_overbet_hands >= 2).then(|| self.overbet_value_rate());
+            (self.showdown_overbet_hands >= 1).then(|| self.smoothed_overbet_value_rate());
         let small_bet_bluff_rate =
-            (self.showdown_small_bet_hands >= 2).then(|| self.small_bet_bluff_rate());
+            (self.showdown_small_bet_hands >= 1).then(|| self.smoothed_small_bet_bluff_rate());
 
         let prof = crate::cfr::subgame::OppStreetProfile {
             flop_fold_to_cbet,

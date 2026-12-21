@@ -93,6 +93,10 @@ struct Args {
     /** Optional tournament ICM payout weights (e.g. `0.5,0.3,0.2`) */
     #[arg(long)]
     icm_payouts: Option<String>,
+
+    /** Optional path to standalone 6-max preflop equilibrium model (`.cbin`) */
+    #[arg(long)]
+    preflop_6max: Option<String>,
 }
 
 #[tokio::main]
@@ -158,6 +162,7 @@ async fn main() -> PokerResult<()> {
             game_log: args.game_log,
             guard_tuning,
             icm_payouts,
+            preflop_6max_path: args.preflop_6max,
         },
         shutdown,
     )

@@ -1,67 +1,31 @@
-/*!
- * Model Analyzer for Texas Hold'em MCCFR Strategy.
- * Analyzes strategy files (.cbin, .bin, .json), displaying:
- * - Street distribution (Preflop, Flop, Turn, River)
- * - Average action frequencies per street
- * - Pure vs Mixed strategy breakdown
- * - Memory footprint and infoset lookup
- */
+/*! Legacy Full-Key Strategy (`.bin` / `.json`) Street, Stack, and Texture Analyzer. */
 
-use clap::Parser;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use super::{action_name, format_bytes};
 use lil_poker_mccfr::{
     cfr::{
         HoldemMCCFRSolver,
         abstraction::{infoset_key_street, strip_stack_prefix},
     },
     game::config::{
-        HOLDEM_NUM_ACTIONS, HoldemAction, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS,
-        ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN, Street,
+        HOLDEM_NUM_ACTIONS, HoldemAction, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
+        Street,
     },
-    sim::{
-        COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStrategy, dequantize_probs,
-        estimate_strategy_ram_mb, resolve_holdem_strategy_path,
-    },
+    sim::estimate_strategy_ram_mb,
 };
-use std::collections::HashSet;
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
-use std::time::Instant;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "analyze_model",
-    about = "Analyze MCCFR Strategy Model: infoset counts per street, action distributions, and stats"
-)]
-struct Args {
-    /** Path to strategy file (.cbin, .bin, or .json; auto-detects default model if omitted) */
-    strategy: Option<String>,
-
-    /** Optional filter/search pattern for infoset keys (e.g. "P:AA", "F:B54") */
-    #[arg(short, long)]
-    pattern: Option<String>,
-
-    /** Maximum number of matching infosets to display when searching */
-    #[arg(long, default_value_t = 20)]
-    limit: usize,
-}
+const STACK_DEFS: [(&str, &str); 5] = [
+    ("S15|", "15 BB (S15|)"),
+    ("S25|", "25 BB (S25|)"),
+    ("S30|", "30 BB (S30|)"),
+    ("S45|", "45 BB (S45|)"),
+    ("", "100 BB (base)"),
+];
 
 fn street_name(street: u8) -> &'static str {
     Street::from_round(street).map_or("Unknown", Street::label)
-}
-
-fn action_name(idx: usize) -> &'static str {
-    match HoldemAction::from_code(idx as u8) {
-        Some(HoldemAction::Fold) => "Fold",
-        Some(HoldemAction::CallCheck) => "Check/Call",
-        Some(HoldemAction::RaiseMin) => "Raise Min",
-        Some(HoldemAction::RaiseThirdPot) => "Raise 50%",
-        Some(HoldemAction::RaiseHalfPot) => "Raise 75%",
-        Some(HoldemAction::RaisePot) => "Raise Pot",
-        Some(HoldemAction::RaiseOverbet) => "Raise OB",
-        Some(HoldemAction::AllIn) => "All-In",
-        None => "Other",
-    }
 }
 
 #[derive(Default)]
@@ -93,14 +57,6 @@ impl StreetStats {
         }
     }
 }
-
-const STACK_DEFS: [(&str, &str); 5] = [
-    ("S15|", "15 BB (S15|)"),
-    ("S25|", "25 BB (S25|)"),
-    ("S30|", "30 BB (S30|)"),
-    ("S45|", "45 BB (S45|)"),
-    ("", "100 BB (base)"),
-];
 
 #[inline(always)]
 fn get_stack_idx(key: &str) -> usize {
@@ -184,18 +140,6 @@ fn extract_turn_texture(key: &str) -> Option<char> {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 * 1024 {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    } else if bytes >= 1024 * 1024 {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.2} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 #[derive(Default)]
 struct ModelSummary {
     stats: [StreetStats; 4],
@@ -206,7 +150,7 @@ struct ModelSummary {
 }
 
 fn collect_model_stats<'a>(
-    strategy: &'a std::collections::HashMap<String, Vec<f64>>,
+    strategy: &'a HashMap<String, Vec<f64>>,
     pattern: Option<&str>,
 ) -> (ModelSummary, Vec<(&'a String, &'a Vec<f64>)>) {
     let mut summary = ModelSummary::default();
@@ -418,125 +362,13 @@ fn print_pattern_matches(pattern: &str, matches: &mut [(&String, &Vec<f64>)], li
     println!();
 }
 
-fn has_cbin_header(path: &Path) -> bool {
-    let Ok(mut f) = File::open(path) else {
-        return false;
-    };
-    let mut magic = [0u8; 8];
-    f.read_exact(&mut magic).is_ok()
-        && (&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3)
-}
-
-fn analyze_compact_model(
+pub(crate) fn analyze_legacy_model(
     strategy_path: &str,
     pattern: Option<&str>,
-    file_size: u64,
+    limit: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let (compact, idx_opt) = CompactStrategy::load_cbin_mmap_with_index(strategy_path)?;
-    let load_time = start.elapsed();
-    let total_infosets = compact.len();
-
-    println!("Format:       Compact Quantized `.cbin` (hash-indexed)");
-    println!("Load Time:    {load_time:.2?}");
-    println!("Zero-Copy:    {}", compact.is_mmap());
-    println!("Total Nodes:  {total_infosets} infosets");
-    println!(
-        "RAM Payload:  {} (zero heap strings)",
-        format_bytes(compact.ram_bytes() as u64)
-    );
-    let _ = file_size;
-
-    let mut action_sums = [0.0f64; HOLDEM_NUM_ACTIONS];
-    let mut pure_count = 0usize;
-    for q in compact.iter_quantized() {
-        let p = dequantize_probs(*q);
-        let mut max_p = 0.0f64;
-        for (sum, val) in action_sums.iter_mut().zip(p) {
-            *sum += val;
-            if val > max_p {
-                max_p = val;
-            }
-        }
-        if max_p >= 0.95 {
-            pure_count += 1;
-        }
-    }
-    let n = total_infosets.max(1) as f64;
-    let pure_pct = (pure_count as f64 * 100.0) / n;
-    println!("Pure (>=95%): {pure_count} ({pure_pct:.1}%)\n");
-    println!("Aggregate Action Frequencies (all {total_infosets} hashed infosets):");
-    for (a, &sum) in action_sums.iter().enumerate() {
-        println!("  • {:<12}: {:>5.1}%", action_name(a), (sum / n) * 100.0);
-    }
-    println!();
-
-    if let Some(ref idx) = idx_opt {
-        let pf_filled = idx.preflop_slots().iter().filter(|s| s.is_some()).count();
-        println!("Embedded Fallback Index:");
-        println!("  • Preflop     : {pf_filled}/{NUM_PREFLOP_BUCKETS} hands");
-        for (street_idx, label) in [(0, "Flop"), (1, "Turn"), (2, "River")] {
-            let mut check_cnt = 0usize;
-            let mut bet_cnt = 0usize;
-            for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
-                if idx.street_slot(street_idx, false, b).is_some() {
-                    check_cnt += 1;
-                }
-                if idx.street_slot(street_idx, true, b).is_some() {
-                    bet_cnt += 1;
-                }
-            }
-            println!(
-                "  • {label:<11} : check={check_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}, bet={bet_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}"
-            );
-        }
-        println!();
-    }
-
-    if let Some(pat) = pattern {
-        if let Some(p) = compact.get_by_key(pat) {
-            print!("Exact key hash lookup '{pat}' => [");
-            for (i, val) in p.iter().enumerate() {
-                if i > 0 {
-                    print!(", ");
-                }
-                print!("{}: {:.1}%", action_name(i), val * 100.0);
-            }
-            println!("]\n");
-        } else {
-            println!(
-                "Key hash lookup '{pat}' not found (compact `.cbin` stores 64-bit hashes, not substrings).\n"
-            );
-        }
-    }
-
-    Ok(())
-}
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
-    let strategy_path = resolve_holdem_strategy_path(args.strategy.as_deref());
-    let path = Path::new(&strategy_path);
-
-    if !path.exists() {
-        eprintln!("Error: Strategy file '{strategy_path}' not found!");
-        std::process::exit(1);
-    }
-
-    let file_size = File::open(path)?.metadata()?.len();
-
-    println!("============================================================");
-    println!("        LIL-POKER MCCFR MODEL ANALYZER & INSPECTOR          ");
-    println!("============================================================");
-    println!("File:         {strategy_path}");
-    println!("File Size:    {}", format_bytes(file_size));
-
-    if has_cbin_header(path) {
-        return analyze_compact_model(&strategy_path, args.pattern.as_deref(), file_size);
-    }
-
-    let start = Instant::now();
-    let strategy = HoldemMCCFRSolver::load_strategy_from_file(&strategy_path)?;
+    let strategy = HoldemMCCFRSolver::load_strategy_from_file(strategy_path)?;
     let load_time = start.elapsed();
     let total_infosets = strategy.len();
 
@@ -545,7 +377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let est_ram = (estimate_strategy_ram_mb(total_infosets) * 1024.0 * 1024.0) as u64;
     println!("RAM Estimate: {}", format_bytes(est_ram));
 
-    let (summary, mut matches) = collect_model_stats(&strategy, args.pattern.as_deref());
+    let (summary, mut matches) = collect_model_stats(&strategy, pattern);
     println!(
         "Buckets:      {} postflop | {} preflop hands",
         summary.postflop_buckets.len(),
@@ -557,8 +389,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     print_stack_and_texture_distribution(&summary, total_infosets);
     print_action_distributions(&summary.stats);
 
-    if let Some(ref pat) = args.pattern {
-        print_pattern_matches(pat, &mut matches, args.limit);
+    if let Some(pat) = pattern {
+        print_pattern_matches(pat, &mut matches, limit);
     }
 
     Ok(())

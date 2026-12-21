@@ -301,6 +301,33 @@ fn test_preflop_non_allin_3bet_fold_and_low_offsuit_bb_discipline() {
             tr_jto.guard_reasons
         );
     }
+
+    /* 5. Mid-stack (28 BB) Tier-4 suited Ace facing 4.15x single open must flat-call (no 3-bet/jam) */
+    let a3s_probs = [0.0, 0.53, 0.0, 0.0, 0.15, 0.0, 0.0, 0.32];
+    let (c_a3s_4x, r_a3s_4x) = Spot::preflop("As 3s")
+        .pot(629, 1_129)
+        .stacks(200, 5_592)
+        .sample(&tracker, &a3s_probs, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_a3s_4x.contains(GuardId::PfDisciplineGuard)
+            && c_a3s_4x[CALL_CHECK as usize] == 80
+            && raise_count(&c_a3s_4x) == 0,
+        "28 BB As3s facing 4.15x open must flat-call without 3-betting/jamming (counts={c_a3s_4x:?}, reasons={r_a3s_4x:?})"
+    );
+
+    /* Facing a 3.0x open at 28 BB, As3s caps ALL_IN/HALF/THIRD and predominantly calls */
+    let (c_a3s_3x, r_a3s_3x) = Spot::preflop("As 3s")
+        .pot(400, 900)
+        .stacks(200, 5_592)
+        .sample(&tracker, &a3s_probs, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        r_a3s_3x.contains(GuardId::PfDisciplineGuard)
+            && c_a3s_3x[ALL_IN as usize] == 0
+            && c_a3s_3x[RAISE_HALF_POT as usize] == 0
+            && c_a3s_3x[RAISE_THIRD_POT as usize] == 0
+            && c_a3s_3x[CALL_CHECK as usize] >= 65,
+        "28 BB As3s facing 3.0x open must cap ALL_IN/HALF/THIRD and call predominantly (counts={c_a3s_3x:?}, reasons={r_a3s_3x:?})"
+    );
 }
 
 #[test]
@@ -362,17 +389,19 @@ fn test_preflop_hu_minraise_defense_zero_limps_and_linear_3bet() {
         );
     }
 
-    /* 2. Zero residual HU SB limps at 16 BB (Q6s), 100 BB (A2o), and Tier 6 vs hyper-aggressor */
+    /* 2. Zero residual HU SB limps vs tight-passive BB (Qc 6c, Ah 2d) and Tier 6 vs hyper-aggressor */
+    let ultra_nit = make_ultra_nit();
     for (cards, my_chips, bb) in [("Qc 6c", 6400, 400), ("Ah 2d", 10_000, 100)] {
         let s = Spot::preflop(cards)
             .pot(bb / 2, bb + bb / 2)
             .stacks(bb, my_chips);
-        let limps =
-            s.sample(&tracker, &limp_heavy, &LEGAL_FULL, 40, &mut rng).0[CALL_CHECK as usize];
+        let limps = s
+            .sample(&ultra_nit, &limp_heavy, &LEGAL_FULL, 40, &mut rng)
+            .0[CALL_CHECK as usize];
         assert_eq!(
             limps,
             0,
-            "HU SB {cards} at {} BB must never limp",
+            "HU SB {cards} at {} BB vs tight-passive BB must never limp",
             my_chips / bb
         );
     }

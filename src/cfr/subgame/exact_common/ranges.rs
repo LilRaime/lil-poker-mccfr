@@ -1,8 +1,8 @@
 /*! Shared Range Clustering, Blocker-Aware Showdown Math, and Runout Stratification */
 
 use super::super::reach::{
-    NUM_HOLE_COMBOS, OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior,
-    combo_index,
+    CachedStreetCfv, NUM_HOLE_COMBOS, OpponentReachDistribution, SolvedStreetPosterior,
+    StreetActionPosterior, combo_index,
 };
 use crate::{
     cfr::abstraction::{
@@ -272,6 +272,57 @@ pub(in crate::cfr::subgame) struct ClusteredStreetRanges {
     pub opp_reach_init: Vec<f64>,
 }
 
+/** Computes lightweight board texture flags (`paired`, `flush_danger` in `{0.0, 0.5, 1.0}`). */
+#[inline]
+pub(in crate::cfr::subgame) fn board_leaf_texture(board: &[Card]) -> (bool, f32) {
+    let mut rank_counts = [0u8; NUM_RANKS];
+    let mut suit_counts = [0u8; NUM_SUITS];
+    for &c in board {
+        rank_counts[c.rank as usize] += 1;
+        suit_counts[c.suit as usize] += 1;
+    }
+    let paired = rank_counts.iter().any(|&cnt| cnt >= 2);
+    let max_suit = suit_counts.iter().copied().max().unwrap_or(0);
+    let flush_danger = if max_suit >= 3 {
+        1.0
+    } else if max_suit == 2 {
+        0.5
+    } else {
+        0.0
+    };
+    (paired, flush_danger)
+}
+
+/** Projects cached 1326-combo prior-street opponent CFVs onto clustered dynamic buckets. */
+pub(in crate::cfr::subgame) fn project_cfv_to_range_buckets(
+    cfv: &CachedStreetCfv,
+    opp_buckets: &[RangeBucket],
+) -> Option<Vec<f64>> {
+    let mut out = Vec::with_capacity(opp_buckets.len());
+    let mut any_valid = false;
+    for rb in opp_buckets {
+        let mut w_sum = 0.0f64;
+        let mut v_sum = 0.0f64;
+        for &(combo, w) in &rb.combos {
+            if combo[0] == combo[1] || !w.is_finite() || w <= 0.0 {
+                continue;
+            }
+            let v = cfv.cfvs[combo_index(combo[0], combo[1])];
+            if v.is_finite() {
+                w_sum += w;
+                v_sum += w * v;
+            }
+        }
+        if w_sum > 1e-12 {
+            out.push(v_sum / w_sum);
+            any_valid = true;
+        } else {
+            out.push(f64::NAN);
+        }
+    }
+    any_valid.then_some(out)
+}
+
 /** Shared runout branch matrix used for stratified Turn branches (Flop) and River branches (Turn). */
 pub(in crate::cfr::subgame) struct RunoutBranchMatrix {
     pub card: Card,
@@ -281,6 +332,8 @@ pub(in crate::cfr::subgame) struct RunoutBranchMatrix {
     pub compat_mat: Vec<f32>,
     pub hero_base: Vec<u8>,
     pub opp_base: Vec<u8>,
+    pub board_paired: bool,
+    pub board_flush_danger: f32,
 }
 
 /** Borrowed grid of evaluated hero/opponent buckets and precomputed blocker totals. */
@@ -652,6 +705,33 @@ fn cluster_dynamic_street_range(
         }
     }
     (buckets, weights)
+}
+
+/** Clusters a single `OpponentReachDistribution` into up to `max_buckets` dynamic street buckets. */
+pub(in crate::cfr::subgame) fn cluster_single_street_dist(
+    board: &[Card],
+    dist: &OpponentReachDistribution,
+    max_buckets: usize,
+    exclude_hole: Option<[Card; 2]>,
+) -> (Vec<RangeBucket>, Vec<f64>) {
+    let feature_mask = StreetFeatureMask::from_board(board);
+    let mut entries = Vec::with_capacity(dist.combos.len());
+    for (&combo, &w) in dist.combos.iter().zip(dist.weights.iter()) {
+        if !w.is_finite() || w <= 1e-12 {
+            continue;
+        }
+        if let Some(ex) = exclude_hole
+            && same_hole_cards(combo, ex)
+        {
+            continue;
+        }
+        let score = evaluate_7cards(&combo, board);
+        let base = postflop_equity_bucket_with_score(&combo, board, score) as u8;
+        let band = street_semantic_band(base);
+        let sub_tag = feature_mask.sub_tag(band, combo, base);
+        entries.push((band, sub_tag, base, score, combo, w));
+    }
+    cluster_dynamic_street_range(entries, max_buckets)
 }
 
 pub(in crate::cfr::subgame) fn build_clustered_street_ranges(

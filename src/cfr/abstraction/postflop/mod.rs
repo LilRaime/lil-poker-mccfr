@@ -76,7 +76,9 @@ impl PostflopBucket {
     pub const GOOD_DRY_TOP_PAIR_MIN: u8 = 46;
     pub const TOP_PAIR_TOP_KICKER_MIN: u8 = 47;
     pub const TOP_PAIR_REDRAW_MIN: u8 = 48;
+    pub const TOP_PAIR_FLUSH_REDRAW: u8 = 49;
     pub const HIGH_VULNERABLE_OVERPAIR: u8 = 52;
+    pub const OVERPAIR_REDRAW: u8 = 56;
     pub const VULNERABLE_TWO_PAIR_MAX: u8 = 58;
     pub const TOP_TWO_PAIR_MIN: u8 = 60;
     pub const CLEAN_TWO_PAIR_MIN: u8 = 61;
@@ -200,6 +202,15 @@ impl PostflopBucket {
     #[inline(always)]
     pub const fn has_pair_redraw(self) -> bool {
         self.0 == Self::BOTTOM_PAIR_REDRAW || self.0 == Self::MID_PAIR_REDRAW
+    }
+
+    /** Whether a one-pair bucket (`28..=56`) includes a flush or straight redraw (`33`, `38`, `48`, `49`, `56`). */
+    #[inline(always)]
+    pub const fn has_one_pair_redraw(self) -> bool {
+        self.has_pair_redraw()
+            || self.0 == Self::TOP_PAIR_REDRAW_MIN
+            || self.0 == Self::TOP_PAIR_FLUSH_REDRAW
+            || self.0 == Self::OVERPAIR_REDRAW
     }
 
     #[inline(always)]

@@ -204,6 +204,7 @@ pub fn run_holdem_ablation_benchmark(
     enable_subgame_search: bool,
     exploit_factor: f64,
     base_seed: Option<u64>,
+    stack_size: i32,
 ) {
     let seed = base_seed.or(Some(2026));
     let loaded = CompactStrategy::load_any_if_exists(strategy_path);
@@ -215,6 +216,7 @@ pub fn run_holdem_ablation_benchmark(
         enable_subgame_search,
         exploit_factor,
         base_seed: seed,
+        stack_size,
         ..Default::default()
     };
     let baseline = run_holdem_gauntlet_benchmark_preloaded(&base_cfg, strategy, strategy_index);

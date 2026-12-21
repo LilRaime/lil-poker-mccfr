@@ -287,20 +287,23 @@ pub(super) fn compute_opponent_node_lock_multipliers(
                 agg_m
             };
         }
-        if prof.overbet_freq.is_some_and(|f| f >= 0.35) {
-            raise_m = raise_m.clamp(1.15, 1.35);
+        if let Some(f) = prof.overbet_freq {
+            let ex = ((f - 0.15) / 0.30).clamp(0.0, 1.0);
+            raise_m = (raise_m * (1.0 + 0.28 * ex)).min(1.42);
         }
         if game.round >= ROUND_TURN
             && postflop_bucket.is_some_and(|b| b < BUCKET_WEAK_PAIR_MIN)
-            && prof.overbet_value_rate.is_some_and(|vr| vr >= 0.75)
+            && let Some(vr) = prof.overbet_value_rate
         {
-            raise_m *= 0.65;
+            let ex = ((vr - 0.58) / 0.32).clamp(0.0, 1.0);
+            raise_m *= 1.0 - 0.38 * ex;
         }
         if !facing_bet
             && postflop_bucket.is_some_and(|b| b < BUCKET_WEAK_PAIR_MIN)
-            && prof.small_bet_bluff_rate.is_some_and(|br| br >= 0.45)
+            && let Some(br) = prof.small_bet_bluff_rate
         {
-            raise_m = (raise_m * 1.25).min(1.50);
+            let ex = ((br - 0.28) / 0.32).clamp(0.0, 1.0);
+            raise_m = (raise_m * (1.0 + 0.32 * ex)).min(1.50);
         }
     }
     (fold_m, raise_m)
@@ -321,13 +324,13 @@ pub(super) fn apply_opponent_node_lock_weights(
 
     let mut shifted_fold = false;
     if facing_bet && legal.contains(&FOLD) && legal.contains(&CALL_CHECK) {
-        if fold_m > 1.10 && postflop_bucket.is_none_or(|b| b < BUCKET_TOP_PAIR_MIN) {
+        if fold_m > 1.01 && postflop_bucket.is_none_or(|b| b < BUCKET_TOP_PAIR_MIN) {
             let shift_frac = ((fold_m - 1.0) * 0.42).clamp(0.0, 0.38);
             let shifted = strategy[CALL_CHECK as usize] * shift_frac;
             strategy[CALL_CHECK as usize] -= shifted;
             strategy[FOLD as usize] += shifted;
             shifted_fold = true;
-        } else if fold_m < 0.90 {
+        } else if fold_m < 0.99 {
             let shift_frac = ((1.0 - fold_m) * 0.35).clamp(0.0, 0.28);
             let shifted = strategy[FOLD as usize] * shift_frac;
             strategy[FOLD as usize] -= shifted;

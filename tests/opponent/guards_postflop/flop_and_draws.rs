@@ -56,6 +56,53 @@ fn test_monotone_flop_and_paired_river_postflop_guards() {
         act_trips, FOLD,
         "Weak trips on paired river must fold to 48 BB shove!"
     );
+
+    /* Bare top pair without flush redraw on monotone flop at ~1.34 SPR caps ALL_IN/POT/HALF_POT */
+    let mixed_subgame = [0.0, 0.02, 0.23, 0.21, 0.07, 0.23, 0.0, 0.24];
+    let bare_tp = Spot::post("Th Ah", "Ac 7c Kc")
+        .pot(0, 5_174)
+        .stacks(150, 6_910)
+        .subgame();
+    assert_eq!(bare_tp.bucket, 42);
+    let (c_bare, r_bare) = bare_tp.sample(&tracker, &mixed_subgame, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        r_bare.contains(GuardId::PostOverbetAllinCap)
+            && r_bare.contains(GuardId::PostPotControlCap)
+            && c_bare[ALL_IN as usize] == 0
+            && c_bare[RAISE_POT as usize] == 0
+            && c_bare[RAISE_HALF_POT as usize] == 0
+            && c_bare[CALL_CHECK as usize]
+                + c_bare[RAISE_MIN as usize]
+                + c_bare[RAISE_THIRD_POT as usize]
+                == 80,
+        "Bare top pair on monotone flop at 1.34 SPR must cap ALL_IN/POT/HALF_POT (counts={c_bare:?}, reasons={r_bare:?})"
+    );
+
+    /* Top pair WITH flush redraw on the same monotone flop keeps ALL_IN/POT unlocked */
+    let redraw_tp = Spot::post("Ah Qc", "Ac 7c Kc")
+        .pot(0, 5_174)
+        .stacks(150, 6_910)
+        .subgame();
+    assert_eq!(redraw_tp.bucket, 49);
+    let (c_redraw, r_redraw) =
+        redraw_tp.sample(&tracker, &mixed_subgame, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        !r_redraw.contains(GuardId::PostOverbetAllinCap)
+            && c_redraw[ALL_IN as usize] + c_redraw[RAISE_POT as usize] > 0,
+        "Top pair with flush redraw on monotone flop must preserve jam/pot bets (counts={c_redraw:?}, reasons={r_redraw:?})"
+    );
+
+    /* Low-SPR (<= 1.1) bare top pair on monotone flop keeps ALL_IN/POT unlocked */
+    let low_spr_bare = Spot::post("Th Ah", "Ac 7c Kc")
+        .pot(0, 5_174)
+        .stacks(150, 4_500)
+        .subgame();
+    let (c_low, r_low) = low_spr_bare.sample(&tracker, &mixed_subgame, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        !r_low.contains(GuardId::PostOverbetAllinCap)
+            && c_low[ALL_IN as usize] + c_low[RAISE_POT as usize] > 0,
+        "Low-SPR bare top pair on monotone flop must preserve jam/pot bets (counts={c_low:?}, reasons={r_low:?})"
+    );
 }
 
 #[test]
@@ -160,7 +207,7 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         );
     }
 
-    /* 3. Flop TPTK value check-raise unlock & Turn polarized RAISE_HALF_POT sizing */
+    /* 3. Flop TPTK value check-raise unlock & Flop SubgameSolver bluff-raise preservation */
     let s_xr = Spot::post("Ac Kh", "Ad 8s 3c")
         .pot(400, 1200)
         .stacks(100, 9000);
@@ -171,21 +218,21 @@ fn test_flop_floats_overbet_bluff_catch_and_polarized_sizing() {
         "TPTK on dry flop vs aggro opponent must check-raise sometimes (got {xrs}/80)"
     );
 
-    let s_pol = with_bucket(Spot::post("Ac Kh", "Ad 8s 3c 4h"), 70)
-        .pot(0, 1000)
-        .stacks(100, 8000);
-    let (c_pol, _) = s_pol.sample(
-        &neutral,
-        &probs6([0.0, 0.45, 0.35, 0.10, 0.10, 0.0]),
-        &LEGAL_OPEN,
-        80,
-        &mut rng,
-    );
-    let polarized_bets = c_pol[RAISE_POT as usize] + c_pol[RAISE_HALF_POT as usize];
-    assert!(
-        polarized_bets >= 20 && c_pol[RAISE_POT as usize] >= 15,
-        "Set on dry Turn must shift weight into polarized RAISE_POT/RAISE_HALF_POT sizing (got {c_pol:?})"
-    );
+    let bluff_raise_probs = [0.05, 0.10, 0.25, 0.25, 0.15, 0.20, 0.0, 0.0];
+    for (hole_s, board_s, to_call, pot, bb, label) in [
+        ("Tc 4c", "3s 8h 7h", 165, 665, 100, "unpaired flop"),
+        ("5d 2d", "9d Ts 9c", 165, 665, 100, "paired flop <=2 BB"),
+    ] {
+        let s_br = Spot::post(hole_s, board_s)
+            .pot(to_call, pot)
+            .stacks(bb, 9_500)
+            .subgame();
+        let (c_br, r_br) = s_br.sample(&neutral, &bluff_raise_probs, &LEGAL_FULL, 80, &mut rng);
+        assert!(
+            !r_br.contains(GuardId::PostAirGutshotGuard) && raises(&c_br) >= 50,
+            "Flop SubgameSolver priced bluff-raise on {label} must be preserved (counts={c_br:?}, reasons={r_br:?})"
+        );
+    }
 
     /* 4. Normal HU opponent (Fold ~20%, Flop FTC 50%) must not suppress IP Flop c-bets */
     let mut normal_hu = OpponentTracker::new();

@@ -4,7 +4,8 @@ use rand::{RngExt, SeedableRng};
 use super::deal_cards_prefix;
 use crate::{
     cfr::{
-        BubbleFactorRequest, OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver,
+        BubbleFactorRequest, GuardSet, OpponentTracker, PF6_ALL_IN, PF6_CALL, PF6_RAISE,
+        Preflop6MaxLine, Preflop6MaxModel, StrategyLookupIndex, SubgameContext, SubgameSolver,
         compute_bubble_factor,
     },
     game::{
@@ -33,6 +34,9 @@ pub struct MultiwayBenchmarkConfig<'a> {
     pub seed: Option<u64>,
     pub stack_size: i32,
     pub icm_payouts: Option<&'a [f64]>,
+    pub disabled_guards: GuardSet,
+    pub preflop_6max_path: Option<&'a str>,
+    pub disable_preflop_6max: bool,
 }
 
 impl Default for MultiwayBenchmarkConfig<'_> {
@@ -45,6 +49,9 @@ impl Default for MultiwayBenchmarkConfig<'_> {
             seed: Some(2026),
             stack_size: STACK_SIZE,
             icm_payouts: None,
+            disabled_guards: GuardSet::EMPTY,
+            preflop_6max_path: None,
+            disable_preflop_6max: false,
         }
     }
 }
@@ -54,6 +61,7 @@ struct MultiwayResources<'a> {
     strategy: &'a CompactStrategy,
     strategy_index: &'a StrategyLookupIndex,
     subgame_solver: &'a SubgameSolver,
+    preflop_6max: Option<&'a Preflop6MaxModel>,
     enable_subgame_search: bool,
     stack_size: i32,
     icm_payouts: Option<&'a [f64]>,
@@ -66,6 +74,7 @@ struct MultiwayTableState {
     raises_this_round: u8,
     last_aggressor_seat: Option<usize>,
     history: [RoundHistory; 4],
+    pf_6max_line: Preflop6MaxLine,
     opp_acted_pf: [bool; 5],
     opp_pf_vpip: [bool; 5],
     opp_pf_pfr: [bool; 5],
@@ -97,6 +106,13 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
     let (strategy, strategy_index) =
         CompactStrategy::load_any_if_exists(cfg.strategy_path).unwrap_or_default();
+    let preflop_6max = if cfg.disable_preflop_6max {
+        None
+    } else if let Some(p) = cfg.preflop_6max_path {
+        Preflop6MaxModel::load_if_exists(p)
+    } else {
+        Preflop6MaxModel::load_default()
+    };
     let subgame_solver = SubgameSolver::default();
     let mut deal_rng = SmallRng::seed_from_u64(cfg.seed.unwrap_or(2026));
 
@@ -111,6 +127,7 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
         .map(|_| {
             let mut t = OpponentTracker::new();
             t.set_exploit_factor(cfg.exploit_factor);
+            t.set_disabled_guard_set(cfg.disabled_guards);
             t
         })
         .collect();
@@ -120,6 +137,7 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
         strategy: &strategy,
         strategy_index: &strategy_index,
         subgame_solver: &subgame_solver,
+        preflop_6max: preflop_6max.as_ref(),
         enable_subgame_search: cfg.enable_subgame_search,
         stack_size,
         icm_payouts: cfg.icm_payouts,
@@ -132,6 +150,15 @@ pub fn run_holdem_multiway_benchmark(cfg: &MultiwayBenchmarkConfig<'_>) -> f64 {
     println!("     ♠️  Texas Hold'em 6-Max Multi-Way Table Benchmark  ♥️    ");
     println!("============================================================");
     println!("Table Lineup  : Bot + TAG + STATION + MANIAC + SHOVE_BOT + ROCK (6-Max)");
+    if let Some(pf6) = preflop_6max.as_ref() {
+        println!(
+            "6-Max Preflop : Active ({} infosets, stacks={:?})",
+            pf6.len(),
+            pf6.stacks_bb()
+        );
+    } else {
+        println!("6-Max Preflop : Disabled (HU Blueprint + Multiway Guard)");
+    }
     println!(
         "Stack Depth   : {} chips ({} BB){}",
         stack_size,
@@ -271,6 +298,7 @@ fn apply_bot_seat_action(
             contributions: engine_contribs,
             raises_this_round: state.raises_this_round,
             active_opponents: turn.active_now.saturating_sub(1).max(1),
+            table_players: NUM_SEATS,
             big_blind: BIG_BLIND,
             my_chips: turn.my_remaining,
             opp_chips: None,
@@ -280,6 +308,9 @@ fn apply_bot_seat_action(
             solver: Some(res.subgame_solver),
             active_opp_trackers: &active_opp_trackers,
             icm_bubble_factor,
+            preflop_6max: res.preflop_6max,
+            preflop_6max_line: Some(state.pf_6max_line),
+            primary_opp_seat: Some(((primary_opp + 4) % 6) as u8),
             ..Default::default()
         },
         res.strategy,
@@ -289,6 +320,7 @@ fn apply_bot_seat_action(
     );
 
     let r_idx = (turn.round - 1) as usize;
+    let bot_pf6_seat = ((turn.bot_seat + 4) % 6) as u8;
     match act_str.as_str() {
         "fold" => {
             if turn.to_call > 0 {
@@ -304,6 +336,9 @@ fn apply_bot_seat_action(
                 state.raises_this_round = state.raises_this_round.saturating_add(1);
             }
             state.history[r_idx].push(ALL_IN);
+            if turn.round == ROUND_PREFLOP {
+                state.pf_6max_line.push(bot_pf6_seat, PF6_ALL_IN);
+            }
         }
         "raise" | "bet" => {
             let target = (turn.street_start_bet + amt)
@@ -329,11 +364,22 @@ fn apply_bot_seat_action(
                 RAISE_MIN
             };
             state.history[r_idx].push(hist_act);
+            if turn.round == ROUND_PREFLOP {
+                let pf6_act = if hist_act == ALL_IN {
+                    PF6_ALL_IN
+                } else {
+                    PF6_RAISE
+                };
+                state.pf_6max_line.push(bot_pf6_seat, pf6_act);
+            }
         }
         _ => {
             state.contribs[turn.bot_seat] =
                 (state.contribs[turn.bot_seat] + turn.to_call).min(res.stack_size);
             state.history[r_idx].push(CALL_CHECK);
+            if turn.round == ROUND_PREFLOP && turn.to_call > 0 {
+                state.pf_6max_line.push(bot_pf6_seat, PF6_CALL);
+            }
         }
     }
 }
@@ -422,12 +468,19 @@ fn step_multiway_opp_seat(
     }
     let bet_added = (state.contribs[seat] - prev_c).max(0);
     if spot.round == ROUND_PREFLOP {
+        let opp_pf6_seat = ((seat + 4) % 6) as u8;
         state.opp_acted_pf[tracker_slot] = true;
-        if act >= RAISE_MIN {
+        if act == ALL_IN {
             state.opp_pf_vpip[tracker_slot] = true;
             state.opp_pf_pfr[tracker_slot] = true;
+            state.pf_6max_line.push(opp_pf6_seat, PF6_ALL_IN);
+        } else if act >= RAISE_MIN {
+            state.opp_pf_vpip[tracker_slot] = true;
+            state.opp_pf_pfr[tracker_slot] = true;
+            state.pf_6max_line.push(opp_pf6_seat, PF6_RAISE);
         } else if act == CALL_CHECK && spot.to_call > 0 {
             state.opp_pf_vpip[tracker_slot] = true;
+            state.pf_6max_line.push(opp_pf6_seat, PF6_CALL);
         }
     }
     trackers[tracker_slot].record_action_street_detailed(
@@ -576,6 +629,7 @@ fn simulate_multiway_6max_hand(
         raises_this_round: 0,
         last_aggressor_seat: None,
         history: [RoundHistory::new(); 4],
+        pf_6max_line: Preflop6MaxLine::new(),
         opp_acted_pf: [false; 5],
         opp_pf_vpip: [false; 5],
         opp_pf_pfr: [false; 5],

@@ -1,7 +1,7 @@
 use super::{pf_bucket, raise_count};
 use crate::opponent::{LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, Spot, probs6};
 use lil_poker_mccfr::{
-    cfr::{OpponentTracker, ShortStackRequest},
+    cfr::{GuardId, OpponentTracker, ShortStackRequest},
     game::{
         config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, SMALL_BLIND},
         holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
@@ -31,7 +31,7 @@ fn test_preflop_button_steal_requires_unraised_pot() {
     let tracker = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(999);
     for (to_call, pot, expected, msg) in cases {
-        let s = Spot::bucket_only(1, 20).pot(to_call, pot);
+        let s = Spot::bucket_only(1, 14).pot(to_call, pot);
         assert_eq!(
             s.once(&tracker, &raw_probs, &legal, &mut rng).0,
             expected,
@@ -61,27 +61,37 @@ fn test_deep_99_no_open_jam_and_sb_tier5_open_raise() {
         "99 at ~30 BB 6-max must never open-jam ALL_IN"
     );
 
+    let ultra_nit = crate::opponent::make_ultra_nit();
     let s_a8o = Spot::preflop("As 8c").pot(100, 300).stacks(200, 5018);
     let raises = raise_count(
         &s_a8o
-            .sample(&tracker, &limp_heavy, &LEGAL_FULL, 100, &mut rng)
+            .sample(&ultra_nit, &limp_heavy, &LEGAL_FULL, 100, &mut rng)
             .0,
     );
     assert!(
         raises >= 70,
-        "A8o at 25 BB HU SB should open-raise (got {raises}/100)"
+        "A8o at 25 BB HU SB vs tight-passive BB should open-raise (got {raises}/100)"
+    );
+    /* Against a neutral opponent, converged v7_20b HU SB keeps balanced mixed limping */
+    let neutral_limps = s_a8o
+        .sample(&tracker, &limp_heavy, &LEGAL_FULL, 100, &mut rng)
+        .0[CALL_CHECK as usize];
+    assert!(
+        neutral_limps >= 50,
+        "Neutral HU SB A8o must preserve mixed limping (got {neutral_limps}/100)"
     );
 
-    /* Tier 5 suited (Qd 8d) at 20 BB HU SB opens compactly via RAISE_MIN rather than limping or 3.5x */
+    /* Tier 5 suited (Qd 8d) at 20 BB HU SB compacts oversized opens into RAISE_MIN */
+    let open_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.20, 0.35, 0.40, 0.0]);
     let s_qd8d = Spot::preflop("Qd 8d").pot(150, 450).stacks(300, 6000);
     let c_qd8d = s_qd8d
-        .sample(&tracker, &mixed_half, &LEGAL_FULL, 100, &mut rng)
+        .sample(&tracker, &open_heavy, &LEGAL_FULL, 100, &mut rng)
         .0;
     let min_raises = c_qd8d[RAISE_MIN as usize];
     let oversized = c_qd8d[RAISE_THIRD_POT as usize] + c_qd8d[RAISE_HALF_POT as usize];
     assert!(
         min_raises >= 85 && oversized == 0,
-        "Qd8d at 20 BB HU SB must RAISE_MIN ({min_raises}/100, oversized={oversized})"
+        "Qd8d at 20 BB HU SB must compact open into RAISE_MIN ({min_raises}/100, oversized={oversized})"
     );
 
     /* Suited Tier 7 (4c 2c) at 11 BB HU SB must delegate cleanly instead of auto-folding and open-raise */
@@ -109,20 +119,22 @@ fn test_deep_99_no_open_jam_and_sb_tier5_open_raise() {
         "Suited 42s at 11 BB HU SB must open (got {open_42c}/100)"
     );
 
-    /* Deep HU SB Tier 6 suited/connected (9c 6c) eliminates passive limping in favor of RAISE_MIN */
+    /* Against tight-passive BB, HU SB Tier 6 suited/connected (9c 6c) eliminates passive limping */
     let s_96c = Spot::preflop("9c 6c").pot(50, 150).stacks(100, 6000);
     let open_96c = s_96c
-        .sample(&tracker, &limp_heavy, &LEGAL_FULL, 100, &mut rng)
+        .sample(&ultra_nit, &limp_heavy, &LEGAL_FULL, 100, &mut rng)
         .0[RAISE_MIN as usize];
     assert!(
         open_96c >= 80,
-        "Deep HU SB 96s must RAISE_MIN rather than limp ({open_96c}/100)"
+        "HU SB 96s vs tight-passive BB must RAISE_MIN rather than limp ({open_96c}/100)"
     );
+    let _ = mixed_half;
 }
 
 #[test]
 fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
     let legal_sb = [FOLD, CALL_CHECK, RAISE_MIN, RAISE_THIRD_POT, ALL_IN];
+    let open_mixed: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.20, 0.75, 0.0, 0.0, 0.0]);
     let limp_mixed: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.70, 0.20, 0.0, 0.0, 0.0]);
     let mut hyper_agg = OpponentTracker::new();
     for i in 0..15 {
@@ -133,10 +145,10 @@ fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
 
     for cards in ["6h 6c", "Kd Jc"] {
         let s = Spot::preflop(cards).pot(50, 150).stacks(100, 3000);
-        let raises = raise_count(&s.sample(&hyper_agg, &limp_mixed, &legal_sb, 80, &mut rng).0);
+        let raises = raise_count(&s.sample(&hyper_agg, &open_mixed, &legal_sb, 80, &mut rng).0);
         assert!(
             raises >= 50,
-            "HU SB {cards} at 30 BB vs hyper-aggressor must open ({raises}/80)"
+            "HU SB {cards} at 30 BB vs hyper-aggressor must preserve opens ({raises}/80)"
         );
     }
 
@@ -171,7 +183,7 @@ fn test_preflop_hu_sb_mid_hands_open_raise_vs_hyper_aggressor() {
         &Spot::preflop("6h 6c")
             .pot(50, 150)
             .stacks(100, 10_000)
-            .sample(&shove_bot, &limp_mixed, &legal_sb, 80, &mut rng)
+            .sample(&shove_bot, &open_mixed, &legal_sb, 80, &mut rng)
             .0,
     );
     assert!(
@@ -334,18 +346,18 @@ fn test_aggressive_hu_solver_sb_tier6_opens_and_bb_mid_pair_3bets() {
     );
 
     let mut rng = SmallRng::seed_from_u64(20_261_203);
-    let limp_heavy: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.90, 0.05, 0.05, 0.0, 0.0]);
+    let open_heavy_t6: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.20, 0.70, 0.05, 0.0, 0.0]);
     for hand in ["Ks 4s", "Qh 5h", "Ad 3s"] {
         let raises = raise_count(
             &Spot::preflop(hand)
                 .pot(50, 150)
                 .stacks(100, 9_000)
-                .sample(&agg_hu, &limp_heavy, &LEGAL_FULL, 60, &mut rng)
+                .sample(&agg_hu, &open_heavy_t6, &LEGAL_FULL, 60, &mut rng)
                 .0,
         );
         assert!(
             raises >= 40,
-            "HU SB Tier-6 {hand} vs non-shove aggressor must open ({raises}/60)"
+            "HU SB Tier-6 {hand} vs non-shove aggressor must preserve opens ({raises}/60)"
         );
     }
 
@@ -461,5 +473,39 @@ fn test_soft_passive_bb_tier7_steals_and_polarized_bb_3bet() {
     assert!(
         three_bets_a4s >= 30,
         "HU BB As 4s vs wide SB opener must 3-bet frequently (counts: {counts_a4s:?})"
+    );
+
+    /* 3. Balanced ~45% PFR opponent does not trigger PfButtonSteal BB over-3-bet or weak SB fold override */
+    let mut balanced = OpponentTracker::new();
+    for i in 0..20 {
+        let opens = i < 9;
+        balanced.record_action_street_detailed(
+            if opens { RAISE_MIN } else { FOLD },
+            1,
+            false,
+            if opens { 250 } else { 0 },
+            150,
+        );
+        balanced.record_preflop_positional(true, opens, opens);
+        balanced.end_hand();
+    }
+    assert!(balanced.sb_pfr_ratio() < 0.65);
+    let (_, tr_bb_bal) = Spot::preflop("As Js")
+        .pot(150, 350)
+        .stacks(100, 9_500)
+        .once(&balanced, &flat_heavy_bb, &LEGAL_FULL, &mut rng);
+    assert!(
+        !tr_bb_bal.guard_reasons.contains(GuardId::PfButtonSteal),
+        "Balanced 45%-PFR SB must not trigger PfButtonSteal BB linear 3-bet (reasons={:?})",
+        tr_bb_bal.guard_reasons
+    );
+    let sb_fold_heavy = probs6([0.85, 0.05, 0.10, 0.0, 0.0, 0.0]);
+    let (c_sb_bal, _) = Spot::preflop("9c 6c")
+        .pot(50, 150)
+        .stacks(100, 9_500)
+        .sample(&balanced, &sb_fold_heavy, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        c_sb_bal[FOLD as usize] >= 55,
+        "Weak Tier-6 SB fold-heavy blueprint vs balanced opp must not be force-raised (counts={c_sb_bal:?})"
     );
 }

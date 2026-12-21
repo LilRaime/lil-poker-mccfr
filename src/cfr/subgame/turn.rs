@@ -8,19 +8,20 @@
 
 use super::exact_cfr::{
     ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
-    SolverWorkspace, eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg,
-    fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver, traverse_chance_branches,
-    traverse_exact_decision,
+    MAX_EXACT_BUCKETS, OppCfvEvalCtx, SolverWorkspace, eval_decision_opp_cfv_avg,
+    eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv,
+    eval_showdown_avg, eval_showdown_opp_cfv, fill_fold_ev_compat, fill_showdown_ev,
+    run_exact_cfr_driver, traverse_chance_branches, traverse_exact_decision,
 };
 use super::exact_common::{
     ClusteredStreetRanges, EquitySumMats, EvalBucketGrid, ExactSolveParams, ExactSolveResult,
     OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
     StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
-    accum_valid_runout_into_sums, build_clustered_street_ranges, build_exact_root_game,
-    build_street_posterior_from_paths, collect_street_decision_transitions,
+    accum_valid_runout_into_sums, board_leaf_texture, build_clustered_street_ranges,
+    build_exact_root_game, build_street_posterior_from_paths, collect_street_decision_transitions,
     compute_runout_equity_mats, count_active_combos, dynamic_street_bucket_cap,
     eval_bucket_combos_excluding, eval_chance_branches_avg, prepare_street_decision_node,
-    select_stratified_cards,
+    project_cfv_to_range_buckets, select_stratified_cards,
 };
 use super::reach::{OpponentReachDistribution, SolvedStreetPosterior, StreetActionPosterior};
 use super::solver::{OppStreetProfile, SubgameIterContext};
@@ -66,6 +67,7 @@ enum TurnNode {
     ChanceRiver {
         branch_offset: usize,
         branch_len: usize,
+        pot: i32,
     },
     Decision {
         river_idx: Option<usize>,
@@ -131,6 +133,7 @@ fn compute_turn_river_branch(
         opp_totals: &opp_totals,
     };
     let (s_win, s_lose, s_compat, s_valid) = compute_runout_equity_mats(&grid);
+    let (board_paired, board_flush_danger) = board_leaf_texture(&board_5);
     (
         RunoutBranchMatrix {
             card: river_card,
@@ -140,6 +143,8 @@ fn compute_turn_river_branch(
             compat_mat: s_compat,
             hero_base: r_hero_base,
             opp_base: r_opp_base,
+            board_paired,
+            board_flush_danger,
         },
         s_valid,
     )
@@ -261,9 +266,11 @@ fn build_turn_node(
             });
             return idx;
         }
+        let trans_pot = game.contributions[0] + game.contributions[1];
         nodes.push(TurnNode::ChanceRiver {
             branch_offset: 0,
             branch_len: 0,
+            pot: trans_pot,
         });
         let mut branches = [(0usize, 0.0f64); MAX_STRATIFIED_RIVERS];
         let n_rivers = cfg.ranges.rivers.len().min(MAX_STRATIFIED_RIVERS);
@@ -280,6 +287,7 @@ fn build_turn_node(
         nodes[idx] = TurnNode::ChanceRiver {
             branch_offset,
             branch_len,
+            pot: trans_pot,
         };
         return idx;
     }
@@ -410,6 +418,7 @@ fn traverse_turn_cfr(
         TurnNode::ChanceRiver {
             branch_offset,
             branch_len,
+            ..
         } => {
             let mut branches_buf = [(0usize, 0.0f64); MAX_STRATIFIED_RIVERS];
             let n_br = (*branch_len).min(MAX_STRATIFIED_RIVERS);
@@ -493,6 +502,7 @@ fn eval_turn_exact_avg(
         TurnNode::ChanceRiver {
             branch_offset,
             branch_len,
+            ..
         } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
             eval_turn_exact_avg(
                 nodes,
@@ -532,47 +542,187 @@ fn eval_turn_exact_avg(
     }
 }
 
+fn eval_turn_opp_cfv_vec(
+    nodes: &[TurnNode],
+    ranges: &TurnRanges,
+    node_idx: usize,
+    hero_reach: &[f64],
+    ctx: &OppCfvEvalCtx<'_>,
+    out: &mut [f64; MAX_EXACT_BUCKETS],
+) {
+    let o_len = ranges.opp_buckets.len();
+    let opp_player = 1 - ctx.my_player;
+    match &nodes[node_idx] {
+        TurnNode::Fold { river_idx, payoffs } => {
+            let compat = match river_idx {
+                Some(r_idx) => &ranges.rivers[*r_idx].compat_mat,
+                None => &ranges.allin_compat_mat,
+            };
+            eval_fold_opp_cfv(hero_reach, compat, o_len, payoffs[opp_player], out);
+        }
+        TurnNode::AllInShowdown {
+            p0_contrib,
+            p1_contrib,
+        } => {
+            eval_showdown_opp_cfv(
+                hero_reach,
+                &ranges.allin_win_mat,
+                &ranges.allin_lose_mat,
+                o_len,
+                (*p0_contrib, *p1_contrib),
+                opp_player,
+                out,
+            );
+        }
+        TurnNode::RiverShowdown {
+            river_idx,
+            p0_contrib,
+            p1_contrib,
+        } => {
+            let rm = &ranges.rivers[*river_idx];
+            eval_showdown_opp_cfv(
+                hero_reach,
+                &rm.win_mat,
+                &rm.lose_mat,
+                o_len,
+                (*p0_contrib, *p1_contrib),
+                opp_player,
+                out,
+            );
+        }
+        TurnNode::ChanceRiver {
+            branch_offset,
+            branch_len,
+            ..
+        } => {
+            out[..o_len].fill(0.0);
+            let mut child_ev = [0.0f64; MAX_EXACT_BUCKETS];
+            for &(child_idx, prob) in
+                &ctx.arena.chance_branches[*branch_offset..*branch_offset + *branch_len]
+            {
+                eval_turn_opp_cfv_vec(nodes, ranges, child_idx, hero_reach, ctx, &mut child_ev);
+                for o in 0..o_len {
+                    out[o] += prob * child_ev[o];
+                }
+            }
+        }
+        TurnNode::Decision { river_idx, data } => {
+            let opp_bases = match river_idx {
+                Some(r_idx) => ranges.rivers[*r_idx].opp_base.as_slice(),
+                None => ranges.opp_bases.as_slice(),
+            };
+            let sub_ctx = OppCfvEvalCtx {
+                arena: ctx.arena,
+                opp_bases,
+                o_len,
+                my_player: ctx.my_player,
+                has_opp_lock: ctx.has_opp_lock,
+            };
+            eval_decision_opp_cfv_avg(
+                data,
+                &sub_ctx,
+                hero_reach,
+                out,
+                |child_idx, next_hero, buf| {
+                    eval_turn_opp_cfv_vec(nodes, ranges, child_idx, next_hero, ctx, buf);
+                },
+            );
+        }
+    }
+}
+
 fn collect_turn_paths_rec(
     nodes: &[TurnNode],
     walk_cfg: &StreetPosteriorWalkCfg<'_>,
+    ranges: &TurnRanges,
+    stack_size: i32,
     node_idx: usize,
     cursor: &StreetPosteriorWalkCursor<'_>,
     out_paths: &mut Vec<StreetActionPosterior>,
 ) {
-    match &nodes[node_idx] {
-        TurnNode::Fold { .. } | TurnNode::RiverShowdown { .. } => {}
-        TurnNode::AllInShowdown { .. } | TurnNode::ChanceRiver { .. } => {
-            if cursor.cur_len > 0 {
-                out_paths.push(StreetActionPosterior {
-                    suffix: cursor.cur_suffix,
-                    suffix_len: cursor.cur_len as u8,
-                    hero_mults: cursor.hero_mults.to_vec(),
-                    opp_mults: cursor.opp_mults.to_vec(),
-                });
+    let trans_pot = match &nodes[node_idx] {
+        TurnNode::AllInShowdown {
+            p0_contrib,
+            p1_contrib,
+        } => Some((p0_contrib + p1_contrib).round() as i32),
+        TurnNode::ChanceRiver { pot, .. } => Some(*pot),
+        _ => None,
+    };
+    if let Some(transition_pot) = trans_pot {
+        if cursor.cur_len > 0 {
+            let h_len = ranges.hero_buckets.len();
+            let o_len = ranges.opp_buckets.len();
+            let mut h_cond = [0.0f64; MAX_EXACT_BUCKETS];
+            let mut hero_mass = 0.0f64;
+            for h in 0..h_len {
+                let w = ranges.hero_reach_init[h] * cursor.hero_mults[h];
+                h_cond[h] = w;
+                hero_mass += w;
             }
+            let opp_cfvs = if hero_mass > 1e-12 {
+                let inv = 1.0 / hero_mass;
+                for w in &mut h_cond[..h_len] {
+                    *w *= inv;
+                }
+                let mut buf = [0.0f64; MAX_EXACT_BUCKETS];
+                let eval_ctx = OppCfvEvalCtx {
+                    arena: walk_cfg.arena,
+                    opp_bases: &ranges.opp_bases,
+                    o_len,
+                    my_player: walk_cfg.my_player,
+                    has_opp_lock: walk_cfg.has_opp_lock,
+                };
+                eval_turn_opp_cfv_vec(
+                    nodes,
+                    ranges,
+                    node_idx,
+                    &h_cond[..h_len],
+                    &eval_ctx,
+                    &mut buf,
+                );
+                buf[..o_len].to_vec()
+            } else {
+                Vec::new()
+            };
+            out_paths.push(StreetActionPosterior {
+                suffix: cursor.cur_suffix,
+                suffix_len: cursor.cur_len as u8,
+                hero_mults: cursor.hero_mults.to_vec(),
+                opp_mults: cursor.opp_mults.to_vec(),
+                opp_cfvs,
+                transition_pot,
+                transition_stack: stack_size,
+            });
         }
-        TurnNode::Decision {
-            river_idx: None,
+        return;
+    }
+    if let TurnNode::Decision {
+        river_idx: None,
+        data,
+    } = &nodes[node_idx]
+    {
+        collect_street_decision_transitions(
+            walk_cfg,
             data,
-        } => {
-            collect_street_decision_transitions(
-                walk_cfg,
-                data,
-                cursor,
-                |child_idx, next_suffix, next_len, next_hero, next_opp| {
-                    let next_cursor = StreetPosteriorWalkCursor {
-                        cur_suffix: next_suffix,
-                        cur_len: next_len,
-                        hero_mults: next_hero,
-                        opp_mults: next_opp,
-                    };
-                    collect_turn_paths_rec(nodes, walk_cfg, child_idx, &next_cursor, out_paths);
-                },
-            );
-        }
-        TurnNode::Decision {
-            river_idx: Some(_), ..
-        } => {}
+            cursor,
+            |child_idx, next_suffix, next_len, next_hero, next_opp| {
+                let next_cursor = StreetPosteriorWalkCursor {
+                    cur_suffix: next_suffix,
+                    cur_len: next_len,
+                    hero_mults: next_hero,
+                    opp_mults: next_opp,
+                };
+                collect_turn_paths_rec(
+                    nodes,
+                    walk_cfg,
+                    ranges,
+                    stack_size,
+                    child_idx,
+                    &next_cursor,
+                    out_paths,
+                );
+            },
+        );
     }
 }
 
@@ -600,7 +750,15 @@ fn collect_turn_street_posterior(
         opp_mults: &init_opp,
     };
     let mut paths = Vec::new();
-    collect_turn_paths_rec(nodes, &walk_cfg, 0, &cursor, &mut paths);
+    collect_turn_paths_rec(
+        nodes,
+        &walk_cfg,
+        ranges,
+        iter_ctx.stack_size,
+        0,
+        &cursor,
+        &mut paths,
+    );
     let root_actions_len = iter_ctx.hist_rounds[(ROUND_TURN - 1) as usize].len();
     build_street_posterior_from_paths(
         &StreetPosteriorSpec {
@@ -663,7 +821,13 @@ pub(super) fn solve_exact_turn(
     let mut arena = ExactTreeArena::with_capacity(200_000, 16_384, 512);
     build_turn_node(&mut nodes, &mut arena, &root_game, None, None, &cfg);
 
-    let has_opp_lock = params.opp_prior_bias.is_some() || params.opp_profile.is_some();
+    let has_opp_lock = params.opp_prior_bias.is_some()
+        || params
+            .opp_profile
+            .is_some_and(OppStreetProfile::has_significant_deviation);
+    let prior_opp_alt_ev = params
+        .prior_opp_cfv
+        .and_then(|c| project_cfv_to_range_buckets(c, &ranges.opp_buckets));
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
@@ -672,6 +836,8 @@ pub(super) fn solve_exact_turn(
         use_safe_gadget: params.safe_gadget,
         num_iters: (params.effective_iterations / 16).clamp(48, 104),
         compute_root_evs: params.compute_root_evs,
+        initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
+        opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
     };
     let mut res = run_exact_cfr_driver(
         &mut nodes,
@@ -693,4 +859,186 @@ pub(super) fn solve_exact_turn(
     res.solved_posterior =
         collect_turn_street_posterior(&nodes, &arena, &ranges, iter_ctx, board_4, has_opp_lock);
     Some(res)
+}
+
+fn eval_turn_pairwise_p0_ev_mat(
+    nodes: &[TurnNode],
+    arena: &ExactTreeArena,
+    ranges: &TurnRanges,
+    node_idx: usize,
+    my_player: usize,
+    out: &mut [f64],
+) {
+    let h_len = ranges.hero_buckets.len();
+    let o_len = ranges.opp_buckets.len();
+    let mat_len = h_len * o_len;
+    match &nodes[node_idx] {
+        TurnNode::Fold { river_idx, payoffs } => {
+            let compat = match river_idx {
+                Some(r_idx) => &ranges.rivers[*r_idx].compat_mat,
+                None => &ranges.allin_compat_mat,
+            };
+            for c in 0..mat_len {
+                out[c] = (compat[c] as f64) * payoffs[0];
+            }
+        }
+        TurnNode::AllInShowdown {
+            p0_contrib,
+            p1_contrib,
+        } => {
+            for c in 0..mat_len {
+                let (w0, l0) = if my_player == 0 {
+                    (
+                        ranges.allin_win_mat[c] as f64,
+                        ranges.allin_lose_mat[c] as f64,
+                    )
+                } else {
+                    (
+                        ranges.allin_lose_mat[c] as f64,
+                        ranges.allin_win_mat[c] as f64,
+                    )
+                };
+                out[c] = w0 * p1_contrib - l0 * p0_contrib;
+            }
+        }
+        TurnNode::RiverShowdown {
+            river_idx,
+            p0_contrib,
+            p1_contrib,
+        } => {
+            let rm = &ranges.rivers[*river_idx];
+            for c in 0..mat_len {
+                let (w0, l0) = if my_player == 0 {
+                    (rm.win_mat[c] as f64, rm.lose_mat[c] as f64)
+                } else {
+                    (rm.lose_mat[c] as f64, rm.win_mat[c] as f64)
+                };
+                out[c] = w0 * p1_contrib - l0 * p0_contrib;
+            }
+        }
+        TurnNode::ChanceRiver {
+            branch_offset,
+            branch_len,
+            ..
+        } => {
+            out[..mat_len].fill(0.0);
+            let mut child_mat = vec![0.0f64; mat_len];
+            for &(child_idx, prob) in
+                &arena.chance_branches[*branch_offset..*branch_offset + *branch_len]
+            {
+                eval_turn_pairwise_p0_ev_mat(
+                    nodes,
+                    arena,
+                    ranges,
+                    child_idx,
+                    my_player,
+                    &mut child_mat,
+                );
+                for c in 0..mat_len {
+                    out[c] += prob * child_mat[c];
+                }
+            }
+        }
+        TurnNode::Decision { data, .. } => {
+            eval_decision_pairwise_p0_ev_mat(
+                data,
+                arena,
+                h_len,
+                o_len,
+                my_player,
+                out,
+                |child_idx, child_buf| {
+                    eval_turn_pairwise_p0_ev_mat(
+                        nodes, arena, ranges, child_idx, my_player, child_buf,
+                    );
+                },
+            );
+        }
+    }
+}
+
+/** Solves a Turn spot with exact 2-street PCFR+ and emits `(features, exact_delta_norm)` leaf samples. */
+pub(super) fn solve_turn_leaf_samples(
+    req: &super::leaf_training::LeafSpotSolveReq<'_>,
+) -> Vec<super::leaf_net::LeafTrainingSample> {
+    let iter_ctx = SubgameIterContext {
+        hole: &req.hole,
+        board: req.board,
+        round: ROUND_TURN,
+        hist_rounds: req.hist_rounds,
+        contributions: req.contributions,
+        raises_this_round: 0,
+        my_player: 0,
+        stack_size: req.stack_size,
+        board_only_deck: &[],
+        reach_dist: req.opp_dist,
+        hero_reach_opt: Some(req.hero_dist),
+    };
+    let Some(ranges) = build_turn_ranges(req.hole, req.board, req.opp_dist, req.hero_dist, 12, 1)
+    else {
+        return Vec::new();
+    };
+    let board_4 = [req.board[0], req.board[1], req.board[2], req.board[3]];
+    let placeholder_river = ranges.rivers[0].card;
+    let root_game = build_exact_root_game(&iter_ctx, &board_4, &[placeholder_river], ROUND_TURN);
+    let tree_cfg = TurnTreeCfg {
+        my_player: 0,
+        ranges: &ranges,
+        opp_prior_bias: None,
+        opp_profile: None,
+        blueprint_root_opt: None,
+        max_depth_streets: 2,
+    };
+    let mut nodes = Vec::with_capacity(512);
+    let mut arena = ExactTreeArena::with_capacity(200_000, 16_384, 512);
+    build_turn_node(&mut nodes, &mut arena, &root_game, None, None, &tree_cfg);
+    let driver_cfg = ExactDriverCfg {
+        hero_reach_init: &ranges.hero_reach_init,
+        opp_reach_init: &ranges.opp_reach_init,
+        my_player: 0,
+        has_opp_lock: false,
+        use_safe_gadget: false,
+        num_iters: 80,
+        compute_root_evs: false,
+        initial_opp_alt_ev: None,
+        opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
+    };
+    if run_exact_cfr_driver(
+        &mut nodes,
+        &mut arena,
+        &driver_cfg,
+        |n, ar, ws, sweep_cfg| traverse_turn_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
+        |_, _, _| 0.0,
+    )
+    .is_none()
+    {
+        return Vec::new();
+    }
+    let h_len = ranges.hero_buckets.len();
+    let o_len = ranges.opp_buckets.len();
+    let mut ev_mat = vec![0.0f64; h_len * o_len];
+    eval_turn_pairwise_p0_ev_mat(&nodes, &arena, &ranges, 0, 0, &mut ev_mat);
+
+    let mut samples = Vec::with_capacity(h_len * o_len);
+    for h in 0..h_len {
+        let row = h * o_len;
+        let hw = ranges.hero_reach_init[h];
+        for o in 0..o_len {
+            let cell = row + o;
+            let ow = ranges.opp_reach_init[o];
+            super::leaf_training::push_leaf_cell_sample(
+                &mut samples,
+                req.emit_cfg,
+                (
+                    ranges.allin_win_mat[cell] as f64,
+                    ranges.allin_lose_mat[cell] as f64,
+                    ranges.allin_compat_mat[cell] as f64,
+                ),
+                (ranges.hero_bases[h] as usize, ranges.opp_bases[o] as usize),
+                ev_mat[cell],
+                hw * ow,
+            );
+        }
+    }
+    samples
 }

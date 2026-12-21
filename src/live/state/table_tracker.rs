@@ -5,10 +5,10 @@ use serde_json::Value;
 use super::{
     board_len_to_round_idx, extract_blind_flags, extract_player_bet, extract_player_chips,
     extract_player_id, extract_player_profile_key, is_player_eliminated, is_player_folded,
-    parse_cards_array, resolve_blinds,
+    parse_cards_array, resolve_blinds, snapshot::resolve_all_seat_positions,
 };
 use crate::{
-    cfr::OpponentTracker,
+    cfr::{OpponentTracker, PF6_ALL_IN, PF6_CALL, PF6_RAISE, Preflop6MaxLine},
     game::{
         config::{ALLIN_GUARD_BB_MULT, BIG_BLIND, SMALL_BLIND},
         holdem::{
@@ -144,6 +144,7 @@ pub struct OppHandState {
     pub pf_raises_made: u8,
     pub faced_3bet_recorded: bool,
     pub initialized: bool,
+    pub seat_pos: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,6 +158,10 @@ pub struct LiveTableTracker {
     pub opp_states: HashMap<String, OppHandState>,
     pub big_blind: i32,
     pub small_blind: i32,
+    pub pf_6max_line: Preflop6MaxLine,
+    pub hero_seat_pos: Option<u8>,
+    pub last_pf_aggressor_seat: Option<u8>,
+    pub seat_positions: HashMap<String, u8>,
 }
 
 fn classify_live_bet_action(
@@ -220,6 +225,10 @@ impl LiveTableTracker {
         self.my_last_bet = 0;
         self.last_player_count = 0;
         self.opp_states.clear();
+        self.pf_6max_line = Preflop6MaxLine::new();
+        self.hero_seat_pos = None;
+        self.last_pf_aggressor_seat = None;
+        self.seat_positions.clear();
     }
 
     fn advance_street(
@@ -271,9 +280,28 @@ impl LiveTableTracker {
                         self.pf_raise_count,
                         false,
                     );
+                    if let Some(seat_pos) = st.seat_pos {
+                        self.pf_6max_line.push(seat_pos, PF6_CALL);
+                    }
                 }
                 tracker.record_action_street_detailed(CALL_CHECK, prev_round_num, true, delta, pot);
             }
+        }
+        if self.round_idx == 0
+            && self.street_max_bet > 0
+            && self.my_last_bet < self.street_max_bet
+            && let Some(hero_pos) = self.hero_seat_pos
+            && let Some(hero_p) = players
+                .iter()
+                .find(|p| extract_player_id(p).eq_ignore_ascii_case(my_player_id))
+            && !is_player_eliminated(
+                hero_p,
+                extract_player_chips(hero_p),
+                extract_player_bet(hero_p),
+            )
+            && !is_player_folded(hero_p)
+        {
+            self.pf_6max_line.push(hero_pos, PF6_CALL);
         }
         if players.len() > 2 && self.round_idx >= 1 && self.street_max_bet == 0 {
             for (name, st) in &self.opp_states {
@@ -551,12 +579,121 @@ impl LiveTableTracker {
             return player_count;
         }
 
+        /* First sync seat positions and detect preflop bet increases for 6-max line tracking. */
+        let track_pf6 = self.round_idx == 0 && player_count >= 3;
+        let prev_pf_max_bet = self.street_max_bet.max(bb);
+        let mut prev_opp_bets: HashMap<String, i32> = HashMap::new();
+        let mut prev_hero_bet = self.my_last_bet;
+        if track_pf6 {
+            let resolved_seats = resolve_all_seat_positions(state, players, my_player_id);
+            let hero_lc = my_player_id.to_ascii_lowercase();
+            self.seat_positions.clear();
+            for (p_id_lc, prof_key, pos) in resolved_seats {
+                if p_id_lc == hero_lc {
+                    self.hero_seat_pos = Some(pos);
+                } else if !prof_key.is_empty() {
+                    self.seat_positions.insert(prof_key, pos);
+                }
+            }
+            for p in players {
+                let p_id = extract_player_id(p);
+                let p_bet = extract_player_bet(p);
+                let (is_sb, is_bb) = extract_blind_flags(p);
+                if p_id.eq_ignore_ascii_case(my_player_id) {
+                    if prev_hero_bet == 0 && ((is_sb && p_bet <= sb) || (is_bb && p_bet <= bb)) {
+                        prev_hero_bet = p_bet;
+                    }
+                    continue;
+                }
+                let opp_key = extract_player_profile_key(p, p_id);
+                if opp_key.is_empty() {
+                    continue;
+                }
+                let prev_b = self.opp_states.get(opp_key).map_or_else(
+                    || {
+                        if is_sb {
+                            sb.min(p_bet)
+                        } else if is_bb {
+                            bb.min(p_bet)
+                        } else {
+                            0
+                        }
+                    },
+                    |st| st.last_bet,
+                );
+                prev_opp_bets.insert(opp_key.to_string(), prev_b);
+            }
+        }
+
         /* First sync Hero's own bet so street_max_bet and pf_raise_count stay accurate */
         self.sync_hero_bet(players, my_player_id, bb, sb);
         /* Record each individual 6-max opponent into their own OpponentTracker */
         self.observe_multiway_opponents(players, my_player_id, trackers, profiles_path, pot);
 
+        if track_pf6 {
+            self.append_new_pf6_events(
+                players,
+                my_player_id,
+                prev_pf_max_bet,
+                prev_hero_bet,
+                &prev_opp_bets,
+            );
+        }
+
         player_count
+    }
+
+    fn append_new_pf6_events(
+        &mut self,
+        players: &[Value],
+        my_player_id: &str,
+        prev_max_bet: i32,
+        prev_hero_bet: i32,
+        prev_opp_bets: &HashMap<String, i32>,
+    ) {
+        let bb = self.big_blind.max(1);
+        /* (p_bet, had_prior_bet, seat_pos, is_allin, est_stack) */
+        let mut pending: Vec<(i32, bool, u8, bool, i32)> = Vec::new();
+        for p in players {
+            let p_id = extract_player_id(p);
+            let p_bet = extract_player_bet(p);
+            let p_chips = extract_player_chips(p);
+            let is_allin = p_chips == Some(0) && p_bet > 0;
+            let est_stack = p_chips.unwrap_or(0).max(0).saturating_add(p_bet.max(0));
+            if p_id.eq_ignore_ascii_case(my_player_id) {
+                if let Some(seat_pos) = self.hero_seat_pos
+                    && p_bet > prev_hero_bet
+                {
+                    pending.push((p_bet, prev_hero_bet > 0, seat_pos, is_allin, est_stack));
+                }
+                continue;
+            }
+            let opp_key = extract_player_profile_key(p, p_id);
+            if let Some(&seat_pos) = self.seat_positions.get(opp_key) {
+                if let Some(st) = self.opp_states.get_mut(opp_key) {
+                    st.seat_pos = Some(seat_pos);
+                }
+                let prev_b = prev_opp_bets.get(opp_key).copied().unwrap_or(0);
+                if p_bet > prev_b {
+                    pending.push((p_bet, prev_b > 0, seat_pos, is_allin, est_stack));
+                }
+            }
+        }
+        pending
+            .sort_unstable_by_key(|&(bet, had_prior, seat_pos, _, _)| (bet, had_prior, seat_pos));
+        let mut running_max = prev_max_bet.max(bb);
+        for (bet, _, seat_pos, is_allin, est_stack) in pending {
+            let act = if bet > running_max {
+                let looks_jam =
+                    is_allin || (est_stack > 0 && bet * 100 >= est_stack * 55 && bet >= bb * 10);
+                running_max = bet;
+                self.last_pf_aggressor_seat = Some(seat_pos);
+                if looks_jam { PF6_ALL_IN } else { PF6_RAISE }
+            } else {
+                PF6_CALL
+            };
+            self.pf_6max_line.push(seat_pos, act);
+        }
     }
 
     pub fn finalize_hand(
@@ -586,5 +723,9 @@ impl LiveTableTracker {
         self.pf_raise_count = 0;
         self.my_last_bet = 0;
         self.last_player_count = 0;
+        self.pf_6max_line = Preflop6MaxLine::new();
+        self.hero_seat_pos = None;
+        self.last_pf_aggressor_seat = None;
+        self.seat_positions.clear();
     }
 }

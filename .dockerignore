@@ -19,6 +19,7 @@ models/*.cbin
 models/*.ckpt
 !models/holdem_abstract_strategy.bin
 !models/holdem_abstract_strategy.cbin
+!models/holdem_6max_preflop.cbin
 models/*.json
 !models/holdem_abstract_strategy.json
 !models/opponent_profiles.json

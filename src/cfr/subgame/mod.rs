@@ -8,7 +8,11 @@ mod exact_cfr;
 mod exact_common;
 mod flop;
 mod leaf;
+pub mod leaf_net;
+mod leaf_net_weights;
+mod leaf_training;
 pub mod multiway;
+mod multiway_cfr;
 pub mod reach;
 mod river;
 mod root;
@@ -18,8 +22,14 @@ mod traversal;
 mod turn;
 
 pub use diagnostics::SubgameExploitabilityReport;
+pub use leaf_net::{
+    LEAF_NET_H1, LEAF_NET_H2, LEAF_NET_IN, LeafFeatureInputs, LeafTrainConfig, LeafTrainMetrics,
+    LeafTrainingSample, LeafValueNet, format_weights_rust_module, train_leaf_net,
+};
+pub use leaf_training::generate_leaf_training_dataset;
 pub use multiway::{MultiwayEquityRequest, MultiwayEvalResult, solve_multiway_postflop};
 pub use reach::{
-    CachedStreetReach, NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest, combo_index,
+    CachedStreetCfv, CachedStreetReach, NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest,
+    combo_index,
 };
 pub use solver::{OppStreetProfile, SubgameContext, SubgameRequest, SubgameSolver};

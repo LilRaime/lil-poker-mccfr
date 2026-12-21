@@ -110,6 +110,7 @@ impl SubgameSpot {
             opp_pfr: self.opp_pfr,
             opp_aggression: self.opp_aggression,
             opp_profile: self.opp_profile,
+            ..Default::default()
         }
     }
 

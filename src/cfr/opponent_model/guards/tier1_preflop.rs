@@ -107,14 +107,12 @@ impl OpponentTracker {
                     && pf_tier_now >= 3
                     && pf.is_offsuit())
                 && self.total_hands >= 8
-                && (self.smoothed_pfr() >= 0.36
-                    || (self.sb_total_hands >= 6 && self.sb_pfr_ratio() >= 0.55))
+                && self.sb_total_hands >= 6
+                && self.sb_pfr_ratio() >= 0.65
                 && (pf_tier_now <= 3
-                    || (self.sb_total_hands >= 6
-                        && self.sb_pfr_ratio() >= 0.65
-                        && ((pf_tier_now == 4 && ctx.bucket <= PreflopHand::T9S)
-                            || pf.is_suited_wheel_ace()
-                            || pf.is_bb_3bet_suited_connector())))
+                    || ((pf_tier_now == 4 && ctx.bucket <= PreflopHand::T9S)
+                        || pf.is_suited_wheel_ace()
+                        || pf.is_bb_3bet_suited_connector()))
                 && self.is_guard_enabled(GuardId::PfButtonSteal)
             {
                 self.apply_hu_linear_bb_3bet(probs, ctx, reasons);
@@ -128,6 +126,7 @@ impl OpponentTracker {
             || ctx.to_call > ctx.bb / 2
             || ctx.pot > ctx.bb * 2
             || ctx.eff_stack_bb <= 15
+            || ctx.eff_stack_bb > 25
             || ctx.profile.is_passive_station
         {
             return;
@@ -170,27 +169,35 @@ impl OpponentTracker {
         let Some(r_i) = first_action_idx(ctx.legal_actions, &[RAISE_MIN, RAISE_THIRD_POT]) else {
             return;
         };
-        /* Only intervene when the raw strategy is overly passive or SB holds Tier <= 4 (or deep Tier 5/6 HU); leave strong blueprint raises untouched. */
+        /* Preserve converged v7_20b HU SB mixed equilibrium vs neutral/balanced opponents;
+         * intervene only for tight/passive/station exploits, BB limper ISOs, short-stack
+         * push/raises, or overly passive Tier 1-2 premiums. */
         let passive_mass = fold_idx.map_or(0.0, |i| probs[i]) + call_idx.map_or(0.0, |i| probs[i]);
+        let is_short_nash_sb = ctx.to_call > 0
+            && (10..=19).contains(&ctx.eff_stack_bb)
+            && ctx.bucket >= PreflopHand::TT
+            && nash_open_push_max_bb(ctx.bucket, ctx.active_opponents) >= ctx.eff_stack_bb;
+        let should_trigger = if ctx.to_call > 0 {
+            ctx.profile.is_tight_passive_bb
+                || ctx.profile.is_passive_station
+                || (pf_tier_now <= 2
+                    && (passive_mass > 0.55 || call_idx.is_some_and(|i| probs[i] > 0.05)))
+                || is_short_nash_sb
+        } else {
+            ctx.profile.is_frequent_sb_limper
+                || (self.sb_total_hands >= 4 && self.sb_limp_ratio() > 0.25)
+                || ctx.profile.is_passive_station
+        };
+        if !should_trigger {
+            return;
+        }
         let is_deep_hu_tier6_sb = ctx.active_opponents == 1
             && pf_tier_now == 6
             && ctx.eff_stack_bb > 15
             && (!ctx.profile.is_hyper_aggressor || ctx.is_passive_postflop_aggressor);
-        let force_sb_open_tier = ctx.to_call > 0
-            && (pf_tier_now <= 4
-                || (pf_tier_now == 5
-                    && ctx.eff_stack_bb > 15
-                    && !ctx.profile.is_extreme_shove_bot)
-                || is_deep_hu_tier6_sb);
-        if !(force_sb_open_tier
-            || passive_mass > 0.55
-            || ctx.profile.is_passive_station
-            || ctx.profile.is_tight_passive_bb)
-        {
-            return;
-        }
         reasons.insert(GuardId::PfButtonSteal);
-        if let Some(f_i) = fold_idx
+        if (pf_tier_now <= 4 || ctx.profile.is_tight_passive_bb || ctx.profile.is_passive_station)
+            && let Some(f_i) = fold_idx
             && probs[f_i] > 0.05
         {
             probs[r_i] += probs[f_i] * 0.85;

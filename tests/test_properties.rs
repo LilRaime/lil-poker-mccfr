@@ -299,6 +299,7 @@ fn prop_guard_pipeline_simplex_and_legality_invariants() {
             my_player: Some(rng.random_range(0..=1usize)),
             history: None,
             icm_bubble_factor: None,
+            from_preflop_6max: false,
         };
 
         let (chosen, trace) = tracker.select_action_traced(&req, &mut rng);

@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::{
     cfr::{
-        BubbleFactorRequest, GuardTuning, OpponentTracker, SubgameContext, compute_bubble_factor,
+        BubbleFactorRequest, GuardTuning, OpponentTracker, Preflop6MaxLine, SubgameContext,
+        compute_bubble_factor,
     },
     game::{
         config::{FOLD, NUM_ROUNDS, RAISE_MIN},
@@ -31,6 +32,8 @@ pub struct TurnContext {
     pub eff_chips: i32,
     pub history: [RoundHistory; NUM_ROUNDS],
     pub active_bet_blend: Option<ActionTranslationBlend>,
+    pub pf_6max_line: Preflop6MaxLine,
+    pub primary_opp_seat: Option<u8>,
 }
 
 /** Control-flow step emitted by `SessionController::process_server_event`. */
@@ -373,6 +376,13 @@ impl SessionController {
             self.round_tracker.estimated_my_chips
         };
 
+        let primary_opp_seat = self
+            .table_tracker
+            .seat_positions
+            .get(&snapshot.opp_name)
+            .copied()
+            .or(self.table_tracker.last_pf_aggressor_seat);
+
         ControllerStep::DecisionRequired(Box::new(TurnContext {
             snapshot,
             tracker,
@@ -383,6 +393,8 @@ impl SessionController {
             eff_chips,
             history: self.round_tracker.live_history,
             active_bet_blend: self.round_tracker.active_bet_blend,
+            pf_6max_line: self.table_tracker.pf_6max_line,
+            primary_opp_seat,
         }))
     }
 

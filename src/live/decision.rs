@@ -4,9 +4,9 @@ use super::protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, ma
 use super::state::board_len_to_round;
 use crate::{
     cfr::{
-        DecisionTrace, GuardId, GuardSet, MultiwayEquityRequest, OpponentTracker, PolicyRequest,
-        ShortStackRequest, StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest,
-        SubgameSolver,
+        DecisionTrace, GuardId, GuardSet, MultiwayEquityRequest, OpponentTracker, PF6_ALL_IN,
+        Pf6ActionMapRequest, PolicyRequest, Preflop6MaxLine, Preflop6MaxModel, ShortStackRequest,
+        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
         abstraction::{
             BUCKET_FLUSH_MIN, BoardFlushTexture, detect_board_texture, postflop_equity_bucket,
             preflop_bucket, preflop_strength_tier,
@@ -38,6 +38,8 @@ pub struct LiveDecisionRequest<'a> {
     pub contributions: [i32; 2],
     pub raises_this_round: u8,
     pub active_opponents: usize,
+    /** Total non-eliminated players seated at the table (`0` defaults to `active_opponents + 1`). */
+    pub table_players: usize,
     pub big_blind: i32,
     pub my_chips: i32,
     pub opp_chips: Option<i32>,
@@ -49,6 +51,9 @@ pub struct LiveDecisionRequest<'a> {
     pub solver: Option<&'a SubgameSolver>,
     pub active_opp_trackers: &'a [&'a OpponentTracker],
     pub icm_bubble_factor: Option<f64>,
+    pub preflop_6max: Option<&'a Preflop6MaxModel>,
+    pub preflop_6max_line: Option<Preflop6MaxLine>,
+    pub primary_opp_seat: Option<u8>,
 }
 
 impl Default for LiveDecisionRequest<'_> {
@@ -68,6 +73,7 @@ impl Default for LiveDecisionRequest<'_> {
             contributions: [SMALL_BLIND, BIG_BLIND],
             raises_this_round: 0,
             active_opponents: 1,
+            table_players: 0,
             big_blind: BIG_BLIND,
             my_chips: 0,
             opp_chips: None,
@@ -79,6 +85,9 @@ impl Default for LiveDecisionRequest<'_> {
             solver: None,
             active_opp_trackers: &[],
             icm_bubble_factor: None,
+            preflop_6max: None,
+            preflop_6max_line: None,
+            primary_opp_seat: None,
         }
     }
 }
@@ -116,6 +125,11 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         BIG_BLIND
     };
     let active_opponents = req.active_opponents.max(1);
+    let table_players = if req.table_players > 0 {
+        req.table_players
+    } else {
+        active_opponents + 1
+    };
     let (to_call, pot) = normalize_uncallable_bet(req.to_call, req.pot, req.my_chips);
     let has_uncallable_overbet = req.my_chips > 0 && req.to_call > req.my_chips;
     let round = board_len_to_round(req.board.len());
@@ -127,6 +141,10 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         postflop_equity_bucket(&req.hole, req.board)
     };
     let eff_chips = effective_remaining_chips(req.my_chips, req.opp_chips, to_call);
+    let has_pf6 = round == ROUND_PREFLOP
+        && table_players >= 3
+        && req.preflop_6max.is_some_and(|m| !m.is_empty())
+        && req.seat_position.is_some();
     let state = LiveDecisionState {
         hole: &req.hole,
         board: req.board,
@@ -144,6 +162,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         my_bet: req.my_bet,
         seat_position: req.seat_position,
         active_opponents,
+        table_players,
         my_player: req.my_player,
         history: &req.history,
         active_bet_blend: req.active_bet_blend,
@@ -154,11 +173,11 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
     if let Some(early) = try_extreme_pot_commit_rescue(&state) {
         return early;
     }
-    if let Some(short_res) = try_short_stack_nash_decision(&state, tracker) {
+    if let Some(short_res) = try_short_stack_nash_decision(&state, tracker, has_pf6) {
         return short_res;
     }
 
-    let (raw_probs, use_subgame) = resolve_raw_strategy_probs(
+    let (raw_probs, use_subgame, used_preflop_6max) = resolve_raw_strategy_probs(
         &state,
         tracker,
         LiveSubgameParams {
@@ -170,7 +189,11 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             solver: req.solver,
             solver_ctx,
             active_opp_trackers: req.active_opp_trackers,
+            preflop_6max: req.preflop_6max,
+            preflop_6max_line: req.preflop_6max_line,
+            primary_opp_seat: req.primary_opp_seat,
         },
+        has_pf6,
     );
 
     let (chosen_u8, trace) = tracker.select_action_traced(
@@ -189,6 +212,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             my_chips: state.eff_chips,
             opp_chips: None,
             from_subgame: use_subgame,
+            from_preflop_6max: used_preflop_6max,
             my_player: Some(state.my_player),
             history: Some(state.history),
             icm_bubble_factor: state.icm_bubble_factor,
@@ -234,6 +258,7 @@ struct LiveDecisionState<'a> {
     my_bet: i32,
     seat_position: Option<u8>,
     active_opponents: usize,
+    table_players: usize,
     my_player: usize,
     history: &'a [RoundHistory; 4],
     active_bet_blend: Option<ActionTranslationBlend>,
@@ -250,6 +275,9 @@ struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
     solver: Option<&'a SubgameSolver>,
     solver_ctx: Option<&'a mut SubgameContext>,
     active_opp_trackers: &'a [&'a OpponentTracker],
+    preflop_6max: Option<&'a Preflop6MaxModel>,
+    preflop_6max_line: Option<Preflop6MaxLine>,
+    primary_opp_seat: Option<u8>,
 }
 
 fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32) {
@@ -354,9 +382,11 @@ fn posted_bet(s: &LiveDecisionState<'_>) -> i32 {
 fn try_short_stack_nash_decision(
     s: &LiveDecisionState<'_>,
     tracker: &OpponentTracker,
+    has_pf6: bool,
 ) -> Option<(String, i32, DecisionTrace)> {
-    /* Short-Stack Nash Push/Fold Engine: <= 12 BB effective stack on preflop */
-    if s.round != ROUND_PREFLOP || s.eff_chips <= 0 || s.eff_chips > s.bb * 12 {
+    /* Short-Stack Nash Push/Fold Engine: <= 12 BB (or <= 7 BB when standalone 6-max preflop covers 10+ BB). */
+    let max_nash_bb = if has_pf6 { 7 } else { 12 };
+    if s.round != ROUND_PREFLOP || s.eff_chips <= 0 || s.eff_chips > s.bb * max_nash_bb {
         return None;
     }
     let (short_act, reason) = tracker.select_short_stack_preflop_action(&ShortStackRequest {
@@ -509,7 +539,42 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     s: &LiveDecisionState<'_>,
     tracker: &OpponentTracker,
     sp: LiveSubgameParams<'_, S>,
-) -> ([f64; HOLDEM_NUM_ACTIONS], bool) {
+    has_pf6: bool,
+) -> ([f64; HOLDEM_NUM_ACTIONS], bool, bool) {
+    let eff_stack_bb = if s.eff_chips > 0 && s.bb > 0 {
+        (s.eff_chips / s.bb).max(1)
+    } else {
+        100
+    };
+
+    /* 0. Standalone 6-Max Preflop CFR Equilibrium Lookup */
+    if has_pf6
+        && let Some(pf6) = sp.preflop_6max
+        && let Some(seat) = s.seat_position
+    {
+        let mut line = sp.preflop_6max_line.unwrap_or_default();
+        if s.to_call > 0
+            && s.to_call * 100 >= s.eff_chips.max(1) * 55
+            && s.to_call >= s.bb * 10
+            && let Some(r_idx) = line.last_raiser_index()
+        {
+            line.set_action(r_idx, PF6_ALL_IN);
+        }
+        if let Some(probs4) = pf6.lookup_interpolated(eff_stack_bb, seat, s.bucket, &line) {
+            let mapped = Preflop6MaxModel::map_probs_to_holdem_actions(&Pf6ActionMapRequest {
+                probs4,
+                seat,
+                line: &line,
+                to_call: s.to_call,
+                current_bet: s.current_bet,
+                bb: s.bb,
+                eff_chips: s.eff_chips,
+                hand_169: s.bucket,
+            });
+            return (mapped, false, true);
+        }
+    }
+
     /* 1. Real-time Subgame Search (Turn & River, or SRP/3-bet Flop pots >= 4 BB) */
     let flop_trigger_pot = (s.bb * SUBGAME_FLOP_TRIGGER_BB).max(1);
     let use_subgame = sp.subgame_search
@@ -533,7 +598,7 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
         };
         let default_solver = SubgameSolver::default();
         let active_solver = sp.solver.unwrap_or(&default_solver);
-        let req = SubgameRequest {
+        let mut req = SubgameRequest {
             hole: *s.hole,
             board: s.board,
             round: s.round,
@@ -543,14 +608,20 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
             ..Default::default()
         }
         .with_tracker(tracker);
+        if s.table_players >= 3
+            && let (Some(pf6), Some(line)) = (sp.preflop_6max, sp.preflop_6max_line)
+            && !line.is_empty()
+        {
+            req.opp_preflop_priors = sp
+                .primary_opp_seat
+                .and_then(|os| pf6.compute_seat_reach_priors(eff_stack_bb, os, &line));
+            req.hero_preflop_priors = s
+                .seat_position
+                .and_then(|hs| pf6.compute_seat_reach_priors(eff_stack_bb, hs, &line));
+        }
         active_solver.solve_with_source_arr(&req, s.history, Some(sp.strategy_map), sp.solver_ctx)
     } else {
         /* 2. Abstract Strategy Model Lookup (single-model multi-stack & pseudo-harmonic interpolation aware) */
-        let eff_stack_bb = if s.eff_chips > 0 && s.bb > 0 {
-            s.eff_chips / s.bb
-        } else {
-            100
-        };
         let bp_probs =
             if let Some(p) = lookup_blueprint_interpolated(s, sp.strategy_map, eff_stack_bb) {
                 p
@@ -571,7 +642,7 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
                 }
             };
 
-        /* 3. Multi-Way (3..=6 players) Monte-Carlo Range-Equity & EV blend */
+        /* 3. Multi-Way: 3-player PCFR+ subgame (active_opponents == 2) or MC equity (4..=6 players) */
         if s.active_opponents >= 2
             && s.round >= ROUND_FLOP
             && (sp.subgame_search || !sp.active_opp_trackers.is_empty())
@@ -588,12 +659,16 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
                 opp_trackers: sp.active_opp_trackers,
                 icm_bubble_factor: s.icm_bubble_factor,
                 trials: 0,
+                seat_position: s.seat_position,
+                my_player: None,
             })
         {
+            let mw_w = if s.active_opponents == 2 { 0.68 } else { 0.55 };
+            let bp_w = 1.0 - mw_w;
             let mut blended = [0.0f64; HOLDEM_NUM_ACTIONS];
             let mut sum = 0.0f64;
             for i in 0..HOLDEM_NUM_ACTIONS {
-                let v = (0.55 * mw.action_probs[i] + 0.45 * bp_probs[i]).max(0.0);
+                let v = (mw_w * mw.action_probs[i] + bp_w * bp_probs[i]).max(0.0);
                 blended[i] = v;
                 sum += v;
             }
@@ -610,7 +685,7 @@ fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
             bp_probs
         }
     };
-    (raw_probs, use_subgame)
+    (raw_probs, use_subgame, false)
 }
 
 fn has_wet_suits(board: &[Card]) -> bool {

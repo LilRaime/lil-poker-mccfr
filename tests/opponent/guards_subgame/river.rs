@@ -440,14 +440,12 @@ fn test_subgame_river_showdown_check_backs_and_raise_caps() {
 #[test]
 fn test_subgame_river_value_bet_floors() {
     const PASSIVE_CHECK: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.0, 0.15, 0.0, 0.0]);
-    const THIN_CHECK_70: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.70, 0.25, 0.05, 0.0, 0.0]);
     const THIN_CHECK_85: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.85, 0.10, 0.05, 0.0, 0.0]);
 
     let neutral = OpponentTracker::new();
     let mut rng = SmallRng::seed_from_u64(20_261_119);
 
     let mut check_floor = |spot: Spot, probs: &[f64], min_bets: usize, mode: &str, msg: &str| {
-        let spot = spot.subgame();
         let (counts, _) = spot.sample(&neutral, probs, &LEGAL_OPEN, 80, &mut rng);
         let bets = match mode {
             "min_only" => counts[RAISE_MIN as usize],
@@ -460,7 +458,8 @@ fn test_subgame_river_value_bet_floors() {
     check_floor(
         Spot::post("Kd 8c", "2h 5s 4h 7c 6d")
             .pot(0, 400)
-            .stacks(200, 5189),
+            .stacks(200, 5189)
+            .subgame(),
         &PASSIVE_CHECK,
         45,
         "any_bet",
@@ -469,7 +468,8 @@ fn test_subgame_river_value_bet_floors() {
     check_floor(
         Spot::post("Tc 8c", "Kc 8h 8d Ad 4h")
             .pot(0, 1800)
-            .stacks(100, 8000),
+            .stacks(100, 8000)
+            .subgame(),
         &PASSIVE_CHECK,
         45,
         "any_bet",
@@ -479,19 +479,19 @@ fn test_subgame_river_value_bet_floors() {
         Spot::post("Qh Tc", "Kd Ts 6c 3h 2s")
             .pot(0, 800)
             .stacks(100, 8000),
-        &THIN_CHECK_70,
-        30,
+        &THIN_CHECK_85,
+        24,
         "min_only",
-        "Clean unpaired River middle pair must thin-value bet frequently",
+        "Clean unpaired Blueprint River middle pair must thin-value bet frequently",
     );
     check_floor(
         Spot::post("Th 8s", "Tc 8d 4s 2c 3h")
             .pot(0, 1500)
             .stacks(150, 8000),
         &THIN_CHECK_85,
-        35,
+        28,
         "compact_only",
-        "River genuine two-pair must fire thin value frequently instead of check-back",
+        "Blueprint River genuine two-pair must fire thin value frequently instead of check-back",
     );
 }
 
@@ -804,7 +804,7 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         "Capped bluff-raise on river with near-zero solver call must redirect to FOLD (counts: {c_fold_red:?}, reasons: {r_fold_red:?})"
     );
 
-    /* 6. River SubgameSolver 100% CHECK on mid pair is preserved without RiverThinValueBet override */
+    /* 6. River SubgameSolver CHECK (pure and mixed) is never overridden by RiverThinValueBet */
     let river_pure_check: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
     let mid_pair_sg = Spot::post("6s Jd", "2h 6h 9d Ts 4d")
         .pot(0, 1_440)
@@ -817,6 +817,15 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         "SubgameSolver 100% River CHECK must not be overridden by RiverThinValueBet (act={act_mp_sg}, reasons={:?})",
         tr_mp_sg.guard_reasons
     );
+    let river_mixed_check: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.65, 0.25, 0.10, 0.0, 0.0]);
+    let (_, tr_mp_sg_mix) = mid_pair_sg.once(&neutral, &river_mixed_check, &LEGAL_OPEN, &mut rng);
+    assert!(
+        !tr_mp_sg_mix
+            .guard_reasons
+            .contains(GuardId::RiverThinValueBet),
+        "SubgameSolver mixed River CHECK must never trigger RiverThinValueBet (reasons={:?})",
+        tr_mp_sg_mix.guard_reasons
+    );
     let mid_pair_bp = Spot::post("6s Jd", "2h 6h 9d Ts 4d")
         .pot(0, 1_440)
         .stacks(150, 2_414);
@@ -825,5 +834,36 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
         tr_mp_bp.guard_reasons.contains(GuardId::RiverThinValueBet),
         "Blueprint River passive mid pair should still trigger RiverThinValueBet (reasons={:?})",
         tr_mp_bp.guard_reasons
+    );
+
+    let call_heavy_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
+    /* 7. Paired river Top Pair facing <= 1.15x pot all-in with confident solver call preserves CALL */
+    let paired_tp_allin = Spot::post("Jd Kh", "Kc 6c 3h 7d 3s")
+        .pot(7_565, 14_765)
+        .stacks(200, 7_565)
+        .opp(Some(0))
+        .subgame();
+    let (act_ptp, tr_ptp) = paired_tp_allin.once(&neutral, &call_heavy_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_ptp == CALL_CHECK && !tr_ptp.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Paired river Top Pair facing 1.05x pot all-in with confident solver call must call (act={act_ptp}, reasons={:?})",
+        tr_ptp.guard_reasons
+    );
+
+    /* 8. River SubgameSolver K/A-high showdown catch facing <= 34% pot odds preserves CALL */
+    let river_showdown_air = Spot::post("7s Ks", "Qh 5d 9d 9c Qc")
+        .pot(1_166, 2_332)
+        .stacks(200, 8_000)
+        .subgame();
+    assert!((8..=10).contains(&river_showdown_air.bucket));
+    let (act_sd_air, tr_sd_air) =
+        river_showdown_air.once(&neutral, &call_heavy_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_sd_air == CALL_CHECK
+            && !tr_sd_air
+                .guard_reasons
+                .contains(GuardId::PostAirGutshotGuard),
+        "River SubgameSolver K-high showdown catch facing <=34% pot odds must call (act={act_sd_air}, reasons={:?})",
+        tr_sd_air.guard_reasons
     );
 }

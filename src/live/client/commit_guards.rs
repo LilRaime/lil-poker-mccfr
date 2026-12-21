@@ -3,8 +3,9 @@ use crate::{
     cfr::{
         DecisionTrace,
         abstraction::{
-            BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
-            detect_river_nut_blocker, postflop_equity_bucket,
+            BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
+            PostflopBucket, compute_board_summary, detect_river_nut_blocker,
+            postflop_equity_bucket,
         },
     },
     game::config::{ALL_IN, CALL_CHECK, FOLD},
@@ -118,9 +119,16 @@ fn apply_raise_commit_guard(
         return apply_postflop_air_risk_downgrade(snapshot, legal, eff_chips);
     }
 
-    /* Include top pair+ and flush/OESD+ draws (19..BUCKET_WEAK_PAIR_MIN), excluding weak gutshots (15..=18) */
-    let strong_postflop = b_idx >= BUCKET_TOP_PAIR_MIN
-        || (PostflopBucket::FLUSH_OESD_DRAW_MIN as usize..BUCKET_WEAK_PAIR_MIN).contains(&b_idx);
+    /* Include top pair+ and flush/OESD+ draws (19..BUCKET_WEAK_PAIR_MIN), excluding weak gutshots (15..=18)
+     * and bare one-pair hands without redraws on 3-flush/4-flush boards. */
+    let board_summary = compute_board_summary(&snapshot.board);
+    let bare_one_pair_on_flush_board = (board_summary.is_three_fl() || board_summary.is_four_fl())
+        && (BUCKET_WEAK_PAIR_MIN..BUCKET_TWO_PAIR_MIN).contains(&b_idx)
+        && !PostflopBucket::from_usize(b_idx).has_one_pair_redraw();
+    let strong_postflop = !bare_one_pair_on_flush_board
+        && (b_idx >= BUCKET_TOP_PAIR_MIN
+            || (PostflopBucket::FLUSH_OESD_DRAW_MIN as usize..BUCKET_WEAK_PAIR_MIN)
+                .contains(&b_idx));
     let commits_stack = remaining_behind * 4 <= new_pot
         || remaining_behind <= snapshot.big_blind * 3
         || (strong_postflop && remaining_behind * 2 <= new_pot);

@@ -147,7 +147,12 @@ pub(crate) fn run_blind_schedule_mode(
     );
 }
 
-pub(crate) fn run_multiway_mode(args: &Args, strategy_path: &str, hands: u64) {
+pub(crate) fn run_multiway_mode(
+    args: &Args,
+    strategy_path: &str,
+    hands: u64,
+    disabled_guards: GuardSet,
+) {
     let icm_payouts = match args.icm_payouts.as_deref() {
         Some(spec) => match parse_icm_payouts(spec) {
             Ok(v) => Some(v),
@@ -170,6 +175,9 @@ pub(crate) fn run_multiway_mode(args: &Args, strategy_path: &str, hands: u64) {
             seed: args.seed,
             stack_size: chips,
             icm_payouts: icm_payouts.as_deref(),
+            disabled_guards,
+            preflop_6max_path: args.preflop_6max.as_deref(),
+            disable_preflop_6max: args.no_preflop_6max,
         });
         rows.push((bb, wr));
     }

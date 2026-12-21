@@ -209,6 +209,7 @@ fn main() {
         opp_small_bet_bluff_rate: None,
         facing_bet_pot_ratio: None,
         eff_stack_bb: None,
+        preflop_prior_override: None,
     };
     let (reach_samples, reach_iters) = if cfg!(debug_assertions) {
         (4, 10)
@@ -273,6 +274,7 @@ fn main() {
         opp_pfr: Some(0.20),
         opp_aggression: Some(1.4),
         opp_profile: None,
+        ..Default::default()
     };
     bench_case("subgame_solver_river_200_iters", 10, 5, || {
         black_box(solver.solve_arr(black_box(&req), black_box(&history), Some(&mut ctx)));
@@ -312,6 +314,7 @@ fn main() {
         opp_pfr: None,
         opp_aggression: None,
         opp_profile: None,
+        ..Default::default()
     };
     bench_case(
         "subgame_solver_flop_srp",
@@ -353,6 +356,7 @@ fn main() {
         opp_pfr: None,
         opp_aggression: None,
         opp_profile: None,
+        ..Default::default()
     };
     bench_case(
         "subgame_solver_turn_2street",

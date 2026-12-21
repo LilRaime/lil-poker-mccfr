@@ -22,12 +22,39 @@ pub(super) fn compute_opp_prior_bias(
     opp_vpip: Option<f64>,
     opp_pfr: Option<f64>,
 ) -> Option<(f64, f64)> {
-    /* Lightweight node-locking bias (fold_mult, raise_mult) for Opponent child priors */
-    match (opp_vpip, opp_pfr) {
-        (Some(_v), Some(p)) if p > 0.45 => Some((0.75, 1.45)), /* Maniac: folds less, raises more */
-        (Some(v), Some(p)) if v > 0.68 && p < 0.22 => Some((0.65, 0.70)), /* Station: calls more */
-        (Some(v), _) if v < 0.25 => Some((1.40, 0.85)),        /* Nit/Rock: folds more */
-        _ => None,
+    /* Smooth continuous node-locking bias (fold_mult, raise_mult) anchored near GTO (0.46, 0.28). */
+    let mut fold_m = 1.0f64;
+    let mut raise_m = 1.0f64;
+    if let Some(v) = opp_vpip {
+        if v > 0.46 {
+            fold_m *= 1.0 - ((v - 0.46) / 0.34).clamp(0.0, 1.0) * 0.35;
+        } else if v < 0.40 {
+            let nit = ((0.40 - v) / 0.24).clamp(0.0, 1.0);
+            fold_m *= 1.0 + 0.42 * nit;
+            raise_m *= 1.0 - 0.15 * nit;
+        }
+    }
+    if let Some(p) = opp_pfr
+        && p > 0.32
+    {
+        let agg = ((p - 0.32) / 0.28).clamp(0.0, 1.0);
+        raise_m *= 1.0 + 0.48 * agg;
+        fold_m *= 1.0 - 0.22 * agg;
+    }
+    if let (Some(v), Some(p)) = (opp_vpip, opp_pfr)
+        && v > 0.56
+        && p < 0.26
+    {
+        let st = ((v - 0.56) / 0.20).clamp(0.0, 1.0) * ((0.26 - p) / 0.14).clamp(0.0, 1.0);
+        fold_m *= 1.0 - 0.20 * st;
+        raise_m *= 1.0 - 0.30 * st;
+    }
+    fold_m = fold_m.clamp(0.65, 1.45);
+    raise_m = raise_m.clamp(0.70, 1.48);
+    if (fold_m - 1.0).abs() < 0.02 && (raise_m - 1.0).abs() < 0.02 {
+        None
+    } else {
+        Some((fold_m, raise_m))
     }
 }
 
@@ -235,6 +262,7 @@ where
         opp_small_bet_bluff_rate: req.opp_profile.and_then(|p| p.small_bet_bluff_rate),
         facing_bet_pot_ratio,
         eff_stack_bb: Some(eff_stack_bb),
+        preflop_prior_override: req.opp_preflop_priors.as_ref(),
     };
     let opp_prior_storage = ctx
         .last_solved_posterior
@@ -255,6 +283,7 @@ where
         target_player: Some(req.my_player),
         active_player: Some(req.my_player),
         eff_stack_bb: Some(eff_stack_bb),
+        preflop_prior_override: req.hero_preflop_priors.as_ref(),
         ..Default::default()
     };
     let hero_prior_storage = ctx

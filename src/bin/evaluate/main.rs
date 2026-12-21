@@ -188,6 +188,14 @@ pub(crate) struct Args {
     /** Optional tournament ICM payout weights for `--opponent 6max` (e.g. `0.5,0.3,0.2`) */
     #[arg(long)]
     pub(crate) icm_payouts: Option<String>,
+
+    /** Optional path to standalone 6-max preflop model (`.cbin`) for `--opponent 6max` */
+    #[arg(long)]
+    pub(crate) preflop_6max: Option<String>,
+
+    /** Disable standalone 6-max preflop model (force HU blueprint + multiway guard for A/B) */
+    #[arg(long, default_value_t = false)]
+    pub(crate) no_preflop_6max: bool,
 }
 
 pub(crate) fn eval_stacks(args: &Args) -> Vec<u32> {
@@ -294,12 +302,14 @@ fn run_holdem_evaluation(args: Args) {
                 });
             }
             EvalTarget::Ablate => {
+                let chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
                 run_holdem_ablation_benchmark(
                     &strategy_path,
                     hands,
                     args.subgame,
                     args.exploit_factor,
                     args.seed,
+                    chips,
                 );
             }
             EvalTarget::Lbr => {
@@ -319,7 +329,7 @@ fn run_holdem_evaluation(args: Args) {
                 });
             }
             EvalTarget::Multiway => {
-                run_multiway_mode(&args, &strategy_path, hands);
+                run_multiway_mode(&args, &strategy_path, hands, disabled_guards);
             }
             EvalTarget::Gauntlet => {
                 run_gauntlet_mode(&args, &strategy_path, hands, disabled_guards, guard_tuning);

@@ -8,7 +8,7 @@ use super::helpers::{
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN,
-        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand,
         calculate_range_equity, preflop_strength_tier,
     },
     game::config::{ALL_IN, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
@@ -39,6 +39,14 @@ impl OpponentTracker {
             && ctx.pot_odds >= 0.34
             && (ctx.to_call * 5 >= ctx.my_chips * 2
                 || (ctx.my_chips - ctx.to_call) * 3 <= (ctx.pot + ctx.to_call) * 2);
+        let pre_pot = (ctx.pot - ctx.to_call).max(1);
+        let skip_non_allin_pf_tier3_4bet = ctx.round == ROUND_PREFLOP
+            && !ctx.is_allin_call
+            && ctx.can_raise
+            && ctx.to_call < ctx.eff_allin_threshold
+            && ctx.pot_odds < 0.36
+            && preflop_strength_tier(ctx.bucket) <= 3
+            && ctx.raw_fold_prob < 0.35;
         let is_shove_faced = ctx.pot_odds > 0.18
             && ((ctx.is_allin_call
                 && ctx.to_call >= ctx.bb * 5
@@ -51,17 +59,18 @@ impl OpponentTracker {
                 || (is_substantial_bet
                     && (ctx.to_call >= ctx.eff_allin_threshold
                         || (!ctx.can_raise && ctx.to_call >= ctx.bb * 5 && ctx.pot_odds >= 0.28)
-                        || (ctx.round == ROUND_PREFLOP
+                        || (!skip_non_allin_pf_tier3_4bet
+                            && ctx.round == ROUND_PREFLOP
                             && ctx.to_call >= ctx.bb * 10
                             && (ctx.my_chips == 0
                                 || ctx.to_call * 5 >= ctx.my_chips * 2
                                 || ctx.to_call >= ctx.bb * 20))
-                        || (ctx.round == ROUND_RIVER
-                            && ctx.to_call >= ctx.bb * 12
-                            && ctx.pot_odds >= 0.30)
-                        || (ctx.round == ROUND_TURN
-                            && ctx.to_call >= ctx.bb * 12
-                            && ctx.pot_odds >= 0.30)
+                        || (ctx.round >= ROUND_TURN
+                            && ctx.to_call >= ctx.bb * 15
+                            && ctx.pot_odds >= 0.30
+                            && (ctx.bucket < BUCKET_TOP_PAIR_MIN
+                                || ctx.to_call >= pre_pot * 2
+                                || ctx.raw_fold_prob >= 0.25))
                         || (ctx.round == ROUND_TURN
                             && ctx.is_three_flush
                             && ctx.is_paired_board
@@ -166,7 +175,11 @@ impl OpponentTracker {
             } else if ctx.active_opponents >= 2 {
                 !pf.is_aa_or_kk()
             } else {
-                !pf.is_premium_shove_call_hu()
+                let tier2_deep_hu_call = pf_tier <= 2
+                    && ctx.bucket != PreflopHand::NINES
+                    && ctx.pot_odds <= 0.42
+                    && ctx.raw_fold_prob < 0.25;
+                !pf.is_premium_shove_call_hu() && !tier2_deep_hu_call
             }
         } else if ctx.to_call >= ctx.eff_allin_threshold {
             if ctx.profile.is_extreme_shove_bot {
@@ -178,7 +191,11 @@ impl OpponentTracker {
                     pf_tier > 2
                 }
             } else if ctx.active_opponents == 1 {
-                pf_tier > 1 && !pf.is_jj_or_aqs()
+                let tier2_hu_defend = pf_tier == 2
+                    && ctx.bucket != PreflopHand::NINES
+                    && ctx.to_call <= ctx.bb * 34
+                    && ctx.raw_fold_prob < 0.35;
+                pf_tier > 1 && !pf.is_jj_or_aqs() && !tier2_hu_defend
             } else {
                 pf_tier > 1
             }
@@ -187,6 +204,11 @@ impl OpponentTracker {
                 || (ctx.profile.is_known_maniac
                     && ctx.active_opponents == 1
                     && extreme_shove_callable)
+                || (ctx.active_opponents == 1
+                    && pf_tier <= 3
+                    && ctx.pot_odds <= 0.36
+                    && ctx.raw_fold_prob < 0.35
+                    && !ctx.is_allin_call)
             {
                 false
             } else {

@@ -39,6 +39,8 @@ pub struct MultiwayEquityRequest<'a> {
     pub opp_trackers: &'a [&'a OpponentTracker],
     pub icm_bubble_factor: Option<f64>,
     pub trials: usize,
+    pub seat_position: Option<u8>,
+    pub my_player: Option<usize>,
 }
 
 impl Default for MultiwayEquityRequest<'_> {
@@ -58,6 +60,8 @@ impl Default for MultiwayEquityRequest<'_> {
             opp_trackers: &[],
             icm_bubble_factor: None,
             trials: DEFAULT_MULTIWAY_TRIALS,
+            seat_position: None,
+            my_player: None,
         }
     }
 }
@@ -72,11 +76,11 @@ pub struct MultiwayEvalResult {
 }
 
 #[inline(always)]
-fn card_bit(c: Card) -> u64 {
+pub(super) fn card_bit(c: Card) -> u64 {
     1u64 << ((c.suit as u32) * 13 + (c.rank as u32))
 }
 
-fn compute_multiway_seed(req: &MultiwayEquityRequest<'_>) -> u64 {
+pub(super) fn compute_multiway_seed(req: &MultiwayEquityRequest<'_>) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for &c in req.hole.iter().chain(req.board.iter()) {
         h ^= u64::from(c.rank as u8) << 4 | u64::from(c.suit as u8);
@@ -119,7 +123,7 @@ fn sample_unblocked_pair(
     None
 }
 
-fn opponent_base_fold_prob(tracker: Option<&OpponentTracker>, round: u8) -> f64 {
+pub(super) fn opponent_base_fold_prob(tracker: Option<&OpponentTracker>, round: u8) -> f64 {
     let raw = match (tracker, round) {
         (Some(t), ROUND_FLOP) => t.smoothed_flop_fold_to_cbet(),
         (Some(t), ROUND_TURN) => t.smoothed_turn_fold_to_cbet(),
@@ -129,9 +133,41 @@ fn opponent_base_fold_prob(tracker: Option<&OpponentTracker>, round: u8) -> f64 
     (raw * 0.85).clamp(0.08, 0.72)
 }
 
+pub(super) fn build_multiway_opp_dist(
+    req: &MultiwayEquityRequest<'_>,
+    rem_deck: &[Card],
+    board_len: usize,
+    opp_idx: usize,
+) -> OpponentReachDistribution {
+    let t_opt = req.opp_trackers.get(opp_idx).copied();
+    let (vpip, pfr) = t_opt.map_or((None, None), OpponentTracker::observed_subgame_vpip_pfr);
+    let agg = t_opt.and_then(OpponentTracker::subgame_bluff_multiplier);
+    let prof = t_opt.and_then(OpponentTracker::subgame_street_profile);
+    OpponentReachDistribution::build(
+        &ReachRequest {
+            remaining_deck: rem_deck,
+            board: &req.board[..board_len],
+            round: req.round,
+            target_player: None,
+            active_player: None,
+            opp_vpip: vpip,
+            opp_pfr: pfr,
+            opp_aggression: agg,
+            opp_overbet_value_rate: prof.and_then(|p| p.overbet_value_rate),
+            opp_small_bet_bluff_rate: prof.and_then(|p| p.small_bet_bluff_rate),
+            facing_bet_pot_ratio: None,
+            eff_stack_bb: None,
+            preflop_prior_override: None,
+        },
+        req.history,
+    )
+}
+
 /**
- * Evaluates a multi-way postflop spot (`active_opponents >= 2`) via deterministic blocker-safe
- * Monte-Carlo range rollouts, geometric multi-opponent fold equity, and ICM risk adjustment.
+ * Evaluates a multi-way postflop spot (`active_opponents >= 2`):
+ * dispatches 3-way pots (`active_opponents == 2`) to the compact deterministic
+ * 3-player PCFR+ subgame solver, falling back to blocker-safe Monte-Carlo for
+ * 4-to-6-way pots.
  */
 pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<MultiwayEvalResult> {
     if req.active_opponents < 2
@@ -140,6 +176,12 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
         || req.legal_actions.is_empty()
     {
         return None;
+    }
+
+    if req.active_opponents == 2
+        && let Some(cfr_res) = super::multiway_cfr::solve_3way_postflop_cfr(req)
+    {
+        return Some(cfr_res);
     }
 
     let k = req.active_opponents.clamp(2, MAX_ACTIVE_OPPS);
@@ -160,30 +202,7 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
     }
 
     let opp_dists: Vec<OpponentReachDistribution> = (0..k)
-        .map(|j| {
-            let t_opt = req.opp_trackers.get(j).copied();
-            let (vpip, pfr) =
-                t_opt.map_or((None, None), OpponentTracker::observed_subgame_vpip_pfr);
-            let agg = t_opt.and_then(OpponentTracker::subgame_bluff_multiplier);
-            let prof = t_opt.and_then(OpponentTracker::subgame_street_profile);
-            OpponentReachDistribution::build(
-                &ReachRequest {
-                    remaining_deck: &rem_deck,
-                    board: &req.board[..board_len],
-                    round: req.round,
-                    target_player: None,
-                    active_player: None,
-                    opp_vpip: vpip,
-                    opp_pfr: pfr,
-                    opp_aggression: agg,
-                    opp_overbet_value_rate: prof.and_then(|p| p.overbet_value_rate),
-                    opp_small_bet_bluff_rate: prof.and_then(|p| p.small_bet_bluff_rate),
-                    facing_bet_pot_ratio: None,
-                    eff_stack_bb: None,
-                },
-                req.history,
-            )
-        })
+        .map(|j| build_multiway_opp_dist(req, &rem_deck, board_len, j))
         .collect();
 
     let trials = if req.trials == 0 {

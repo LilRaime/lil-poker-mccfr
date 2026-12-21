@@ -12,7 +12,7 @@ use crate::{
         fallback::RefStrategyMap,
     },
     game::{
-        config::{CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
+        config::{CALL_CHECK, NUM_PREFLOP_BUCKETS, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
         holdem::{Card, Rank, Suit},
     },
 };
@@ -27,13 +27,21 @@ use preflop::{precompute_preflop_prior_table, style_width_multiplier};
 
 pub const NUM_HOLE_COMBOS: usize = 1326;
 
+/** Canonical bijective index (`0..1326`) for an unordered pair of 0..51 card IDs. */
+#[inline(always)]
+pub fn combo_index_from_ids(id0: u8, id1: u8) -> usize {
+    let i0 = id0 as usize;
+    let i1 = id1 as usize;
+    let (a, b) = if i0 < i1 { (i0, i1) } else { (i1, i0) };
+    a * (103 - a) / 2 + (b - a - 1)
+}
+
 /** Canonical bijective index (`0..1326`) for an unordered two-card hole hand. */
 #[inline(always)]
 pub fn combo_index(c0: Card, c1: Card) -> usize {
-    let id0 = (c0.rank as usize) * 4 + (c0.suit as usize);
-    let id1 = (c1.rank as usize) * 4 + (c1.suit as usize);
-    let (a, b) = if id0 < id1 { (id0, id1) } else { (id1, id0) };
-    a * (103 - a) / 2 + (b - a - 1)
+    let id0 = (c0.rank as u8) * 4 + (c0.suit as u8);
+    let id1 = (c1.rank as u8) * 4 + (c1.suit as u8);
+    combo_index_from_ids(id0, id1)
 }
 
 /** Persistent posterior combo distribution from an earlier street within the same hand. */
@@ -47,12 +55,27 @@ pub struct CachedStreetReach {
     pub weights: Box<[f64; NUM_HOLE_COMBOS]>,
 }
 
+/** Persistent opponent counterfactual values (in chips, `f64::NAN` if unmapped) from an earlier street. */
+#[derive(Debug, Clone)]
+pub struct CachedStreetCfv {
+    pub round: u8,
+    pub target_player: usize,
+    pub board_prefix: [Card; 5],
+    pub board_len: usize,
+    pub transition_pot: i32,
+    pub transition_stack: i32,
+    pub cfvs: Box<[f64; NUM_HOLE_COMBOS]>,
+}
+
 #[derive(Debug, Clone)]
 pub struct StreetActionPosterior {
     pub suffix: [u8; 4],
     pub suffix_len: u8,
     pub hero_mults: Vec<f64>,
     pub opp_mults: Vec<f64>,
+    pub opp_cfvs: Vec<f64>,
+    pub transition_pot: i32,
+    pub transition_stack: i32,
 }
 
 /** Exact solved current-street bucket posteriors cached for cross-street Flop -> Turn -> River projection. */
@@ -146,6 +169,68 @@ impl SolvedStreetPosterior {
             weights,
         })
     }
+
+    /**
+     * Projects exact solved prior-street opponent counterfactual values onto the next
+     * street's 1326-combo table for continual re-solving safe gadget initialization.
+     */
+    pub fn project_opp_cfv_for_next_street<H: crate::cfr::abstraction::HistoryActions + ?Sized>(
+        &self,
+        req: &ReachRequest<'_>,
+        history: &H,
+        cur_pot: i32,
+        cur_stack: i32,
+    ) -> Option<CachedStreetCfv> {
+        let target_player = req.target_player?;
+        if target_player != 1 - self.my_player
+            || req.round <= self.round
+            || self.board_len < 3
+            || req.board.len() < self.board_len
+            || req.board[..self.board_len] != self.board_prefix[..self.board_len]
+        {
+            return None;
+        }
+        let prev_acts = history.actions_in_round((self.round - 1) as usize);
+        if prev_acts.len() <= self.root_actions_len {
+            return None;
+        }
+        let suffix = &prev_acts[self.root_actions_len..];
+        let matched = self.paths.iter().find(|p| {
+            let n = p.suffix_len as usize;
+            p.suffix[..n] == *suffix
+        })?;
+        if matched.opp_cfvs.is_empty() || matched.transition_pot <= 0 {
+            return None;
+        }
+        let pot_diff = (cur_pot - matched.transition_pot).abs() as f64;
+        if pot_diff > (matched.transition_pot as f64) * 0.35 {
+            return None;
+        }
+        let stack_diff = (cur_stack - matched.transition_stack).abs() as f64;
+        if stack_diff > (matched.transition_stack.max(1) as f64) * 0.25 {
+            return None;
+        }
+
+        let scale = cur_pot as f64 / matched.transition_pot as f64;
+        let mut cfvs = Box::new([f64::NAN; NUM_HOLE_COMBOS]);
+        let mut any_valid = false;
+        for idx in 0..NUM_HOLE_COMBOS {
+            let b = self.opp_combo_bucket[idx] as usize;
+            if b < matched.opp_cfvs.len() && matched.opp_cfvs[b].is_finite() {
+                cfvs[idx] = matched.opp_cfvs[b] * scale;
+                any_valid = true;
+            }
+        }
+        any_valid.then_some(CachedStreetCfv {
+            round: self.round,
+            target_player,
+            board_prefix: self.board_prefix,
+            board_len: self.board_len,
+            transition_pot: matched.transition_pot,
+            transition_stack: matched.transition_stack,
+            cfvs,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +247,7 @@ pub struct ReachRequest<'a> {
     pub opp_small_bet_bluff_rate: Option<f64>,
     pub facing_bet_pot_ratio: Option<f64>,
     pub eff_stack_bb: Option<i32>,
+    pub preflop_prior_override: Option<&'a [f64; NUM_PREFLOP_BUCKETS]>,
 }
 
 impl Default for ReachRequest<'_> {
@@ -179,6 +265,7 @@ impl Default for ReachRequest<'_> {
             opp_small_bet_bluff_rate: None,
             facing_bet_pot_ratio: None,
             eff_stack_bb: None,
+            preflop_prior_override: None,
         }
     }
 }
@@ -459,7 +546,11 @@ impl OpponentReachDistribution {
         let mut weights = Vec::with_capacity(num_combos);
         let extracted = extract_reach_context(req, history);
         let ctx = &extracted.ctx;
-        let pf_priors = precompute_preflop_prior_table(strategy_source, req.target_player, ctx);
+        let pf_priors = if let Some(override_priors) = req.preflop_prior_override {
+            *override_priors
+        } else {
+            precompute_preflop_prior_table(strategy_source, req.target_player, ctx)
+        };
 
         let flop_active = req.board.len() >= 3 && (req.round >= ROUND_TURN || ctx.has_flop_actions);
         let turn_active =

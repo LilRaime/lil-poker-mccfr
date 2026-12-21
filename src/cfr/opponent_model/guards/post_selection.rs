@@ -4,13 +4,12 @@ use super::super::tracker::OpponentTracker;
 use super::guard_id::{GuardId, GuardSet};
 use crate::{
     cfr::abstraction::{
-        BUCKET_OVERPAIR_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN,
-        BUCKET_WEAK_PAIR_MIN, PostflopBucket, preflop_strength_tier,
+        BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, PostflopBucket,
+        preflop_strength_tier,
     },
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, RAISE_THIRD_POT, ROUND_FLOP, ROUND_PREFLOP,
-            ROUND_RIVER, ROUND_TURN,
+            ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN,
         },
         holdem::RoundHistory,
     },
@@ -125,89 +124,21 @@ impl OpponentTracker {
         } else {
             PostflopBucket::from_usize(req.bucket)
         };
-        let low_spr_pot_cap =
-            (f64::from(req.pot) * (self.guard_tuning.low_spr_bluff_suppress_ratio / 0.325)) as i32;
-        if req.round >= ROUND_FLOP && eff_chips > 0 {
-            let is_four_board_pair = req.round >= ROUND_TURN
-                && matches!(
-                    req.bucket,
-                    BUCKET_WEAK_PAIR_MIN
-                        | BUCKET_TOP_PAIR_MIN
-                        | BUCKET_OVERPAIR_MIN
-                        | BUCKET_TWO_PAIR_MIN
-                );
-            let is_bloated_flop_weak = req.round == ROUND_FLOP
-                && ((pb.is_air_or_weak_draw()
-                    && (eff_chips <= low_spr_pot_cap || req.pot >= bb * 8))
-                    || (pb.in_range(
-                        BUCKET_WEAK_PAIR_MIN as u8,
-                        PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX,
-                    ) && req.pot >= bb * 10));
-            let is_sticky_or_station = self.tactical_profile().is_sticky_caller;
-            let allow_hu_3bet_overcard_cbet = req.round == ROUND_FLOP
-                && req.active_opponents == 1
-                && !is_sticky_or_station
-                && eff_chips > req.pot
-                && req.pot >= bb * 8
-                && ((pb.as_u8() >= PostflopBucket::STRONG_OVERCARDS_MIN
-                    && pb.is_air_or_weak_draw())
-                    || pb.in_range(34, PostflopBucket::DRY_MID_OR_UNDERPAIR_MAX))
-                && *chosen <= RAISE_THIRD_POT;
-            let hero_was_hu_3bettor = req.active_opponents == 1
-                && req.round == ROUND_FLOP
-                && req.to_call == 0
-                && req.pot >= bb * 10
-                && eff_chips > req.pot
-                && req.history.map_or(req.pot >= bb * 12, |hist| {
-                    let Some(my_player) = req.my_player else {
-                        return req.pot >= bb * 12;
-                    };
-                    let pf_hist = hist[0].as_slice();
-                    let pf_raises = pf_hist.iter().filter(|&&a| a >= RAISE_MIN).count();
-                    let hero_last_raiser = pf_hist
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find(|&(_, &a)| a >= RAISE_MIN)
-                        .is_some_and(|(idx, _)| (idx % 2) == my_player);
-                    pf_raises >= 2 && hero_last_raiser
-                });
-            let allow_hu_3bet_cbet =
-                !is_sticky_or_station && (allow_hu_3bet_overcard_cbet || hero_was_hu_3bettor);
-            if req.to_call == 0
-                && *chosen >= RAISE_MIN
-                && req.legal_actions.contains(&CALL_CHECK)
-                && !reasons.contains(GuardId::RiverNutBlockerBluff)
-                && self.is_guard_enabled(GuardId::LowSprBluffSuppress)
-                && (is_four_board_pair
-                    || is_bloated_flop_weak
-                    || (pb.is_high_card()
-                        && *chosen >= RAISE_THIRD_POT
-                        && (eff_chips <= low_spr_pot_cap || req.pot >= bb * 8)))
+        if req.round >= ROUND_FLOP
+            && eff_chips > 0
+            && req.to_call > bb
+            && (pb.is_air_or_weak_draw() || pb.is_crushed_pair())
+            && *chosen == CALL_CHECK
+            && req.legal_actions.contains(&FOLD)
+            && self.is_guard_enabled(GuardId::LowSprAirCallFold)
+        {
+            let remaining = eff_chips - req.to_call;
+            let new_pot = (req.pot + req.to_call).max(1);
+            if req.to_call * 6 > new_pot
+                && (remaining * 2 < new_pot || req.to_call * 10 >= eff_chips * 3)
             {
-                if allow_hu_3bet_cbet {
-                    if *chosen > RAISE_THIRD_POT && req.legal_actions.contains(&RAISE_THIRD_POT) {
-                        *chosen = RAISE_THIRD_POT;
-                        reasons.insert(GuardId::LowSprBluffSuppress);
-                    }
-                } else {
-                    *chosen = CALL_CHECK;
-                    reasons.insert(GuardId::LowSprBluffSuppress);
-                }
-            } else if req.to_call > bb
-                && (pb.is_air_or_weak_draw() || pb.is_crushed_pair())
-                && *chosen == CALL_CHECK
-                && req.legal_actions.contains(&FOLD)
-                && self.is_guard_enabled(GuardId::LowSprAirCallFold)
-            {
-                let remaining = eff_chips - req.to_call;
-                let new_pot = (req.pot + req.to_call).max(1);
-                if req.to_call * 6 > new_pot
-                    && (remaining * 2 < new_pot || req.to_call * 10 >= eff_chips * 3)
-                {
-                    *chosen = FOLD;
-                    reasons.insert(GuardId::LowSprAirCallFold);
-                }
+                *chosen = FOLD;
+                reasons.insert(GuardId::LowSprAirCallFold);
             }
         }
     }

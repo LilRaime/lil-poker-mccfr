@@ -10,7 +10,7 @@ use crate::{
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
-        RAISE_THIRD_POT, ROUND_RIVER, ROUND_TURN,
+        RAISE_THIRD_POT, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
     },
 };
 
@@ -256,6 +256,12 @@ pub(super) fn apply_overbet_allin_cap(
         && ctx.bucket < BUCKET_TWO_PAIR_MIN
         && rem_after_call >= ctx.bb * 25
         && rem_after_call > (pot_after_call * 3) / 2;
+    let is_monotone_flop_bare_one_pair_jam = ctx.round == ROUND_FLOP
+        && ctx.is_three_flush
+        && ctx.bucket < BUCKET_TWO_PAIR_MIN
+        && !ctx.post_bucket.has_one_pair_redraw()
+        && rem_after_call >= ctx.bb * 20
+        && rem_after_call * 10 > pot_after_call * 11;
     let is_river_one_pair_jam = ctx.round == ROUND_RIVER
         && ctx.to_call == 0
         && ctx.bucket < BUCKET_TWO_PAIR_MIN
@@ -266,6 +272,7 @@ pub(super) fn apply_overbet_allin_cap(
         && rem_after_call > pot_after_call;
     if !is_extreme_overbet
         && !is_deep_one_pair_jam
+        && !is_monotone_flop_bare_one_pair_jam
         && !is_river_one_pair_jam
         && !is_four_flush_non_nut_jam
     {

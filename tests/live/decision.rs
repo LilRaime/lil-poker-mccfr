@@ -10,8 +10,9 @@ use lil_poker_mccfr::{
         holdem::{ALL_IN, CALL_CHECK, Card, FOLD, NUM_ROUNDS, RAISE_MIN, RoundHistory},
     },
     live::{
-        ActionTranslationBlend, LiveDecisionRequest, decide_action, decide_action_traced,
-        decide_action_traced_with_rng, derive_legal_actions, parse_live_state,
+        ActionTranslationBlend, LiveDecisionRequest, LiveSnapshot, apply_live_commit_guards,
+        decide_action, decide_action_traced, decide_action_traced_with_rng, derive_legal_actions,
+        parse_live_state,
     },
 };
 use rand::{SeedableRng, rngs::SmallRng};
@@ -675,4 +676,58 @@ fn test_micro_stack_pot_commit_rescue_and_exact_my_bet_shove() {
             "Short-stack push raise total must equal my_chips + my_bet (12012), got {amt_push}"
         );
     }
+}
+
+#[test]
+fn test_live_commit_guard_monotone_flop_bare_pair_vs_redraw() {
+    let make_snap = |h: &str| LiveSnapshot {
+        hand_id: 1,
+        phase: "Flop".to_string(),
+        hole: hole(h),
+        board: board("Ac 7c Kc"),
+        legal_actions: legal_list(&["check", "bet", "raise", "all_in"]),
+        current_bet: 0,
+        my_bet: 0,
+        opp_bet: 0,
+        my_chips: 6_900,
+        opp_chips: Some(6_900),
+        pot: 6_000,
+        to_call: 0,
+        big_blind: 150,
+        small_blind: 75,
+        my_is_sb: false,
+        opp_is_sb: true,
+        my_player: 1,
+        active_opponents: 1,
+        table_players: 2,
+        seat_position: 5,
+        opp_name: String::new(),
+        action_seq_key: String::new(),
+        table_stacks: vec![6_900, 6_900],
+        hero_stack_idx: Some(1),
+        opp_stack_idx: Some(0),
+    };
+
+    /* Bare top pair (ThAh, b=42) betting 50% pot (3000) into 6000 with 6900 behind (rem=3900, new_pot=9000)
+     * must NOT escalate to all_in via strong_postflop on a monotone 3-flush flop. */
+    let mut trace_bare = DecisionTrace::default();
+    let res_bare = apply_live_commit_guards(
+        "bet".to_string(),
+        3_000,
+        &make_snap("Th Ah"),
+        6_900,
+        &mut trace_bare,
+    );
+    assert_eq!(res_bare, ("bet".to_string(), 3_000));
+
+    /* Top pair WITH flush redraw (AhQc, b=49) at identical SPR still escalates to all_in. */
+    let mut trace_redraw = DecisionTrace::default();
+    let res_redraw = apply_live_commit_guards(
+        "bet".to_string(),
+        3_000,
+        &make_snap("Ah Qc"),
+        6_900,
+        &mut trace_redraw,
+    );
+    assert_eq!(res_redraw, ("all_in".to_string(), 0));
 }

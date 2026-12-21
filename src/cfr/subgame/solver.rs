@@ -19,8 +19,9 @@ use crate::{
     game::{
         config::{
             BIG_BLIND, CALL_CHECK, DEFAULT_SUBGAME_ITERATIONS, HOLDEM_NUM_ACTIONS,
-            NUM_COMMUNITY_CARDS, NUM_ROUNDS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN, STACK_SIZE,
-            SUBGAME_BET_PRESSURE, SUBGAME_POT_LG, SUBGAME_POT_MD, SUBGAME_POT_SM, SUBGAME_POT_XS,
+            NUM_COMMUNITY_CARDS, NUM_PREFLOP_BUCKETS, NUM_ROUNDS, ROUND_FLOP, ROUND_RIVER,
+            ROUND_TURN, STACK_SIZE, SUBGAME_BET_PRESSURE, SUBGAME_POT_LG, SUBGAME_POT_MD,
+            SUBGAME_POT_SM, SUBGAME_POT_XS,
         },
         holdem::{Card, RoundHistory},
     },
@@ -45,6 +46,7 @@ pub(super) struct PreparedSubgameState {
     pub(super) board_only_deck: Vec<Card>,
     pub(super) reach_dist: OpponentReachDistribution,
     pub(super) hero_reach: OpponentReachDistribution,
+    pub(super) prior_opp_cfv: Option<super::reach::CachedStreetCfv>,
     pub(super) hist_rounds: [RoundHistory; NUM_ROUNDS],
     pub(super) blueprint_root_opt: Option<[f64; HOLDEM_NUM_ACTIONS]>,
     pub(super) eff_stack: i32,
@@ -95,6 +97,21 @@ pub struct OppStreetProfile {
     pub overbet_freq: Option<f64>,
     pub overbet_value_rate: Option<f64>,
     pub small_bet_bluff_rate: Option<f64>,
+}
+
+impl OppStreetProfile {
+    /** Returns `true` when any observed posterior deviates from its GTO prior by at least `0.03`. */
+    pub fn has_significant_deviation(self) -> bool {
+        let deviates =
+            |opt: Option<f64>, prior: f64| opt.is_some_and(|v| (v - prior).abs() >= 0.03);
+        deviates(self.flop_fold_to_cbet, 0.42)
+            || deviates(self.turn_fold_to_barrel, 0.40)
+            || deviates(self.river_fold_to_bet, 0.38)
+            || deviates(self.postflop_raise_rate, 0.22)
+            || deviates(self.overbet_freq, 0.12)
+            || deviates(self.overbet_value_rate, 0.55)
+            || deviates(self.small_bet_bluff_rate, 0.25)
+    }
 }
 
 /** Zero-overhead hasher for pre-hashed 64-bit FNV-1a infoset keys. */
@@ -182,6 +199,8 @@ pub struct SubgameRequest<'a> {
     pub opp_pfr: Option<f64>,
     pub opp_aggression: Option<f64>,
     pub opp_profile: Option<OppStreetProfile>,
+    pub opp_preflop_priors: Option<[f64; NUM_PREFLOP_BUCKETS]>,
+    pub hero_preflop_priors: Option<[f64; NUM_PREFLOP_BUCKETS]>,
 }
 
 impl Default for SubgameRequest<'_> {
@@ -197,6 +216,8 @@ impl Default for SubgameRequest<'_> {
             opp_pfr: None,
             opp_aggression: None,
             opp_profile: None,
+            opp_preflop_priors: None,
+            hero_preflop_priors: None,
         }
     }
 }
@@ -355,11 +376,24 @@ impl SubgameSolver {
             eff_stack,
             req.raises_this_round,
         );
+        let opp_cfv_req = super::reach::ReachRequest {
+            remaining_deck: &remaining_deck,
+            board: req.board,
+            round: req.round,
+            target_player: Some(1 - req.my_player),
+            active_player: Some(req.my_player),
+            ..Default::default()
+        };
+        let prior_opp_cfv = ctx
+            .last_solved_posterior
+            .as_ref()
+            .and_then(|p| p.project_opp_cfv_for_next_street(&opp_cfv_req, history, pot, eff_stack));
 
         Some(PreparedSubgameState {
             board_only_deck,
             reach_dist,
             hero_reach,
+            prior_opp_cfv,
             hist_rounds,
             blueprint_root_opt,
             eff_stack,
@@ -535,6 +569,7 @@ pub(super) fn try_solve_exact(
         threads: solver.threads.min(available_threads),
         safe_gadget: solver.safe_gadget,
         compute_root_evs,
+        prior_opp_cfv: prepared.prior_opp_cfv.as_ref(),
     };
     let iter_ctx = prepared.iter_ctx(req);
     if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {

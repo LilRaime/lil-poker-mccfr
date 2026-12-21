@@ -11,7 +11,10 @@ use super::fallback::{
 use super::transport::LiveEndpoints;
 use crate::{
     PokerResult,
-    cfr::{DecisionTrace, OpponentTracker, StrategyLookupIndex, SubgameContext, SubgameSolver},
+    cfr::{
+        DecisionTrace, OpponentTracker, Preflop6MaxModel, StrategyLookupIndex, SubgameContext,
+        SubgameSolver, preflop_6max::PF6_SEAT_NAMES,
+    },
     game::config::HOLDEM_NUM_ACTIONS,
     live::{
         ActPayload, LiveDecisionRequest, LiveSnapshot, WsServerEvent, decide_action_traced,
@@ -35,6 +38,7 @@ pub(super) struct LiveSession {
     pub(super) subgame_solver: Arc<SubgameSolver>,
     pub(super) strategy_index: Arc<StrategyLookupIndex>,
     pub(super) compact_strategy: Arc<CompactStrategy>,
+    pub(super) preflop_6max: Option<Arc<Preflop6MaxModel>>,
 }
 
 pub(super) fn game_log_env_enabled(default_val: bool) -> bool {
@@ -119,18 +123,26 @@ impl LiveSession {
 
         if self.game_log {
             let rp = format_raw_pct(&trace.raw_probs_bps);
-            let src = if trace.used_subgame { "subgame" } else { "bp" };
+            let src = if trace.used_subgame {
+                "subgame"
+            } else if trace.used_preflop_6max {
+                "pf6"
+            } else {
+                "bp"
+            };
             let (style, _) = turn.tracker.classify_style();
             let vpip_pct = turn.tracker.vpip_ratio() * 100.0;
             let pfr_pct = turn.tracker.pfr_ratio() * 100.0;
-            let pos_str = if turn.snapshot.active_opponents == 1 {
-                if turn.snapshot.my_player == 0 {
-                    "SB".to_string()
-                } else {
-                    "BB".to_string()
-                }
+            let pos_str = if turn.snapshot.table_players >= 3 {
+                PF6_SEAT_NAMES
+                    .get(turn.snapshot.seat_position as usize)
+                    .copied()
+                    .unwrap_or("?")
+                    .to_string()
+            } else if turn.snapshot.my_player == 0 {
+                "SB".to_string()
             } else {
-                format!("S{}", turn.snapshot.seat_position)
+                "BB".to_string()
             };
             let board_disp = if board_str.is_empty() {
                 "-"
@@ -222,6 +234,7 @@ impl LiveSession {
     ) -> PokerResult<(String, i32, DecisionTrace, Option<SubgameContext>)> {
         let strat_clone = Arc::clone(&self.compact_strategy);
         let index_clone = Arc::clone(&self.strategy_index);
+        let pf6_clone = self.preflop_6max.as_ref().map(Arc::clone);
         let solver_opt = params
             .subgame_search
             .then(|| Arc::clone(&self.subgame_solver));
@@ -236,6 +249,7 @@ impl LiveSession {
         let pot = turn.snapshot.pot;
         let my_player = turn.snapshot.my_player;
         let active_opponents = turn.snapshot.active_opponents;
+        let table_players = turn.snapshot.table_players;
         let big_blind = turn.snapshot.big_blind;
         let opp_chips = turn.snapshot.opp_chips;
         let current_bet_now = turn.snapshot.current_bet;
@@ -246,6 +260,8 @@ impl LiveSession {
         let eff_chips = turn.eff_chips;
         let active_opp_trackers_owned = turn.active_opp_trackers.clone();
         let icm_bubble_factor = turn.icm_bubble_factor;
+        let pf_6max_line = turn.pf_6max_line;
+        let primary_opp_seat = turn.primary_opp_seat;
         let mut ctx_opt = params
             .with_subgame_ctx
             .then(|| self.controller.take_subgame_ctx());
@@ -265,6 +281,7 @@ impl LiveSession {
                     contributions: engine_contributions,
                     raises_this_round,
                     active_opponents,
+                    table_players,
                     big_blind,
                     my_chips: eff_chips,
                     opp_chips,
@@ -276,6 +293,9 @@ impl LiveSession {
                     solver: solver_opt.as_deref(),
                     active_opp_trackers: &active_opp_refs,
                     icm_bubble_factor,
+                    preflop_6max: pf6_clone.as_deref(),
+                    preflop_6max_line: Some(pf_6max_line),
+                    primary_opp_seat,
                 },
                 &strat_clone,
                 &tracker_clone,

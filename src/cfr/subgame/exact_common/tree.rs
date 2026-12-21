@@ -563,7 +563,10 @@ pub(in crate::cfr::subgame) fn push_decision_node_tables(
         arena.regrets.reserve(total);
         arena.pred_regrets.reserve(total);
         arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
-        let has_lock = cfg.opp_prior_bias.is_some() || cfg.opp_profile.is_some();
+        let has_lock = cfg.opp_prior_bias.is_some()
+            || cfg
+                .opp_profile
+                .is_some_and(OppStreetProfile::has_significant_deviation);
         let lock_offset = if has_lock {
             let off = arena.opp_locks.len();
             arena.opp_locks.reserve(o_len);

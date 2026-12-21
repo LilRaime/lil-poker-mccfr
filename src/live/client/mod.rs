@@ -63,7 +63,9 @@ mod runtime {
     use super::transport::{LiveEndpoints, WsStream, connect_live_ws, next_ws_stream};
     use crate::{
         PokerResult,
-        cfr::{GuardTuning, SubgameSolver, opponent_model::DEFAULT_PROFILES_PATH},
+        cfr::{
+            GuardTuning, Preflop6MaxModel, SubgameSolver, opponent_model::DEFAULT_PROFILES_PATH,
+        },
     };
 
     const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -75,6 +77,7 @@ mod runtime {
         pub game_log: bool,
         pub guard_tuning: GuardTuning,
         pub icm_payouts: Option<Vec<f64>>,
+        pub preflop_6max_path: Option<String>,
     }
 
     impl Default for LiveBotOptions {
@@ -84,6 +87,7 @@ mod runtime {
                 game_log: true,
                 guard_tuning: GuardTuning::default(),
                 icm_payouts: None,
+                preflop_6max_path: None,
             }
         }
     }
@@ -108,6 +112,7 @@ mod runtime {
                 game_log: game_log_env_enabled(true),
                 guard_tuning,
                 icm_payouts: None,
+                preflop_6max_path: None,
             },
             shutdown,
         )
@@ -203,6 +208,7 @@ mod runtime {
             game_log,
             guard_tuning,
             icm_payouts,
+            preflop_6max_path,
         } = opts;
         tracing::info!(
             url = %url,
@@ -219,6 +225,19 @@ mod runtime {
             ram_mb = format_args!("{ram_mb:.1}"),
             "Compact blueprint loaded"
         );
+        let preflop_6max = match preflop_6max_path.as_deref() {
+            Some(p) => Preflop6MaxModel::load_if_exists(p),
+            None => Preflop6MaxModel::load_default(),
+        }
+        .map(Arc::new);
+        if let Some(ref pf6) = preflop_6max {
+            tracing::info!(
+                infosets = pf6.len(),
+                ram_mb = format_args!("{:.2}", pf6.ram_mb()),
+                stacks = ?pf6.stacks_bb(),
+                "6-max preflop equilibrium model loaded"
+            );
+        }
 
         let Some((jar, client, player_id, initial_ws)) = connect_live_ws(url, room, name).await?
         else {
@@ -235,6 +254,7 @@ mod runtime {
             subgame_solver: Arc::new(SubgameSolver::default()),
             strategy_index: Arc::new(strategy_index),
             compact_strategy: Arc::new(compact_strategy),
+            preflop_6max,
         };
 
         let mut current_ws = Some(initial_ws);

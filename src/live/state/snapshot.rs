@@ -31,6 +31,8 @@ pub struct LiveSnapshot {
     pub opp_is_sb: bool,
     pub my_player: usize,
     pub active_opponents: usize,
+    /** Total non-eliminated players seated at the table (including Hero). */
+    pub table_players: usize,
     /** 6-max positional index: `0=UTG`, `1=MP`, `2=CO`, `3=BTN`, `4=SB`, `5=BB` */
     pub seat_position: u8,
     pub opp_name: String,
@@ -278,6 +280,66 @@ fn position_from_ring_dist(dist_from_btn: usize, n: usize) -> u8 {
     }
 }
 
+/**
+ * Resolves canonical 6-max seat positions (`0=UTG, 1=MP, 2=CO, 3=BTN, 4=SB, 5=BB`)
+ * for all active/non-eliminated players at the table.
+ * Returns `(player_id_lowercase, profile_key, seat_pos)`.
+ */
+pub(crate) fn resolve_all_seat_positions(
+    state: &Value,
+    players: &[Value],
+    hero_id: &str,
+) -> Vec<(String, String, u8)> {
+    let dealer_seat = state
+        .get("dealer_seat")
+        .or_else(|| state.get("button_seat"))
+        .and_then(serde_json::Value::as_i64);
+    let mut seated: Vec<(i64, usize)> = players
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            extract_player_id(p).eq_ignore_ascii_case(hero_id)
+                || !is_player_eliminated(p, extract_player_chips(p), extract_player_bet(p))
+        })
+        .filter_map(|(idx, p)| p.get("seat").and_then(Value::as_i64).map(|s| (s, idx)))
+        .collect();
+    seated.sort_unstable_by_key(|&(s, _)| s);
+    let btn_pos = dealer_seat.and_then(|ds| seated.iter().position(|&(s, _)| s == ds));
+    let alive_len = seated.len();
+
+    let mut out = Vec::with_capacity(players.len());
+    let btn_idx_fallback = dealer_seat.and_then(|ds| {
+        players
+            .iter()
+            .position(|p| p.get("seat").and_then(serde_json::Value::as_i64) == Some(ds))
+    });
+    for (p_idx, p) in players.iter().enumerate() {
+        let p_id = extract_player_id(p);
+        let profile_key = extract_player_profile_key(p, p_id).to_string();
+        let (is_sb, is_bb) = extract_blind_flags(p);
+        let pos = if is_sb {
+            4
+        } else if is_bb {
+            5
+        } else if alive_len <= 2 {
+            3
+        } else if let (Some(bi), Some(mi)) =
+            (btn_pos, seated.iter().position(|&(_, idx)| idx == p_idx))
+        {
+            position_from_ring_dist((mi + alive_len - bi) % alive_len, alive_len)
+        } else if let Some(bi) = btn_idx_fallback
+            && !players.is_empty()
+        {
+            let n = players.len();
+            position_from_ring_dist((p_idx + n - bi) % n, n)
+        } else {
+            2
+        };
+        out.push((p_id.to_ascii_lowercase(), profile_key, pos));
+    }
+    out
+}
+
 fn resolve_seat_position(
     state: &Value,
     players: Option<&Vec<Value>>,
@@ -296,46 +358,11 @@ fn resolve_seat_position(
     let Some(arr) = players else {
         return 2;
     };
-    let dealer_seat = state
-        .get("dealer_seat")
-        .or_else(|| state.get("button_seat"))
-        .and_then(serde_json::Value::as_i64);
-    let mut seated: Vec<(i64, usize)> = arr
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| {
-            extract_player_id(p).eq_ignore_ascii_case(player_id)
-                || !is_player_eliminated(p, extract_player_chips(p), extract_player_bet(p))
-        })
-        .filter_map(|(idx, p)| p.get("seat").and_then(Value::as_i64).map(|s| (s, idx)))
-        .collect();
-    if seated.len() >= 2
-        && let Some(ds) = dealer_seat
-    {
-        seated.sort_unstable_by_key(|&(s, _)| s);
-        let my_pos = seated
-            .iter()
-            .position(|&(_, idx)| extract_player_id(&arr[idx]).eq_ignore_ascii_case(player_id));
-        let btn_pos = seated.iter().position(|&(s, _)| s == ds);
-        if let (Some(mi), Some(bi)) = (my_pos, btn_pos) {
-            let n = seated.len();
-            return position_from_ring_dist((mi + n - bi) % n, n);
-        }
-    }
-    let my_idx = arr
-        .iter()
-        .position(|p| extract_player_id(p).eq_ignore_ascii_case(player_id));
-    let btn_idx = dealer_seat.and_then(|ds| {
-        arr.iter()
-            .position(|p| p.get("seat").and_then(serde_json::Value::as_i64) == Some(ds))
-    });
-    match (my_idx, btn_idx) {
-        (Some(mi), Some(bi)) if !arr.is_empty() => {
-            let n = arr.len();
-            position_from_ring_dist((mi + n - bi) % n, n)
-        }
-        _ => 2, /* Default CO if seat metadata absent */
-    }
+    let hero_lc = player_id.to_ascii_lowercase();
+    resolve_all_seat_positions(state, arr, player_id)
+        .into_iter()
+        .find(|(id, _, _)| id == &hero_lc)
+        .map_or(2, |(_, _, pos)| pos)
 }
 
 fn resolve_hero_chips(state: &Value, parsed_chips: i32) -> i32 {
@@ -454,6 +481,7 @@ pub fn parse_live_state_with_hint(
         opp_is_sb: sum.opp_is_sb,
         my_player,
         active_opponents,
+        table_players: sum.alive_opps + 1,
         seat_position,
         opp_name: sum.opp_name,
         action_seq_key,
