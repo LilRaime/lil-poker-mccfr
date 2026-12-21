@@ -570,4 +570,54 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
         "Flop 12-out combo draw facing ~38% pot-odds shove must call (reasons={:?})",
         tr_combo.guard_reasons
     );
+
+    /* Clean flop subgame OESD semi-bluff raise (>=50% non-all-in raise) is preserved */
+    let oesd_raise_sg = probs6([0.10, 0.01, 0.77, 0.12, 0.0, 0.0]);
+    let flop_oesd_sb = Spot::post("7c 8s", "6s Tc 5h")
+        .pot(1_200, 2_000)
+        .stacks(100, 9_600)
+        .subgame();
+    let (c_oesd_sg, r_oesd_sg) =
+        flop_oesd_sb.sample(&neutral, &oesd_raise_sg, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_oesd_sg.contains(GuardId::FlopDrawOddsFold)
+            && !r_oesd_sg.contains(GuardId::PostPotControlCap)
+            && raises(&c_oesd_sg) >= 30,
+        "Clean flop subgame OESD semi-bluff raise must be preserved (counts={c_oesd_sg:?}, reasons={r_oesd_sg:?})"
+    );
+
+    /* Clean flop subgame overpair in large pot facing 1.5x overbet preserves jam */
+    let op_jam_sg = probs6([0.0, 0.10, 0.0, 0.0, 0.01, 0.89]);
+    let flop_aa_4bet = Spot::post("Ac Ad", "2h 4s Jh")
+        .pot(2_520, 4_200)
+        .stacks(100, 8_660)
+        .subgame();
+    let (c_aa, r_aa) = flop_aa_4bet.sample(&neutral, &op_jam_sg, &LEGAL_FULL, 40, &mut rng);
+    assert!(
+        !r_aa.contains(GuardId::PostPotControlCap) && c_aa[ALL_IN as usize] >= 30,
+        "Clean flop subgame overpair in 4-bet pot must preserve jam (counts={c_aa:?}, reasons={r_aa:?})"
+    );
+
+    /* Weak top pair vs confirmed maniac must not force FlopValueCheckRaise */
+    let mut maniac = OpponentTracker::new();
+    for _ in 0..16 {
+        maniac.record_action_street_detailed(RAISE_MIN, 1, false, 250, 150);
+        maniac.record_action_street_detailed(RAISE_HALF_POT, 2, false, 400, 500);
+        maniac.end_hand();
+    }
+    let weak_tp_maniac = Spot::post("Ac 6h", "5d Qh Ah")
+        .pot(470, 1_970)
+        .stacks(300, 9_865)
+        .subgame();
+    let (_, tr_wtp) = weak_tp_maniac.once(
+        &maniac,
+        &probs6([0.0, 0.78, 0.06, 0.15, 0.01, 0.0]),
+        &LEGAL_FULL,
+        &mut rng,
+    );
+    assert!(
+        !tr_wtp.guard_reasons.contains(GuardId::FlopValueCheckRaise),
+        "Weak top pair vs maniac must not force check-raise (reasons={:?})",
+        tr_wtp.guard_reasons
+    );
 }

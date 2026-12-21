@@ -1,6 +1,6 @@
 use crate::opponent::{
-    LEGAL_FULL, LEGAL_OPEN, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, PROBS_RERAISE_HEAVY, Spot, board,
-    hole, make_overbet_bluffer, make_ultra_nit, probs6,
+    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, PROBS_RERAISE_HEAVY,
+    Spot, board, hole, make_overbet_bluffer, make_ultra_nit, probs6,
 };
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
@@ -865,5 +865,92 @@ fn test_subgame_river_value_bets_low_spr_and_four_straight() {
                 .contains(GuardId::PostAirGutshotGuard),
         "River SubgameSolver K-high showdown catch facing <=34% pot odds must call (act={act_sd_air}, reasons={:?})",
         tr_sd_air.guard_reasons
+    );
+
+    /* 9. Trips-on-board weak under-boat (b=84) must not force POT_COMMIT_EARLY or POST_NUT_VALUE_FLOOR */
+    let trips_board_boat_shove = Spot::post("6h Qs", "Ad 6c 7c Ah As")
+        .pot(7_750, 12_250)
+        .stacks(100, 7_750)
+        .opp(Some(0))
+        .subgame();
+    assert_eq!(trips_board_boat_shove.bucket, 84);
+    let fold_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.95, 0.05, 0.0, 0.0, 0.0, 0.0]);
+    let (c_tb_fold, r_tb_fold) =
+        trips_board_boat_shove.sample(&neutral, &fold_95, &LEGAL_SHOVE, 40, &mut rng);
+    assert!(
+        c_tb_fold[FOLD as usize] >= 35
+            && !r_tb_fold.contains(GuardId::PotCommitEarly)
+            && !r_tb_fold.contains(GuardId::PotCommitTerminal),
+        "Trips-on-board under-boat must preserve subgame fold facing shove (counts={c_tb_fold:?}, reasons={r_tb_fold:?})"
+    );
+    let trips_board_boat_open = Spot::post("6h Qs", "Ad 6c 7c Ah As")
+        .pot(0, 1_500)
+        .stacks(100, 9_250)
+        .subgame();
+    let check_mix: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.52, 0.47, 0.01, 0.0, 0.0]);
+    let (_, tr_tb_open) = trips_board_boat_open.once(&neutral, &check_mix, &LEGAL_OPEN, &mut rng);
+    assert!(
+        !tr_tb_open
+            .guard_reasons
+            .contains(GuardId::PostNutValueFloor),
+        "Trips-on-board under-boat must not trigger PostNutValueFloor (reasons={:?})",
+        tr_tb_open.guard_reasons
+    );
+
+    /* 10. River pure unpaired air checks back against confirmed passive Calling Station */
+    let mut station = OpponentTracker::new();
+    for _ in 0..16 {
+        station.record_action_street_detailed(CALL_CHECK, 1, false, 100, 150);
+        station.record_action_street_detailed(CALL_CHECK, 2, true, 100, 300);
+        station.end_hand();
+    }
+    let river_air_vs_station = Spot::post("4d Qd", "5s 8h Kc 2c 9s")
+        .pot(0, 5_000)
+        .stacks(400, 8_618)
+        .subgame();
+    let bluff_mix: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.07, 0.19, 0.29, 0.45, 0.0]);
+    let (c_air_cs, r_air_cs) =
+        river_air_vs_station.sample(&station, &bluff_mix, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        c_air_cs[CALL_CHECK as usize] == 40 && r_air_cs.contains(GuardId::PostRiverBluffCap),
+        "River unpaired air vs confirmed Calling Station must check back via PostRiverBluffCap (counts={c_air_cs:?}, reasons={r_air_cs:?})"
+    );
+
+    /* 11. 4th-nut single-card flush on 4-flush river facing affordable non-overbet preserves confident subgame CALL */
+    let fourth_nut_flush = Spot::post("6d Ts", "Qs 8s 5s 7s Td")
+        .pot(1_784, 4_758)
+        .stacks(150, 3_725)
+        .subgame();
+    assert_eq!(fourth_nut_flush.bucket, 79);
+    let call_99: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.99, 0.0, 0.0, 0.0, 0.01]);
+    let (act_4nf, tr_4nf) = fourth_nut_flush.once(&neutral, &call_99, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_4nf == CALL_CHECK && !tr_4nf.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "4th-nut single-card flush on 4-flush river facing 60% pot bet must preserve subgame CALL (act={act_4nf}, reasons={:?})",
+        tr_4nf.guard_reasons
+    );
+
+    /* 12. Crushed pair river bluff-catch vs confirmed maniac preserves confident subgame CALL; neutral still folds */
+    let maniac = crate::opponent::make_aggro_maniac();
+    let crushed_pair_river = Spot::post("7s Js", "3d Jh Ts 9c Kh")
+        .pot(1_000, 3_000)
+        .stacks(200, 14_420)
+        .subgame();
+    assert_eq!(crushed_pair_river.bucket, 28);
+    let call_76: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.24, 0.76, 0.0, 0.0, 0.0, 0.0]);
+    let (c_cp_man, r_cp_man) =
+        crushed_pair_river.sample(&maniac, &call_76, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        !r_cp_man.contains(GuardId::PostAirGutshotGuard)
+            && !r_cp_man.contains(GuardId::PostBarrelFold)
+            && c_cp_man[CALL_CHECK as usize] >= 45,
+        "Crushed pair river bluff-catch vs maniac must preserve confident subgame CALL (counts={c_cp_man:?}, reasons={r_cp_man:?})"
+    );
+    let (act_cp_neu, tr_cp_neu) =
+        crushed_pair_river.once(&neutral, &call_76, &LEGAL_FULL, &mut rng);
+    assert_eq!(
+        act_cp_neu, FOLD,
+        "Crushed pair river bluff-catch vs neutral opponent must still fold (reasons={:?})",
+        tr_cp_neu.guard_reasons
     );
 }

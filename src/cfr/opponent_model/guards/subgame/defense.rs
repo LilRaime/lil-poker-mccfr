@@ -14,7 +14,10 @@ use crate::{
         BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN,
         BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
     },
-    game::config::{CALL_CHECK, FOLD, ROUND_RIVER, ROUND_TURN},
+    game::{
+        config::{CALL_CHECK, FOLD, NUM_SUITS, ROUND_RIVER, ROUND_TURN},
+        holdem::Card,
+    },
 };
 
 #[inline]
@@ -24,6 +27,48 @@ fn is_river_subgame_showdown_catch(ctx: &GuardContext<'_>) -> bool {
         && ctx.post_bucket.as_u8() >= PostflopBucket::SHOWDOWN_HIGH_CARD_MIN
         && ctx.pot_odds <= 0.34
         && ctx.raw_fold_prob < 0.25
+}
+
+#[inline]
+fn is_river_subgame_maniac_crushed_pair_catch(ctx: &GuardContext<'_>) -> bool {
+    let pre_pot = (ctx.pot - ctx.to_call).max(1);
+    ctx.round == ROUND_RIVER
+        && ctx.post_bucket.is_crushed_pair()
+        && (ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer)
+        && !ctx.is_three_flush
+        && !ctx.is_four_flush_board
+        && !ctx.is_paired_board
+        && !ctx.is_allin_call
+        && ctx.to_call <= pre_pot
+        && ctx.to_call < ctx.bb * 15
+        && ctx.pot_odds <= 0.28
+        && ctx.raw_fold_prob <= 0.25
+}
+
+#[inline]
+fn count_higher_unseen_four_flush_cards(
+    hole: Option<&[Card; 2]>,
+    board: Option<&[Card]>,
+) -> Option<u32> {
+    let (hole, board) = hole.zip(board)?;
+    let mut suit_counts = [0u8; NUM_SUITS];
+    let mut suit_masks = [0u16; NUM_SUITS];
+    for c in board {
+        let s = c.suit as usize;
+        suit_counts[s] += 1;
+        suit_masks[s] |= 1u16 << (c.rank as usize);
+    }
+    let flush_suit = suit_counts.iter().position(|&cnt| cnt >= 4)?;
+    let hero_rank = hole
+        .iter()
+        .filter(|c| c.suit as usize == flush_suit)
+        .map(|c| c.rank as usize)
+        .max()?;
+    if hero_rank >= 12 {
+        return Some(0);
+    }
+    let higher_mask = 0x1FFFu16 & !((1u16 << (hero_rank + 1)) - 1);
+    Some((higher_mask & !suit_masks[flush_suit]).count_ones())
 }
 
 impl OpponentTracker {
@@ -42,6 +87,7 @@ impl OpponentTracker {
             && self.is_guard_enabled(GuardId::PostAirGutshotGuard)
         {
             let overpriced_air = !is_river_subgame_showdown_catch(ctx)
+                && !is_river_subgame_maniac_crushed_pair_catch(ctx)
                 && (is_turn_overpriced_air(ctx)
                     || (ctx.round == ROUND_RIVER
                         && ctx.to_call >= ctx.bb * 2
@@ -261,6 +307,15 @@ impl OpponentTracker {
             return;
         }
         let pre_pot = (ctx.pot - ctx.to_call).max(1);
+        let is_strong_subgame_four_flush_call = ctx.round == ROUND_RIVER
+            && ctx.bucket == BUCKET_FLUSH_MIN
+            && !ctx.is_allin_call
+            && ctx.to_call <= pre_pot
+            && ctx.pot_odds <= 0.34
+            && ctx.to_call < ctx.bb * 20
+            && ctx.raw_fold_prob < 0.15
+            && count_higher_unseen_four_flush_cards(ctx.hole, ctx.board)
+                .is_some_and(|higher| higher <= 3);
         let fold_four_flush = ctx.is_four_flush_board
             && ((ctx.bucket <= BUCKET_STRAIGHT_MAX
                 && ((ctx.round == ROUND_RIVER && ctx.to_call >= ctx.bb && ctx.pot_odds >= 0.20)
@@ -270,6 +325,7 @@ impl OpponentTracker {
                 || (ctx.round == ROUND_RIVER
                     && ctx.bucket == BUCKET_FLUSH_MIN
                     && ((!ctx.profile.is_overbet_bluffer
+                        && !is_strong_subgame_four_flush_call
                         && ctx.to_call >= ctx.bb * 4
                         && ctx.pot_odds >= 0.25)
                         || (ctx.to_call >= ctx.bb * 20
@@ -307,6 +363,7 @@ impl OpponentTracker {
             && ctx.pot_odds >= 0.24
             && ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
                 && !is_river_subgame_showdown_catch(ctx)
+                && !is_river_subgame_maniac_crushed_pair_catch(ctx)
                 && !allow_sub_tp_river_overbet_catch(self, ctx))
                 || (ctx.is_three_flush
                     && (pb.as_u8() < PostflopBucket::COUNTERFEITED_TOP_PAIR

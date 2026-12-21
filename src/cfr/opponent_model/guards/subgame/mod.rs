@@ -11,9 +11,9 @@ use super::helpers::{
 use super::shared_postflop::apply_shared_turn_river_free_pot_control;
 use crate::{
     cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX,
-        BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
-        BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        BUCKET_FLUSH_MIN, BUCKET_FULL_HOUSE_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH,
+        BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,
+        BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,
@@ -174,12 +174,15 @@ impl OpponentTracker {
         reasons: &mut GuardSet,
     ) {
         let pb = ctx.post_bucket;
+        let is_weak_trips_board_boat = ctx.is_trips_board && ctx.bucket <= BUCKET_FULL_HOUSE_MIN;
         let is_river_nut = ctx.round == ROUND_RIVER
+            && !is_weak_trips_board_boat
             && ((pb.as_u8() >= PostflopBucket::CLEAN_UNPAIRED_STRAIGHT_MIN
                 && !(ctx.is_paired_board && ctx.bucket <= BUCKET_STRAIGHT_MAX)
                 && !(ctx.is_four_flush_board && ctx.bucket < BUCKET_SECOND_NUT_FLUSH))
                 || (pb.is_trips_or_set() && !ctx.is_four_board_danger && !ctx.is_dangerous_board));
         let is_low_spr_two_pair_plus = ctx.round >= ROUND_TURN
+            && !is_weak_trips_board_boat
             && pb.as_u8() >= PostflopBucket::TOP_TWO_PAIR_MIN
             && !(ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN)
             && !ctx.is_four_board_danger

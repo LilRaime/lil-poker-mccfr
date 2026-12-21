@@ -151,6 +151,27 @@ impl OpponentTracker {
         }
     }
 
+    fn is_clean_subgame_flop_draw_semibluff(probs: &[f64], ctx: &GuardContext<'_>) -> bool {
+        if !(ctx.from_subgame
+            && ctx.round == ROUND_FLOP
+            && ctx.to_call > 0
+            && !ctx.is_three_flush
+            && !ctx.is_paired_board
+            && ctx.pot_odds <= 0.42
+            && ctx.post_bucket.is_non_nut_draw())
+        {
+            return false;
+        }
+        let non_allin_raise: f64 = ctx
+            .legal_actions
+            .iter()
+            .enumerate()
+            .filter(|&(_, &a)| (RAISE_MIN..ALL_IN).contains(&a))
+            .map(|(i, _)| probs[i])
+            .sum();
+        non_allin_raise >= 0.50
+    }
+
     fn apply_turn_draw_odds_guard(
         &self,
         probs: &mut [f64],
@@ -160,6 +181,7 @@ impl OpponentTracker {
         let pb = ctx.post_bucket;
         if ctx.round == ROUND_FLOP
             && !ctx.profile.is_overbet_bluffer
+            && !Self::is_clean_subgame_flop_draw_semibluff(probs, ctx)
             && ctx.to_call >= ctx.bb * 4
             && pb.is_non_nut_draw()
             && self.is_guard_enabled(GuardId::FlopDrawOddsFold)
@@ -318,16 +340,25 @@ impl OpponentTracker {
         } else {
             PostflopBucket::GOOD_DRY_TOP_PAIR_MIN as usize
         };
+        let keep_sg_draw = Self::is_clean_subgame_flop_draw_semibluff(probs, ctx);
+        let clean_subgame_flop_overpair = ctx.from_subgame
+            && ctx.bucket >= BUCKET_OVERPAIR_MIN
+            && !ctx.is_three_flush
+            && !ctx.is_paired_board
+            && !ctx.is_four_board_danger;
         if ctx.round == ROUND_FLOP
             && (((BUCKET_WEAK_PAIR_MIN..=flop_pair_cap_max).contains(&ctx.bucket)
                 && ctx.to_call >= ctx.bb * 2
                 && ctx.pot_odds >= 0.24)
                 || (pb.is_non_nut_draw()
+                    && !keep_sg_draw
                     && ctx.to_call > 0
                     && (ctx.to_call >= ctx.bb * 4 || ctx.pot_odds >= 0.30))
                 || (ctx.to_call >= ctx.bb * 8
                     && ctx.pot >= ctx.bb * 18
-                    && ctx.bucket < BUCKET_TWO_PAIR_MIN)
+                    && ctx.bucket < BUCKET_TWO_PAIR_MIN
+                    && !clean_subgame_flop_overpair
+                    && !keep_sg_draw)
                 || (ctx.to_call > 0
                     && ctx.pot >= ctx.bb * 22
                     && (ctx.my_chips == 0 || ctx.my_chips >= ctx.to_call + ctx.bb * 18)

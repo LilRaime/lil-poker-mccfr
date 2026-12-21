@@ -181,7 +181,9 @@ impl OpponentTracker {
             || (is_frequent_cbettor
                 && pb.as_u8() >= PostflopBucket::GOOD_DRY_TOP_PAIR_MIN
                 && !ctx.is_paired_board)
-            || (is_aggro_opp && pb.as_u8() >= PostflopBucket::DRY_WEAK_TOP_PAIR);
+            || (is_aggro_opp
+                && pb.as_u8() >= PostflopBucket::GOOD_DRY_TOP_PAIR_MIN
+                && !ctx.is_paired_board);
         if ctx.round != ROUND_FLOP
             || ctx.to_call <= 0
             || ctx.is_allin_call

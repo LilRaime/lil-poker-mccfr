@@ -84,6 +84,7 @@ const SUMMARY_THREE_FL: u16 = 1 << 4;
 const SUMMARY_THREE_IN_FOUR: u16 = 1 << 5;
 const SUMMARY_DANGEROUS: u16 = 1 << 6;
 const SUMMARY_PAIRED: u16 = 1 << 7;
+const SUMMARY_TRIPS_BOARD: u16 = 1 << 12;
 
 #[derive(Clone, Copy)]
 pub(crate) struct FastBoardSummary {
@@ -147,6 +148,11 @@ impl FastBoardSummary {
     #[inline(always)]
     pub(crate) fn is_paired(self) -> bool {
         (self.flags & SUMMARY_PAIRED) != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_trips_board(self) -> bool {
+        (self.flags & SUMMARY_TRIPS_BOARD) != 0
     }
 
     #[inline(always)]
@@ -218,15 +224,18 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
 
     let mut m1 = 0u16;
     let mut m2 = 0u16;
+    let mut m3 = 0u16;
     let mut suit_packed = 0u32;
     for &c in board {
         let bit = 1u16 << (c.rank as usize);
+        m3 |= m2 & bit;
         m2 |= m1 & bit;
         m1 |= bit;
         suit_packed += 1u32 << ((c.suit as usize) * 8);
     }
 
     let is_paired = m2 != 0;
+    let is_trips_board = m3 != 0;
     let is_three_fl = n >= 3 && ((suit_packed + 0x0505_0505) & 0x0808_0808) != 0;
     let is_two_tone = !is_three_fl && ((suit_packed + 0x0606_0606) & 0x0808_0808) != 0;
     let is_four_fl = n >= 4 && ((suit_packed + 0x0404_0404) & 0x0808_0808) != 0;
@@ -262,6 +271,9 @@ pub(crate) fn compute_board_summary(board: &[Card]) -> FastBoardSummary {
     }
     if is_paired {
         flags |= SUMMARY_PAIRED;
+    }
+    if is_trips_board {
+        flags |= SUMMARY_TRIPS_BOARD;
     }
 
     FastBoardSummary {

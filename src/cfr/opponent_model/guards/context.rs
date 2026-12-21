@@ -5,9 +5,9 @@ use super::helpers::river_nut_blocker_allowed;
 use super::tuning::GuardTuning;
 use crate::{
     cfr::abstraction::{
-        BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN,
-        BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand,
-        compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
+        BUCKET_FULL_HOUSE_MIN, BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX,
+        BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        PreflopHand, compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
         preflop_strength_tier,
     },
     game::{
@@ -50,6 +50,7 @@ pub(in crate::cfr::opponent_model) struct GuardContext<'a> {
     pub profile: TacticalProfile,
     pub is_passive_postflop_aggressor: bool,
     pub is_paired_board: bool,
+    pub is_trips_board: bool,
     pub is_four_flush_board: bool,
     pub is_four_straight_board: bool,
     pub is_four_board_danger: bool,
@@ -214,7 +215,11 @@ impl<'a> GuardContext<'a> {
         } else {
             PostflopBucket::from_usize(input.bucket)
         };
+        let is_trips_board = board_summary
+            .is_some_and(crate::cfr::abstraction::texture::FastBoardSummary::is_trips_board);
+        let is_weak_trips_board_boat = is_trips_board && input.bucket == BUCKET_FULL_HOUSE_MIN;
         let never_fold_postflop = !is_preflop
+            && !is_weak_trips_board_boat
             && (input.bucket >= BUCKET_NUT_FLUSH
                 || (input.bucket == BUCKET_SECOND_NUT_FLUSH
                     && !is_four_flush
@@ -274,6 +279,7 @@ impl<'a> GuardContext<'a> {
             profile,
             is_passive_postflop_aggressor,
             is_paired_board,
+            is_trips_board,
             is_four_flush_board: is_four_flush,
             is_four_straight_board: is_four_straight,
             is_four_board_danger,
