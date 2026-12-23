@@ -97,6 +97,10 @@ struct Args {
     /** Optional path to standalone 6-max preflop equilibrium model (`.cbin`) */
     #[arg(long)]
     preflop_6max: Option<String>,
+
+    /** Optional path to standalone Heads-Up preflop equilibrium model (`.cbin`) */
+    #[arg(long)]
+    preflop_hu: Option<String>,
 }
 
 #[tokio::main]
@@ -163,6 +167,7 @@ async fn main() -> PokerResult<()> {
             guard_tuning,
             icm_payouts,
             preflop_6max_path: args.preflop_6max,
+            preflop_hu_path: args.preflop_hu,
         },
         shutdown,
     )

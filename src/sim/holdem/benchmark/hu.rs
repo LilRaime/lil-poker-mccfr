@@ -12,8 +12,8 @@ use super::telemetry::{
 use super::{HoldemBenchmarkResult, deal_cards_prefix};
 use crate::{
     cfr::{
-        GuardId, GuardSet, GuardTuning, OpponentTracker, StrategyLookupIndex, StrategySource,
-        SubgameSolver,
+        GuardId, GuardSet, GuardTuning, OpponentTracker, PreflopHuModel, StrategyLookupIndex,
+        StrategySource, SubgameSolver,
     },
     game::{
         config::{
@@ -45,6 +45,8 @@ pub struct HoldemBenchmarkConfig<'a> {
     pub stack_size: i32,
     pub subgame_iterations: usize,
     pub subgame_flop_trigger_pot: i32,
+    pub preflop_hu_path: Option<&'a str>,
+    pub disable_preflop_hu: bool,
 }
 
 impl Default for HoldemBenchmarkConfig<'_> {
@@ -66,6 +68,8 @@ impl Default for HoldemBenchmarkConfig<'_> {
             stack_size: STACK_SIZE,
             subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
             subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
+            preflop_hu_path: None,
+            disable_preflop_hu: false,
         }
     }
 }
@@ -413,6 +417,22 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
     opp_tracker.set_disabled_guard_set(cfg.disabled_guards);
     opp_tracker.set_guard_tuning(cfg.guard_tuning);
     let subgame_solver = SubgameSolver::new(cfg.subgame_iterations.max(1));
+    let preflop_hu = if cfg.disable_preflop_hu {
+        None
+    } else if let Some(p) = cfg.preflop_hu_path {
+        PreflopHuModel::load_if_exists(p)
+    } else {
+        PreflopHuModel::load_default()
+    };
+    if !cfg.quiet
+        && let Some(ref pf_hu) = preflop_hu
+    {
+        println!(
+            "[preflop_hu] Loaded HU preflop equilibrium ({} infosets, stacks={:?})",
+            pf_hu.len(),
+            pf_hu.stacks_bb()
+        );
+    }
 
     let dyn_strategy = strategy.map(|s| s as &dyn StrategySource);
     let dyn_opp = opp_strategy.map(|s| s as &dyn StrategySource);
@@ -423,6 +443,7 @@ pub fn run_holdem_benchmark_preloaded<S: StrategySource>(
         opp_archetype: cfg.opp_archetype,
         opp_strategy: dyn_opp,
         subgame_solver: Some(&subgame_solver),
+        preflop_hu: preflop_hu.as_ref(),
         enable_subgame_search: cfg.enable_subgame_search,
         subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
         delay_ms: cfg.delay_ms,

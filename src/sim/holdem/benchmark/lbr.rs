@@ -15,8 +15,9 @@ use super::super::strategy::find_strategy_or_fallback_source;
 use super::deal_cards_prefix;
 use crate::{
     cfr::{
-        GuardSet, GuardTuning, OpponentTracker, PolicyRequest, ShortStackRequest,
-        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+        GuardSet, GuardTuning, OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest,
+        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
+        SubgameContext, SubgameRequest, SubgameSolver,
         abstraction::{postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
@@ -53,6 +54,8 @@ pub struct LbrConfig<'a> {
     pub guard_tuning: GuardTuning,
     pub subgame_iterations: usize,
     pub subgame_flop_trigger_pot: i32,
+    pub preflop_hu_path: Option<&'a str>,
+    pub disable_preflop_hu: bool,
     pub quiet: bool,
 }
 
@@ -70,6 +73,8 @@ impl Default for LbrConfig<'_> {
             guard_tuning: GuardTuning::default(),
             subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
             subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
+            preflop_hu_path: None,
+            disable_preflop_hu: false,
             quiet: false,
         }
     }
@@ -131,9 +136,49 @@ struct LbrContext<'a, S: StrategySource + ?Sized> {
     strategy: Option<&'a S>,
     strategy_index: Option<&'a StrategyLookupIndex>,
     solver: Option<&'a SubgameSolver>,
+    preflop_hu: Option<&'a PreflopHuModel>,
 }
 
 impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
+    fn try_preflop_hu_probs(
+        &self,
+        game: &TexasHoldemGame,
+        bot_player: usize,
+        hole: [Card; 2],
+        to_call: i32,
+    ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+        if game.round != ROUND_PREFLOP {
+            return None;
+        }
+        let pf_hu = self.preflop_hu?;
+        if pf_hu.is_empty() {
+            return None;
+        }
+        let eff_stack_bb = (game.stack_size / BIG_BLIND.max(1)).max(1);
+        let cur_my_chips = (game.stack_size - game.contributions[bot_player]).max(0);
+        let mut line = PreflopHuLine::from_round_history(game.history[0].as_slice());
+        if to_call > 0
+            && to_call * 100 >= cur_my_chips.max(1) * 55
+            && to_call >= BIG_BLIND * 10
+            && let Some(r_idx) = line.last_raiser_index()
+        {
+            line.set_action(r_idx, PFHU_ALL_IN);
+        }
+        let hand_169 = preflop_bucket(hole[0], hole[1]).0;
+        let probs5 = pf_hu.lookup_interpolated(eff_stack_bb, bot_player as u8, hand_169, &line)?;
+        let opp = 1 - bot_player;
+        Some(PreflopHuModel::map_probs_to_holdem_actions(
+            &PfHuActionMapRequest {
+                probs5,
+                line: &line,
+                to_call,
+                current_bet: game.contributions[opp],
+                bb: BIG_BLIND,
+                eff_chips: cur_my_chips,
+                hand_169,
+            },
+        ))
+    }
     fn bot_raw_probs_fast(
         &self,
         game: &TexasHoldemGame,
@@ -211,7 +256,10 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
         let pot = game.contributions[0] + game.contributions[1];
         let my_chips = (game.stack_size - game.contributions[bot_player]).max(0);
         let opp_chips = (game.stack_size - game.contributions[lbr_player]).max(0);
-        let raw = self.bot_raw_probs_fast(game, hole, &legal, to_call, pot);
+        let pf_hu_raw = self.try_preflop_hu_probs(game, bot_player, hole, to_call);
+        let used_preflop_hu = pf_hu_raw.is_some();
+        let raw =
+            pf_hu_raw.unwrap_or_else(|| self.bot_raw_probs_fast(game, hole, &legal, to_call, pot));
         tracker.guarded_action_probs(&PolicyRequest {
             raw_probs: &raw,
             legal_actions: &legal,
@@ -224,6 +272,7 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
             my_chips,
             opp_chips: Some(opp_chips),
             from_subgame: false,
+            from_preflop_hu: used_preflop_hu,
             my_player: Some(bot_player),
             history: Some(&game.history),
             ..Default::default()
@@ -430,7 +479,11 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
             && (game.round >= ROUND_TURN
                 || (game.round == ROUND_FLOP && pot >= self.cfg.subgame_flop_trigger_pot));
         let hole = game.hole[bot_player];
-        let raw_probs: [f64; HOLDEM_NUM_ACTIONS] = if used_subgame && let Some(s) = self.solver {
+        let pf_hu_raw = self.try_preflop_hu_probs(game, bot_player, hole, to_call);
+        let used_preflop_hu = pf_hu_raw.is_some();
+        let raw_probs: [f64; HOLDEM_NUM_ACTIONS] = if let Some(p) = pf_hu_raw {
+            p
+        } else if used_subgame && let Some(s) = self.solver {
             let subgame_contribs = if game.stack_size != STACK_SIZE {
                 let scale = STACK_SIZE as f64 / game.stack_size.max(1) as f64;
                 [
@@ -442,7 +495,7 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
             } else {
                 game.contributions
             };
-            let req = SubgameRequest {
+            let mut req = SubgameRequest {
                 hole,
                 board: &game.board,
                 round: game.round,
@@ -452,6 +505,20 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
                 ..Default::default()
             }
             .with_tracker(tracker);
+            if let Some(pf_hu) = self.preflop_hu
+                && !game.history[0].is_empty()
+            {
+                let eff_stack_bb = (game.stack_size / BIG_BLIND.max(1)).max(1);
+                let hu_line = PreflopHuLine::from_round_history(game.history[0].as_slice());
+                req.opp_preflop_priors = pf_hu.compute_player_reach_priors(
+                    eff_stack_bb,
+                    1 - bot_player,
+                    &hu_line,
+                    false,
+                );
+                req.hero_preflop_priors =
+                    pf_hu.compute_player_reach_priors(eff_stack_bb, bot_player, &hu_line, true);
+            }
             s.solve_with_source_arr(&req, &game.history, self.strategy, Some(subgame_ctx))
         } else {
             self.bot_raw_probs_fast(game, hole, &legal, to_call, pot)
@@ -463,9 +530,10 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
             postflop_equity_bucket(&hole, &game.board)
         };
 
+        let max_nash_bb = if used_preflop_hu { 7 } else { 12 };
         if game.round == ROUND_PREFLOP
             && cur_my_chips > 0
-            && cur_my_chips <= BIG_BLIND * 12
+            && cur_my_chips <= BIG_BLIND * max_nash_bb
             && let Some((short_act, _)) =
                 tracker.select_short_stack_preflop_action(&ShortStackRequest {
                     bucket,
@@ -493,6 +561,7 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
                 my_chips: cur_my_chips,
                 opp_chips: Some(cur_opp_chips),
                 from_subgame: used_subgame,
+                from_preflop_hu: used_preflop_hu,
                 my_player: Some(bot_player),
                 history: Some(&game.history),
                 ..Default::default()
@@ -690,6 +759,13 @@ pub fn run_holdem_lbr_benchmark_preloaded<S: StrategySource>(
             .with_stack_size(stack_size)
             .with_threads(1)
     });
+    let preflop_hu = if cfg.disable_preflop_hu {
+        None
+    } else if let Some(p) = cfg.preflop_hu_path {
+        PreflopHuModel::load_if_exists(p)
+    } else {
+        PreflopHuModel::load_default()
+    };
 
     let ctx = LbrContext {
         combos: &combos,
@@ -697,6 +773,7 @@ pub fn run_holdem_lbr_benchmark_preloaded<S: StrategySource>(
         strategy,
         strategy_index,
         solver: solver.as_ref(),
+        preflop_hu: preflop_hu.as_ref(),
     };
 
     let deal_outcomes: Vec<(f64, f64, [f64; 4])> = (0..deals)
@@ -770,6 +847,15 @@ pub fn run_holdem_lbr_benchmark_preloaded<S: StrategySource>(
         println!("============================================================");
         println!("Deals / Hands       : {deals} duplicate deals ({total_hands} hands)");
         println!("Subgame Search      : {mode_label} | MC Rollouts: {rollouts}");
+        if let Some(ref pf_hu) = preflop_hu {
+            println!(
+                "HU Preflop CFR      : Active ({} infosets, stacks={:?})",
+                pf_hu.len(),
+                pf_hu.stacks_bb()
+            );
+        } else {
+            println!("HU Preflop CFR      : Disabled (Blueprint + Guards)");
+        }
         println!(
             "LBR Exploitability  : {exploitability_mbb:+.1} mbb/hand (±{se_mbb:.1}) [{exploitability_bb100:+.2} bb/100]"
         );

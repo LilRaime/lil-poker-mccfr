@@ -30,6 +30,7 @@ pub struct PolicyRequest<'a> {
     pub opp_chips: Option<i32>,
     pub from_subgame: bool,
     pub from_preflop_6max: bool,
+    pub from_preflop_hu: bool,
     pub my_player: Option<usize>,
     pub history: Option<&'a [RoundHistory; 4]>,
     pub icm_bubble_factor: Option<f64>,
@@ -53,6 +54,7 @@ impl Default for PolicyRequest<'_> {
             opp_chips: None,
             from_subgame: false,
             from_preflop_6max: false,
+            from_preflop_hu: false,
             my_player: None,
             history: None,
             icm_bubble_factor: None,
@@ -70,6 +72,7 @@ pub struct DecisionTrace {
     pub final_action: u8,
     pub used_subgame: bool,
     pub used_preflop_6max: bool,
+    pub used_preflop_hu: bool,
     pub raw_probs_bps: [u16; HOLDEM_NUM_ACTIONS],
     pub guard_reasons: GuardSet,
 }
@@ -79,9 +82,14 @@ impl OpponentTracker {
     pub fn guarded_action_probs(&self, req: &PolicyRequest<'_>) -> [f64; HOLDEM_NUM_ACTIONS] {
         let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
         let (probs_buf, n_legal, _, bb, eff_my_chips, _) = self.compute_guarded_legal_probs(req);
+        let max_nash_bb = if req.from_preflop_6max || req.from_preflop_hu {
+            7
+        } else {
+            12
+        };
         if req.round == ROUND_PREFLOP
             && eff_my_chips > 0
-            && eff_my_chips <= bb * 12
+            && eff_my_chips <= bb * max_nash_bb
             && let Some((short_act, _)) =
                 self.select_short_stack_preflop_action(&ShortStackRequest {
                     bucket: req.bucket,
@@ -206,6 +214,7 @@ impl OpponentTracker {
                 is_three_flush,
                 from_subgame: req.from_subgame,
                 from_preflop_6max: req.from_preflop_6max,
+                from_preflop_hu: req.from_preflop_hu,
                 raw_fold_prob,
             },
             &mut reasons,
@@ -249,6 +258,7 @@ impl OpponentTracker {
             final_action: chosen,
             used_subgame: req.from_subgame,
             used_preflop_6max: req.from_preflop_6max,
+            used_preflop_hu: req.from_preflop_hu,
             raw_probs_bps,
             guard_reasons: reasons,
         };

@@ -3,20 +3,28 @@
 use super::{LiveDecisionState, posted_bet};
 use crate::{
     cfr::{
-        DecisionTrace, GuardSet, MultiwayEquityRequest, OpponentTracker, PF6_ALL_IN,
-        Pf6ActionMapRequest, Preflop6MaxLine, Preflop6MaxModel, ShortStackRequest,
-        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+        DecisionTrace, GuardSet, MultiwayEquityRequest, OpponentTracker, PF6_ALL_IN, PFHU_ALL_IN,
+        Pf6ActionMapRequest, PfHuActionMapRequest, Preflop6MaxLine, Preflop6MaxModel,
+        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
+        SubgameContext, SubgameRequest, SubgameSolver,
         fallback::{FallbackRequest, get_holdem_fallback_strategy},
         solve_multiway_postflop,
     },
     game::{
         config::{
-            ALL_IN, CALL_CHECK, HOLDEM_NUM_ACTIONS, ROUND_FLOP, ROUND_PREFLOP, ROUND_TURN,
-            SMALL_BLIND, STACK_SIZE, SUBGAME_FLOP_TRIGGER_BB,
+            ALL_IN, CALL_CHECK, HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS, ROUND_FLOP, ROUND_PREFLOP,
+            ROUND_TURN, SMALL_BLIND, STACK_SIZE, SUBGAME_FLOP_TRIGGER_BB,
         },
         holdem::RoundHistory,
     },
 };
+
+pub(super) struct RawStrategyResult {
+    pub probs: [f64; HOLDEM_NUM_ACTIONS],
+    pub used_subgame: bool,
+    pub used_pf6: bool,
+    pub used_pf_hu: bool,
+}
 
 pub(super) struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
     pub strategy_map: &'a S,
@@ -27,8 +35,10 @@ pub(super) struct LiveSubgameParams<'a, S: StrategySource + ?Sized> {
     pub solver: Option<&'a SubgameSolver>,
     pub solver_ctx: Option<&'a mut SubgameContext>,
     pub active_opp_trackers: &'a [&'a OpponentTracker],
+    pub active_opp_seats: &'a [Option<u8>],
     pub preflop_6max: Option<&'a Preflop6MaxModel>,
     pub preflop_6max_line: Option<Preflop6MaxLine>,
+    pub preflop_hu: Option<&'a PreflopHuModel>,
     pub primary_opp_seat: Option<u8>,
 }
 
@@ -218,6 +228,34 @@ fn try_lookup_preflop_6max<S: StrategySource + ?Sized>(
     ))
 }
 
+fn try_lookup_preflop_hu<S: StrategySource + ?Sized>(
+    s: &LiveDecisionState<'_>,
+    sp: &LiveSubgameParams<'_, S>,
+    eff_stack_bb: i32,
+) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
+    let pf_hu = sp.preflop_hu?;
+    let mut line = PreflopHuLine::from_round_history(s.history[0].as_slice());
+    if s.to_call > 0
+        && s.to_call * 100 >= s.eff_chips.max(1) * 55
+        && s.to_call >= s.bb * 10
+        && let Some(r_idx) = line.last_raiser_index()
+    {
+        line.set_action(r_idx, PFHU_ALL_IN);
+    }
+    let probs5 = pf_hu.lookup_interpolated(eff_stack_bb, s.my_player as u8, s.bucket, &line)?;
+    Some(PreflopHuModel::map_probs_to_holdem_actions(
+        &PfHuActionMapRequest {
+            probs5,
+            line: &line,
+            to_call: s.to_call,
+            current_bet: s.current_bet,
+            bb: s.bb,
+            eff_chips: s.eff_chips,
+            hand_169: s.bucket,
+        },
+    ))
+}
+
 fn resolve_hu_subgame_probs<S: StrategySource + ?Sized>(
     s: &LiveDecisionState<'_>,
     tracker: &OpponentTracker,
@@ -259,6 +297,15 @@ fn resolve_hu_subgame_probs<S: StrategySource + ?Sized>(
         req.hero_preflop_priors = s
             .seat_position
             .and_then(|hs| pf6.compute_seat_reach_priors(eff_stack_bb, hs, &line));
+    } else if s.table_players <= 2
+        && let Some(pf_hu) = sp.preflop_hu
+        && !s.history[0].is_empty()
+    {
+        let hu_line = PreflopHuLine::from_round_history(s.history[0].as_slice());
+        req.opp_preflop_priors =
+            pf_hu.compute_player_reach_priors(eff_stack_bb, 1 - s.my_player, &hu_line, false);
+        req.hero_preflop_priors =
+            pf_hu.compute_player_reach_priors(eff_stack_bb, s.my_player, &hu_line, true);
     }
     active_solver.solve_with_source_arr(&req, s.history, Some(sp.strategy_map), sp.solver_ctx)
 }
@@ -293,7 +340,26 @@ fn resolve_blueprint_or_multiway_probs<S: StrategySource + ?Sized>(
     if s.active_opponents >= 2
         && s.round >= ROUND_FLOP
         && (sp.subgame_search || !sp.active_opp_trackers.is_empty())
-        && let Some(mw) = solve_multiway_postflop(&MultiwayEquityRequest {
+    {
+        let (hero_pf_priors, opp_pf_priors) = if let (Some(pf6), Some(line)) =
+            (sp.preflop_6max, sp.preflop_6max_line)
+            && !line.is_empty()
+        {
+            let hp = s
+                .seat_position
+                .and_then(|hs| pf6.compute_seat_reach_priors(eff_stack_bb, hs, &line));
+            let op: Vec<Option<[f64; NUM_PREFLOP_BUCKETS]>> = sp
+                .active_opp_seats
+                .iter()
+                .map(|&os| {
+                    os.and_then(|seat| pf6.compute_seat_reach_priors(eff_stack_bb, seat, &line))
+                })
+                .collect();
+            (hp, op)
+        } else {
+            (None, Vec::new())
+        };
+        if let Some(mw) = solve_multiway_postflop(&MultiwayEquityRequest {
             hole: *s.hole,
             board: s.board,
             round: s.round,
@@ -308,23 +374,28 @@ fn resolve_blueprint_or_multiway_probs<S: StrategySource + ?Sized>(
             trials: 0,
             seat_position: s.seat_position,
             my_player: None,
-        })
-    {
-        let mw_w = if s.active_opponents == 2 { 0.68 } else { 0.55 };
-        let bp_w = 1.0 - mw_w;
-        let mut blended = [0.0f64; HOLDEM_NUM_ACTIONS];
-        let mut sum = 0.0f64;
-        for i in 0..HOLDEM_NUM_ACTIONS {
-            let v = (mw_w * mw.action_probs[i] + bp_w * bp_probs[i]).max(0.0);
-            blended[i] = v;
-            sum += v;
-        }
-        if sum > 1e-12 {
-            let inv = 1.0 / sum;
-            for v in &mut blended {
-                *v *= inv;
+            hero_preflop_priors: hero_pf_priors.as_ref(),
+            opp_preflop_priors: &opp_pf_priors,
+            opp_seats: sp.active_opp_seats,
+        }) {
+            let mw_w = if s.active_opponents == 2 { 0.76 } else { 0.55 };
+            let bp_w = 1.0 - mw_w;
+            let mut blended = [0.0f64; HOLDEM_NUM_ACTIONS];
+            let mut sum = 0.0f64;
+            for i in 0..HOLDEM_NUM_ACTIONS {
+                let v = (mw_w * mw.action_probs[i] + bp_w * bp_probs[i]).max(0.0);
+                blended[i] = v;
+                sum += v;
             }
-            blended
+            if sum > 1e-12 {
+                let inv = 1.0 / sum;
+                for v in &mut blended {
+                    *v *= inv;
+                }
+                blended
+            } else {
+                bp_probs
+            }
         } else {
             bp_probs
         }
@@ -338,7 +409,8 @@ pub(super) fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     tracker: &OpponentTracker,
     sp: LiveSubgameParams<'_, S>,
     has_pf6: bool,
-) -> ([f64; HOLDEM_NUM_ACTIONS], bool, bool) {
+    has_pf_hu: bool,
+) -> RawStrategyResult {
     let eff_stack_bb = if s.eff_chips > 0 && s.bb > 0 {
         (s.eff_chips / s.bb).max(1)
     } else {
@@ -346,7 +418,21 @@ pub(super) fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
     };
 
     if has_pf6 && let Some(mapped) = try_lookup_preflop_6max(s, &sp, eff_stack_bb) {
-        return (mapped, false, true);
+        return RawStrategyResult {
+            probs: mapped,
+            used_subgame: false,
+            used_pf6: true,
+            used_pf_hu: false,
+        };
+    }
+
+    if has_pf_hu && let Some(mapped) = try_lookup_preflop_hu(s, &sp, eff_stack_bb) {
+        return RawStrategyResult {
+            probs: mapped,
+            used_subgame: false,
+            used_pf6: false,
+            used_pf_hu: true,
+        };
     }
 
     let flop_trigger_pot = (s.bb * SUBGAME_FLOP_TRIGGER_BB).max(1);
@@ -354,10 +440,15 @@ pub(super) fn resolve_raw_strategy_probs<S: StrategySource + ?Sized>(
         && s.active_opponents == 1
         && (s.round >= ROUND_TURN || (s.round == ROUND_FLOP && s.pot >= flop_trigger_pot));
 
-    let raw_probs = if use_subgame {
+    let probs = if use_subgame {
         resolve_hu_subgame_probs(s, tracker, sp, eff_stack_bb)
     } else {
         resolve_blueprint_or_multiway_probs(s, &sp, eff_stack_bb)
     };
-    (raw_probs, use_subgame, false)
+    RawStrategyResult {
+        probs,
+        used_subgame: use_subgame,
+        used_pf6: false,
+        used_pf_hu: false,
+    }
 }

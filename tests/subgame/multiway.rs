@@ -341,4 +341,211 @@ fn test_leaf_value_net_bounds_and_3way_cfr_invariants() {
         mid_no_icm.action_probs[FOLD as usize],
         mid_icm.action_probs[FOLD as usize]
     );
+
+    /* 3. Flop/Turn 3-way PCFR+ with LeafValueNet continuation and node-locking */
+    let turn_board = board("Kh 7d 2c 9s");
+    let turn_hist = [
+        vec![RAISE_MIN, CALL_CHECK, CALL_CHECK],
+        vec![CALL_CHECK, CALL_CHECK, CALL_CHECK],
+        vec![],
+        vec![],
+    ];
+    let turn_hist_arr: [RoundHistory; NUM_ROUNDS] = std::array::from_fn(|i| {
+        let mut rh = RoundHistory::new();
+        for &a in &turn_hist[i] {
+            rh.push(a);
+        }
+        rh
+    });
+    let turn_set = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ks Kd"),
+        board: &turn_board,
+        round: 3,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 900,
+        my_chips: 4500,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ Turn set");
+    let turn_set_rep = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ks Kd"),
+        board: &turn_board,
+        round: 3,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 900,
+        my_chips: 4500,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ Turn set repeat");
+    assert_valid_probs(&turn_set.action_probs, 1e-6, "3-way CFR+ Turn set");
+    assert_eq!(turn_set.action_probs, turn_set_rep.action_probs);
+
+    let mut station = OpponentTracker::new();
+    let mut nit = OpponentTracker::new();
+    for _ in 0..12 {
+        station.record_action_street(CALL_CHECK, 1, true);
+        station.record_action_street(CALL_CHECK, 4, true);
+        nit.record_action_street(FOLD, 1, true);
+        nit.record_action_street(FOLD, 4, true);
+    }
+    let st_trackers = [&station, &station];
+    let nit_trackers = [&nit, &nit];
+    let bluff_vs_station = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("5c 4c"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &st_trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ air vs stations");
+    let bluff_vs_nits = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("5c 4c"),
+        board: &river,
+        round: ROUND_RIVER,
+        history: &hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 4000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &nit_trackers,
+        my_player: Some(2),
+        ..Default::default()
+    })
+    .expect("3-way CFR+ air vs nits");
+    assert_valid_probs(
+        &bluff_vs_station.action_probs,
+        1e-6,
+        "3-way air vs stations",
+    );
+    assert_valid_probs(&bluff_vs_nits.action_probs, 1e-6, "3-way air vs nits");
+    assert!(
+        bluff_vs_nits.fold_equity_bet >= bluff_vs_station.fold_equity_bet,
+        "Tight-folding opponents must yield >= fold equity vs stations: nits={:.3} vs stations={:.3}",
+        bluff_vs_nits.fold_equity_bet,
+        bluff_vs_station.fold_equity_bet
+    );
+
+    /* 4. Exact postflop_order seat layout & 6-max preflop priors in 3-way and 4-way postflop */
+    let mut utg_tight = [0.01f64; 169];
+    for p in utg_tight.iter_mut().take(13) {
+        *p = 1.0;
+    }
+    utg_tight[13] = 1.0; /* AKs */
+    utg_tight[91] = 1.0; /* AKo */
+    let wide_btn = [1.0f64; 169];
+
+    let flop = board("9h 6d 2c");
+    let opp_utg_pair = [Some(utg_tight), Some(utg_tight)];
+    let opp_btn_pair = [Some(wide_btn), Some(wide_btn)];
+    let opp_seats_3way = [Some(0u8), Some(3u8)];
+    let res_3way_vs_tight = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ts 9s"),
+        board: &flop,
+        round: 2,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 900,
+        my_chips: 9_000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        seat_position: Some(4), /* SB = OOP postflop (postflop_order = 0) */
+        opp_seats: &opp_seats_3way,
+        opp_preflop_priors: &opp_utg_pair,
+        ..Default::default()
+    })
+    .expect("3-way SB vs UTG+BTN tight priors");
+    let res_3way_vs_wide = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ts 9s"),
+        board: &flop,
+        round: 2,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 900,
+        my_chips: 9_000,
+        active_opponents: 2,
+        legal_actions: &legal_check,
+        opp_trackers: &trackers,
+        seat_position: Some(4),
+        opp_seats: &opp_seats_3way,
+        opp_preflop_priors: &opp_btn_pair,
+        ..Default::default()
+    })
+    .expect("3-way SB vs UTG+BTN wide priors");
+    assert_valid_probs(
+        &res_3way_vs_tight.action_probs,
+        1e-6,
+        "3-way tight preflop priors",
+    );
+    assert_valid_probs(
+        &res_3way_vs_wide.action_probs,
+        1e-6,
+        "3-way wide preflop priors",
+    );
+    assert!(
+        res_3way_vs_wide.win_tie_equity > res_3way_vs_tight.win_tie_equity,
+        "T9s equity must be higher vs wide BTN priors ({:.3}) than tight pocket-pair UTG priors ({:.3})",
+        res_3way_vs_wide.win_tie_equity,
+        res_3way_vs_tight.win_tie_equity
+    );
+
+    let t3 = [&t_default, &t_default, &t_default];
+    let opp_utg_3 = [Some(utg_tight), Some(utg_tight), Some(utg_tight)];
+    let opp_btn_3 = [Some(wide_btn), Some(wide_btn), Some(wide_btn)];
+    let res_4way_tight = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ts 9s"),
+        board: &flop,
+        round: 2,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 9_000,
+        active_opponents: 3,
+        legal_actions: &legal_check,
+        opp_trackers: &t3,
+        opp_preflop_priors: &opp_utg_3,
+        trials: 320,
+        ..Default::default()
+    })
+    .expect("4-way MC tight priors");
+    let res_4way_wide = solve_multiway_postflop(&MultiwayEquityRequest {
+        hole: hole("Ts 9s"),
+        board: &flop,
+        round: 2,
+        history: &turn_hist_arr,
+        to_call: 0,
+        pot: 1200,
+        my_chips: 9_000,
+        active_opponents: 3,
+        legal_actions: &legal_check,
+        opp_trackers: &t3,
+        opp_preflop_priors: &opp_btn_3,
+        trials: 320,
+        ..Default::default()
+    })
+    .expect("4-way MC wide priors");
+    assert!(
+        res_4way_wide.win_tie_equity > res_4way_tight.win_tie_equity,
+        "4-way MC T9s equity must be higher vs wide priors ({:.3}) than tight priors ({:.3})",
+        res_4way_wide.win_tie_equity,
+        res_4way_tight.win_tie_equity
+    );
 }

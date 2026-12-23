@@ -323,14 +323,25 @@ pub(super) fn apply_river_bluff_cap(
     }
     let pb = ctx.post_bucket;
     if pb.is_unpaired() {
-        if !strip_half_and_allin_for_air && ctx.has_river_nut_blocker {
+        if ctx.has_river_nut_blocker && !ctx.profile.is_passive_station {
             return;
         }
+        let is_clean_subgame_rag_bluff = ctx.from_subgame
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && !ctx.profile.is_passive_station
+            && !ctx.profile.is_sticky_caller
+            && pb.is_pure_rag_air();
         if shift_where_to(
             probs,
             ctx.legal_actions,
             |a| {
-                (strip_half_and_allin_for_air && a >= RAISE_HALF_POT)
+                (strip_half_and_allin_for_air
+                    && if is_clean_subgame_rag_bluff {
+                        a >= RAISE_OVERBET
+                    } else {
+                        a >= RAISE_HALF_POT
+                    })
                     || (ctx.profile.is_passive_station && a >= RAISE_MIN)
                     || ((PostflopBucket::SHOWDOWN_HIGH_CARD_MIN..=BUCKET_HIGH_CARD_MAX as u8)
                         .contains(&pb.as_u8())

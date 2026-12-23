@@ -250,10 +250,12 @@ fn apply_bot_seat_action(
         primary_opp - 1
     };
     let mut active_opp_trackers: Vec<&OpponentTracker> = Vec::with_capacity(5);
+    let mut active_opp_seats: Vec<Option<u8>> = Vec::with_capacity(5);
     for (s, &is_folded) in state.folded.iter().enumerate() {
         if s != turn.bot_seat && !is_folded {
             let slot = (if s < turn.bot_seat { s } else { s - 1 }) % res.opp_roster.len();
             active_opp_trackers.push(&trackers[slot]);
+            active_opp_seats.push(Some(((s + 4) % 6) as u8));
         }
     }
     let icm_bubble_factor = res.icm_payouts.and_then(|payouts| {
@@ -307,6 +309,7 @@ fn apply_bot_seat_action(
             strategy_index: Some(res.strategy_index),
             solver: Some(res.subgame_solver),
             active_opp_trackers: &active_opp_trackers,
+            active_opp_seats: &active_opp_seats,
             icm_bubble_factor,
             preflop_6max: res.preflop_6max,
             preflop_6max_line: Some(state.pf_6max_line),

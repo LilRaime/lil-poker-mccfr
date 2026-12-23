@@ -81,7 +81,26 @@ impl OpponentTracker {
             && ctx.to_call < ctx.bb * 12
             && ctx.pot_odds < 0.34
             && (ctx.bucket >= BUCKET_OVERPAIR_MIN || pb.is_combo_draw());
-        let cap_one_pair = !allow_clean_turn_strong_raise
+        let allow_clean_turn_tptk_raise = ctx.round == ROUND_TURN
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && !ctx.profile.is_passive_station
+            && ctx.to_call <= ctx.bb * 6
+            && ctx.pot_odds <= 0.26
+            && pb.as_u8() >= PostflopBucket::TOP_PAIR_TOP_KICKER_MIN;
+        let allow_clean_river_one_pair_raise = ctx.round == ROUND_RIVER
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && ((ctx.bucket >= BUCKET_OVERPAIR_MIN
+                && ctx.to_call < ctx.bb * 10
+                && ctx.pot_odds <= 0.28)
+                || (pb.as_u8() >= PostflopBucket::TOP_PAIR_TOP_KICKER_MIN
+                    && ctx.to_call <= ctx.bb * 6
+                    && ctx.pot_odds <= 0.22));
+        let allow_clean_one_pair_raise = allow_clean_turn_strong_raise
+            || allow_clean_turn_tptk_raise
+            || allow_clean_river_one_pair_raise;
+        let cap_one_pair = !allow_clean_one_pair_raise
             && ctx.bucket < BUCKET_TWO_PAIR_MIN
             && (ctx.round == ROUND_TURN
                 || ctx.bucket < BUCKET_TOP_PAIR_MIN

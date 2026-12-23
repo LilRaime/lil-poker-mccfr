@@ -7,8 +7,9 @@ use rand::rngs::SmallRng;
 use super::strategy::find_strategy_or_fallback_source;
 use crate::{
     cfr::{
-        DecisionTrace, GuardSet, OpponentTracker, PolicyRequest, ShortStackRequest,
-        StrategyLookupIndex, StrategySource, SubgameRequest, SubgameSolver,
+        DecisionTrace, GuardSet, OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest,
+        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
+        SubgameRequest, SubgameSolver,
         abstraction::{postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
@@ -36,6 +37,7 @@ pub struct SimHandConfig<'a> {
     pub opp_archetype: OpponentArchetype,
     pub opp_strategy: Option<&'a dyn StrategySource>,
     pub subgame_solver: Option<&'a SubgameSolver>,
+    pub preflop_hu: Option<&'a PreflopHuModel>,
     pub enable_subgame_search: bool,
     pub subgame_flop_trigger_pot: i32,
     pub delay_ms: u64,
@@ -52,6 +54,7 @@ impl Default for SimHandConfig<'_> {
             opp_archetype: OpponentArchetype::Random,
             opp_strategy: None,
             subgame_solver: None,
+            preflop_hu: None,
             enable_subgame_search: false,
             subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
             delay_ms: 0,
@@ -150,6 +153,7 @@ struct SimBotTurn<'a> {
     cur_my_chips: i32,
     cur_opp_chips: i32,
     used_subgame: bool,
+    used_preflop_hu: bool,
 }
 
 fn phase_name(round: u8) -> &'static str {
@@ -200,7 +204,7 @@ fn step_bot_turn(
     let to_call = (game.contributions[opp] - game.contributions[cfg.my_player]).max(0);
     let pot = game.contributions[0] + game.contributions[1];
 
-    let (raw_probs, used_subgame) =
+    let (raw_probs, used_subgame, used_preflop_hu) =
         compute_bot_raw_probs(game, cfg, opp_tracker, state, &legal, to_call, pot);
     let current_bucket = if game.round == ROUND_PREFLOP {
         preflop_bucket(game.hole[cfg.my_player][0], game.hole[cfg.my_player][1]).0
@@ -215,6 +219,7 @@ fn step_bot_turn(
         cur_my_chips: (state.initial_chips - game.contributions[cfg.my_player]).max(0),
         cur_opp_chips: (state.initial_chips - game.contributions[opp]).max(0),
         used_subgame,
+        used_preflop_hu,
     };
 
     let (act, trace) =
@@ -276,8 +281,40 @@ fn compute_bot_raw_probs(
     legal: &[u8],
     to_call: i32,
     pot: i32,
-) -> (Vec<f64>, bool) {
+) -> (Vec<f64>, bool, bool) {
     let initial_chips = state.initial_chips;
+    let eff_stack_bb = (initial_chips / BIG_BLIND.max(1)).max(1);
+    if game.round == ROUND_PREFLOP
+        && let Some(pf_hu) = cfg.preflop_hu
+        && !pf_hu.is_empty()
+    {
+        let mut line = PreflopHuLine::from_round_history(game.history[0].as_slice());
+        let my_rem = (initial_chips - game.contributions[cfg.my_player]).max(0);
+        if to_call > 0
+            && to_call * 100 >= my_rem.max(1) * 55
+            && to_call >= BIG_BLIND * 10
+            && let Some(r_idx) = line.last_raiser_index()
+        {
+            line.set_action(r_idx, PFHU_ALL_IN);
+        }
+        let hand_169 = preflop_bucket(game.hole[cfg.my_player][0], game.hole[cfg.my_player][1]).0;
+        if let Some(probs5) =
+            pf_hu.lookup_interpolated(eff_stack_bb, cfg.my_player as u8, hand_169, &line)
+        {
+            let opp = 1 - cfg.my_player;
+            let mapped = PreflopHuModel::map_probs_to_holdem_actions(&PfHuActionMapRequest {
+                probs5,
+                line: &line,
+                to_call,
+                current_bet: game.contributions[opp],
+                bb: BIG_BLIND,
+                eff_chips: my_rem,
+                hand_169,
+            });
+            return (mapped.to_vec(), false, true);
+        }
+    }
+
     let subgame_ctx = &mut state.subgame_ctx;
     let used_subgame = cfg.enable_subgame_search
         && (game.round >= ROUND_TURN
@@ -301,7 +338,7 @@ fn compute_bot_raw_probs(
             default_solver = SubgameSolver::default();
             &default_solver
         };
-        let req = SubgameRequest {
+        let mut req = SubgameRequest {
             hole: game.hole[cfg.my_player],
             board: &game.board,
             round: game.round,
@@ -311,11 +348,19 @@ fn compute_bot_raw_probs(
             ..Default::default()
         }
         .with_tracker(opp_tracker);
+        if let Some(pf_hu) = cfg.preflop_hu
+            && !game.history[0].is_empty()
+        {
+            let hu_line = PreflopHuLine::from_round_history(game.history[0].as_slice());
+            req.opp_preflop_priors =
+                pf_hu.compute_player_reach_priors(eff_stack_bb, 1 - cfg.my_player, &hu_line, false);
+            req.hero_preflop_priors =
+                pf_hu.compute_player_reach_priors(eff_stack_bb, cfg.my_player, &hu_line, true);
+        }
         subgame_solver
             .solve_with_source_arr(&req, &game.history, cfg.strategy, Some(subgame_ctx))
             .to_vec()
     } else if let Some(strat) = cfg.strategy {
-        let eff_stack_bb = (initial_chips / BIG_BLIND.max(1)).max(1);
         if let Some(s) = lookup_strategy_hierarchical_owned_with_stack(
             |k| strat.lookup_key(k),
             &game.hole[cfg.my_player],
@@ -358,7 +403,7 @@ fn compute_bot_raw_probs(
         })
         .to_vec()
     };
-    (raw_probs, used_subgame)
+    (raw_probs, used_subgame, false)
 }
 
 fn select_bot_sim_action(
@@ -369,9 +414,10 @@ fn select_bot_sim_action(
     opp_tracker: &OpponentTracker,
     rng: &mut SmallRng,
 ) -> (u8, crate::cfr::opponent_model::DecisionTrace) {
+    let max_nash_bb = if turn.used_preflop_hu { 7 } else { 12 };
     let short_choice = if game.round == ROUND_PREFLOP
         && turn.cur_my_chips > 0
-        && turn.cur_my_chips <= BIG_BLIND * 12
+        && turn.cur_my_chips <= BIG_BLIND * max_nash_bb
     {
         opp_tracker.select_short_stack_preflop_action(&ShortStackRequest {
             bucket: turn.current_bucket,
@@ -416,6 +462,7 @@ fn select_bot_sim_action(
                 my_chips: turn.cur_my_chips,
                 opp_chips: Some(turn.cur_opp_chips),
                 from_subgame: turn.used_subgame,
+                from_preflop_hu: turn.used_preflop_hu,
                 my_player: Some(my_player),
                 history: Some(&game.history),
                 ..Default::default()

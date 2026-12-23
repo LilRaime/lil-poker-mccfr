@@ -12,8 +12,8 @@ use super::transport::LiveEndpoints;
 use crate::{
     PokerResult,
     cfr::{
-        DecisionTrace, OpponentTracker, Preflop6MaxModel, StrategyLookupIndex, SubgameContext,
-        SubgameSolver, preflop_6max::PF6_SEAT_NAMES,
+        DecisionTrace, OpponentTracker, Preflop6MaxModel, PreflopHuModel, StrategyLookupIndex,
+        SubgameContext, SubgameSolver, preflop_6max::PF6_SEAT_NAMES,
     },
     game::config::HOLDEM_NUM_ACTIONS,
     live::{
@@ -39,6 +39,7 @@ pub(super) struct LiveSession {
     pub(super) strategy_index: Arc<StrategyLookupIndex>,
     pub(super) compact_strategy: Arc<CompactStrategy>,
     pub(super) preflop_6max: Option<Arc<Preflop6MaxModel>>,
+    pub(super) preflop_hu: Option<Arc<PreflopHuModel>>,
 }
 
 pub(super) fn game_log_env_enabled(default_val: bool) -> bool {
@@ -127,6 +128,8 @@ impl LiveSession {
                 "subgame"
             } else if trace.used_preflop_6max {
                 "pf6"
+            } else if trace.used_preflop_hu {
+                "pfhu"
             } else {
                 "bp"
             };
@@ -235,6 +238,7 @@ impl LiveSession {
         let strat_clone = Arc::clone(&self.compact_strategy);
         let index_clone = Arc::clone(&self.strategy_index);
         let pf6_clone = self.preflop_6max.as_ref().map(Arc::clone);
+        let pf_hu_clone = self.preflop_hu.as_ref().map(Arc::clone);
         let solver_opt = params
             .subgame_search
             .then(|| Arc::clone(&self.subgame_solver));
@@ -259,6 +263,7 @@ impl LiveSession {
         let raises_this_round = turn.raises_this_round;
         let eff_chips = turn.eff_chips;
         let active_opp_trackers_owned = turn.active_opp_trackers.clone();
+        let active_opp_seats_owned = turn.active_opp_seats.clone();
         let icm_bubble_factor = turn.icm_bubble_factor;
         let pf_6max_line = turn.pf_6max_line;
         let primary_opp_seat = turn.primary_opp_seat;
@@ -292,9 +297,11 @@ impl LiveSession {
                     strategy_index: Some(&index_clone),
                     solver: solver_opt.as_deref(),
                     active_opp_trackers: &active_opp_refs,
+                    active_opp_seats: &active_opp_seats_owned,
                     icm_bubble_factor,
                     preflop_6max: pf6_clone.as_deref(),
                     preflop_6max_line: Some(pf_6max_line),
+                    preflop_hu: pf_hu_clone.as_deref(),
                     primary_opp_seat,
                 },
                 &strat_clone,

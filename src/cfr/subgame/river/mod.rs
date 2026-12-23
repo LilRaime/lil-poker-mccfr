@@ -237,7 +237,7 @@ pub(super) fn solve_exact_river(
         my_player: iter_ctx.my_player,
         has_opp_lock,
         use_safe_gadget: params.safe_gadget,
-        num_iters: (params.effective_iterations / 4).clamp(64, 220),
+        num_iters: (params.effective_iterations / 4).clamp(96, 400),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),

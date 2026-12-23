@@ -95,16 +95,15 @@ impl OpponentTracker {
                     return;
                 }
                 let shifted_raise = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_MIN);
-                let call_p = action_idx(ctx.legal_actions, CALL_CHECK).map_or(0.0, |i| probs[i]);
                 let is_flop_subgame_priced_float = ctx.from_subgame
                     && ctx.round == ROUND_FLOP
                     && ctx.active_opponents == 1
                     && !ctx.is_three_flush
-                    && !ctx.is_paired_board
+                    && (!ctx.is_paired_board || ctx.to_call <= ctx.bb * 4)
                     && !ctx.profile.is_passive_station
-                    && pb.is_air_or_weak_draw()
-                    && ctx.pot_odds <= 0.28
-                    && call_p >= 0.60
+                    && (pb.is_air_or_weak_draw() || pb.is_crushed_pair())
+                    && ctx.pot_odds <= 0.32
+                    && ctx.raw_fold_prob <= 0.35
                     && (ctx.my_chips <= 0 || ctx.to_call * 3 < ctx.my_chips);
                 let is_flop_small_overcard_float = ctx.round == ROUND_FLOP
                     && ctx.active_opponents == 1

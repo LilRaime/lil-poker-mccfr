@@ -512,4 +512,31 @@ fn test_subgame_river_dead_stack_check_and_station_air_caps() {
         c_air_cs[CALL_CHECK as usize] == 40 && r_air_cs.contains(GuardId::PostRiverBluffCap),
         "River unpaired air vs confirmed Calling Station must check back via PostRiverBluffCap (counts={c_air_cs:?}, reasons={r_air_cs:?})"
     );
+
+    /* 11. Clean unpaired river subgame pure-rag balanced 75%/100% pot bluff is preserved */
+    let clean_rag_bluff = Spot::post("5h 3h", "Kd 8c 4s 2d 9s")
+        .pot(0, 1_400)
+        .stacks(100, 8_600)
+        .subgame();
+    let balanced_bluff: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.10, 0.0, 0.0, 0.45, 0.45, 0.0, 0.0];
+    let (c_rag, r_rag) =
+        clean_rag_bluff.sample(&neutral, &balanced_bluff, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        !r_rag.contains(GuardId::PostRiverBluffCap)
+            && c_rag[RAISE_HALF_POT as usize] + c_rag[RAISE_POT as usize] >= 60,
+        "Clean unpaired river subgame pure-rag balanced bluff must be preserved (counts={c_rag:?}, reasons={r_rag:?})"
+    );
+
+    /* 12. Clean river Overpair value-raise vs small block bet unlocks from PostSubgameReraiseCap */
+    let clean_river_op = Spot::post("As Ah", "Kd 8c 4s 2d 9s")
+        .pot(600, 2_800)
+        .stacks(100, 8_000)
+        .subgame();
+    let op_raise_mix: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.15, 0.0, 0.25, 0.35, 0.25, 0.0, 0.0];
+    let (c_op, r_op) = clean_river_op.sample(&neutral, &op_raise_mix, &LEGAL_FULL, 80, &mut rng);
+    let op_raises: usize = c_op[RAISE_MIN as usize..].iter().sum();
+    assert!(
+        !r_op.contains(GuardId::PostSubgameReraiseCap) && op_raises >= 50,
+        "Clean river Overpair facing small block bet must unlock value-raises (counts={c_op:?}, reasons={r_op:?})"
+    );
 }

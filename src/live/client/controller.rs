@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     cfr::{
         BubbleFactorRequest, GuardTuning, OpponentTracker, Preflop6MaxLine, SubgameContext,
-        compute_bubble_factor,
+        compute_bubble_factor, preflop_6max::postflop_order,
     },
     game::{
         config::{FOLD, NUM_ROUNDS, RAISE_MIN},
@@ -26,6 +26,7 @@ pub struct TurnContext {
     pub snapshot: LiveSnapshot,
     pub tracker: OpponentTracker,
     pub active_opp_trackers: Vec<OpponentTracker>,
+    pub active_opp_seats: Vec<Option<u8>>,
     pub icm_bubble_factor: Option<f64>,
     pub engine_contributions: [i32; 2],
     pub raises_this_round: u8,
@@ -328,16 +329,32 @@ impl SessionController {
 
         let tracker = self.sync_snapshot_hand_and_tracker(&snapshot, table_players);
         let mut active_opp_trackers = Vec::new();
+        let mut active_opp_seats = Vec::new();
         if snapshot.active_opponents >= 2 {
-            for (name, st) in &self.table_tracker.opp_states {
-                if !st.is_folded
-                    && let Some(t) = self.trackers.get(name)
-                {
-                    active_opp_trackers.push(t.clone());
-                    if active_opp_trackers.len() >= 5 {
-                        break;
+            let mut active_entries: Vec<(Option<u8>, &str, OpponentTracker)> = self
+                .table_tracker
+                .opp_states
+                .iter()
+                .filter_map(|(name, st)| {
+                    if st.is_folded {
+                        return None;
                     }
-                }
+                    let t = self.trackers.get(name)?.clone();
+                    let seat_pos = st
+                        .seat_pos
+                        .or_else(|| self.table_tracker.seat_positions.get(name).copied());
+                    Some((seat_pos, name.as_str(), t))
+                })
+                .collect();
+            active_entries.sort_by(|a, b| {
+                a.0.map_or(u8::MAX, postflop_order)
+                    .cmp(&b.0.map_or(u8::MAX, postflop_order))
+                    .then_with(|| a.1.cmp(b.1))
+            });
+            active_entries.truncate(5);
+            for (seat_pos, _, t) in active_entries {
+                active_opp_seats.push(seat_pos);
+                active_opp_trackers.push(t);
             }
         }
         let icm_bubble_factor = if let Some(ref payouts) = self.icm_payouts
@@ -387,6 +404,7 @@ impl SessionController {
             snapshot,
             tracker,
             active_opp_trackers,
+            active_opp_seats,
             icm_bubble_factor,
             engine_contributions,
             raises_this_round,

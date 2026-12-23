@@ -401,7 +401,7 @@ pub(in crate::cfr::subgame) fn select_stratified_cards(
         let Some((best_idx, _)) = groups
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.len() >= 8)
+            .filter(|(_, g)| g.len() >= 4)
             .max_by_key(|(_, g)| g.len())
         else {
             break;

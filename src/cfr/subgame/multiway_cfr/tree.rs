@@ -1,5 +1,7 @@
 /*! Compact 3-Player Betting State, Action Filtering, and Tree Arena for 3-Way PCFR+ */
 
+use super::super::solver::OppStreetProfile;
+use super::super::traversal::compute_opponent_node_lock_multipliers_for_round;
 use super::PRIOR_WEIGHT;
 use super::tensors::SeatRange;
 use crate::{
@@ -138,6 +140,22 @@ impl ThreeWayState {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct SeatLockCfg {
+    pub prior_bias: Option<(f64, f64)>,
+    pub profile: Option<OppStreetProfile>,
+}
+
+impl SeatLockCfg {
+    #[inline]
+    pub(super) fn is_active(self) -> bool {
+        self.prior_bias.is_some()
+            || self
+                .profile
+                .is_some_and(OppStreetProfile::has_significant_deviation)
+    }
+}
+
 pub(super) enum MwNode {
     FoldWin {
         winner: usize,
@@ -155,10 +173,12 @@ pub(super) enum MwNode {
     },
     Decision {
         player: usize,
+        facing_bet: bool,
         legal: [u8; MAX_3WAY_ACTIONS],
         legal_len: usize,
         children: [usize; MAX_3WAY_ACTIONS],
         data_offset: usize,
+        lock_offset: usize,
     },
 }
 
@@ -166,6 +186,7 @@ pub(super) struct MwArena {
     pub regrets: Vec<f64>,
     pub pred_regrets: Vec<f64>,
     pub strat_sums: Vec<f64>,
+    pub opp_locks: Vec<(f64, f64)>,
 }
 
 impl MwArena {
@@ -174,6 +195,7 @@ impl MwArena {
             regrets: Vec::with_capacity(16_384),
             pred_regrets: Vec::with_capacity(16_384),
             strat_sums: Vec::with_capacity(16_384),
+            opp_locks: Vec::with_capacity(1_024),
         }
     }
 }
@@ -258,8 +280,9 @@ fn push_mw_node_tables(
     st: &ThreeWayState,
     round: u8,
     seat_range: &SeatRange,
+    seat_lock: SeatLockCfg,
     legal: &[u8],
-) -> usize {
+) -> (usize, usize) {
     let offset = arena.regrets.len();
     let legal_len = legal.len();
     let total = seat_range.len * legal_len;
@@ -267,7 +290,16 @@ fn push_mw_node_tables(
     arena.pred_regrets.reserve(total);
     arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
     let to_call = (st.current_bet - st.street_bet[st.active]).max(0);
+    let facing_bet = to_call > 0;
     let pot = st.contribs[0] + st.contribs[1] + st.contribs[2];
+    let has_lock = seat_lock.is_active();
+    let lock_offset = if has_lock {
+        let lo = arena.opp_locks.len();
+        arena.opp_locks.reserve(seat_range.len);
+        lo
+    } else {
+        usize::MAX
+    };
     for &base_b in seat_range.bases.iter().take(seat_range.len) {
         let prior = get_postflop_fallback_by_bucket(base_b as usize, round, to_call, pot, legal);
         for &a in legal {
@@ -275,8 +307,19 @@ fn push_mw_node_tables(
             arena.regrets.push(r);
             arena.pred_regrets.push(r);
         }
+        if has_lock {
+            arena
+                .opp_locks
+                .push(compute_opponent_node_lock_multipliers_for_round(
+                    round,
+                    facing_bet,
+                    Some(base_b as usize),
+                    seat_lock.prior_bias,
+                    seat_lock.profile,
+                ));
+        }
     }
-    offset
+    (offset, lock_offset)
 }
 
 fn terminal_node(st: &ThreeWayState) -> MwNode {
@@ -309,6 +352,7 @@ pub(super) fn build_mw_tree(
     st: &ThreeWayState,
     round: u8,
     seats: &[SeatRange; 3],
+    seat_locks: &[SeatLockCfg; 3],
     root_legal: &[u8],
 ) -> usize {
     let idx = nodes.len();
@@ -323,7 +367,15 @@ pub(super) fn build_mw_tree(
         return idx;
     }
     let player = st.active;
-    let data_offset = push_mw_node_tables(arena, st, round, &seats[player], &legal[..legal_len]);
+    let facing_bet = st.current_bet > st.street_bet[player];
+    let (data_offset, lock_offset) = push_mw_node_tables(
+        arena,
+        st,
+        round,
+        &seats[player],
+        seat_locks[player],
+        &legal[..legal_len],
+    );
     nodes.push(MwNode::FoldWin {
         winner: 0,
         contribs: st.contribs,
@@ -331,14 +383,16 @@ pub(super) fn build_mw_tree(
     let mut children = [0usize; MAX_3WAY_ACTIONS];
     for (k, &a) in legal[..legal_len].iter().enumerate() {
         let nxt = st.apply(a);
-        children[k] = build_mw_tree(nodes, arena, &nxt, round, seats, root_legal);
+        children[k] = build_mw_tree(nodes, arena, &nxt, round, seats, seat_locks, root_legal);
     }
     nodes[idx] = MwNode::Decision {
         player,
+        facing_bet,
         legal,
         legal_len,
         children,
         data_offset,
+        lock_offset,
     };
     idx
 }

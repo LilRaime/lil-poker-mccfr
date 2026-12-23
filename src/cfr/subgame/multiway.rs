@@ -14,8 +14,9 @@ use crate::{
     cfr::opponent_model::OpponentTracker,
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN,
-            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP, ROUND_TURN,
+            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS, NUM_ROUNDS,
+            RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP,
+            ROUND_TURN,
         },
         holdem::{ALL_52_CARDS, Card, RoundHistory, evaluate_7cards},
     },
@@ -41,6 +42,9 @@ pub struct MultiwayEquityRequest<'a> {
     pub trials: usize,
     pub seat_position: Option<u8>,
     pub my_player: Option<usize>,
+    pub hero_preflop_priors: Option<&'a [f64; NUM_PREFLOP_BUCKETS]>,
+    pub opp_preflop_priors: &'a [Option<[f64; NUM_PREFLOP_BUCKETS]>],
+    pub opp_seats: &'a [Option<u8>],
 }
 
 impl Default for MultiwayEquityRequest<'_> {
@@ -62,6 +66,9 @@ impl Default for MultiwayEquityRequest<'_> {
             trials: DEFAULT_MULTIWAY_TRIALS,
             seat_position: None,
             my_player: None,
+            hero_preflop_priors: None,
+            opp_preflop_priors: &[],
+            opp_seats: &[],
         }
     }
 }
@@ -157,18 +164,12 @@ pub(super) fn build_multiway_opp_dist(
             opp_small_bet_bluff_rate: prof.and_then(|p| p.small_bet_bluff_rate),
             facing_bet_pot_ratio: None,
             eff_stack_bb: None,
-            preflop_prior_override: None,
+            preflop_prior_override: req.opp_preflop_priors.get(opp_idx).and_then(Option::as_ref),
         },
         req.history,
     )
 }
 
-/**
- * Evaluates a multi-way postflop spot (`active_opponents >= 2`):
- * dispatches 3-way pots (`active_opponents == 2`) to the compact deterministic
- * 3-player PCFR+ subgame solver, falling back to blocker-safe Monte-Carlo for
- * 4-to-6-way pots.
- */
 fn estimate_multiway_mc_equity(
     req: &MultiwayEquityRequest<'_>,
     k: usize,
@@ -361,6 +362,12 @@ fn compute_multiway_action_probs(
     (fold_equity_bet, call_ev_chips, action_probs)
 }
 
+/**
+ * Evaluates a multi-way postflop spot (`active_opponents >= 2`):
+ * dispatches 3-way pots (`active_opponents == 2`) to the compact deterministic
+ * 3-player PCFR+ subgame solver, falling back to blocker-safe Monte-Carlo for
+ * 4-to-6-way pots.
+ */
 pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<MultiwayEvalResult> {
     if req.active_opponents < 2
         || req.round < ROUND_FLOP

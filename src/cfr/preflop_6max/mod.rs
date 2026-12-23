@@ -13,7 +13,9 @@ mod game;
 mod model;
 mod solver;
 
-pub use equity::{Equity169Table, canonical_hand_combos, canonical_hand_representative};
+pub use equity::{
+    Equity169Table, canonical_hand_combos, canonical_hand_representative, hand_playability_bonus,
+};
 pub use game::{
     DecisionNode, Preflop6MaxTree, TerminalLeaf, build_preflop_6max_tree, evaluate_leaf_payoff,
 };

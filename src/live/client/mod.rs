@@ -64,7 +64,8 @@ mod runtime {
     use crate::{
         PokerResult,
         cfr::{
-            GuardTuning, Preflop6MaxModel, SubgameSolver, opponent_model::DEFAULT_PROFILES_PATH,
+            GuardTuning, Preflop6MaxModel, PreflopHuModel, SubgameSolver,
+            opponent_model::DEFAULT_PROFILES_PATH,
         },
     };
 
@@ -78,6 +79,7 @@ mod runtime {
         pub guard_tuning: GuardTuning,
         pub icm_payouts: Option<Vec<f64>>,
         pub preflop_6max_path: Option<String>,
+        pub preflop_hu_path: Option<String>,
     }
 
     impl Default for LiveBotOptions {
@@ -88,6 +90,7 @@ mod runtime {
                 guard_tuning: GuardTuning::default(),
                 icm_payouts: None,
                 preflop_6max_path: None,
+                preflop_hu_path: None,
             }
         }
     }
@@ -113,6 +116,7 @@ mod runtime {
                 guard_tuning,
                 icm_payouts: None,
                 preflop_6max_path: None,
+                preflop_hu_path: None,
             },
             shutdown,
         )
@@ -209,6 +213,7 @@ mod runtime {
             guard_tuning,
             icm_payouts,
             preflop_6max_path,
+            preflop_hu_path,
         } = opts;
         tracing::info!(
             url = %url,
@@ -238,6 +243,19 @@ mod runtime {
                 "6-max preflop equilibrium model loaded"
             );
         }
+        let preflop_hu = match preflop_hu_path.as_deref() {
+            Some(p) => PreflopHuModel::load_if_exists(p),
+            None => PreflopHuModel::load_default(),
+        }
+        .map(Arc::new);
+        if let Some(ref pf_hu) = preflop_hu {
+            tracing::info!(
+                infosets = pf_hu.len(),
+                ram_mb = format_args!("{:.2}", pf_hu.ram_mb()),
+                stacks = ?pf_hu.stacks_bb(),
+                "HU preflop equilibrium model loaded"
+            );
+        }
 
         let Some((jar, client, player_id, initial_ws)) = connect_live_ws(url, room, name).await?
         else {
@@ -255,6 +273,7 @@ mod runtime {
             strategy_index: Arc::new(strategy_index),
             compact_strategy: Arc::new(compact_strategy),
             preflop_6max,
+            preflop_hu,
         };
 
         let mut current_ws = Some(initial_ws);

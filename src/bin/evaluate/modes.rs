@@ -217,6 +217,8 @@ pub(crate) fn run_gauntlet_mode(
                 stack_size: chips,
                 subgame_iterations: args.subgame_iters,
                 subgame_flop_trigger_pot: args.subgame_flop_bb.max(0) * BIG_BLIND,
+                preflop_hu_path: args.preflop_hu.as_deref(),
+                disable_preflop_hu: args.no_preflop_hu,
             },
             strategy,
             strategy_index,
@@ -289,6 +291,8 @@ pub(crate) fn run_standard_holdem_mode(
                 quiet: false,
                 subgame_iterations: args.subgame_iters,
                 subgame_flop_trigger_pot: args.subgame_flop_bb.max(0) * BIG_BLIND,
+                preflop_hu_path: args.preflop_hu.as_deref(),
+                disable_preflop_hu: args.no_preflop_hu,
                 ..Default::default()
             },
             strategy,

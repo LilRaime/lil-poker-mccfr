@@ -312,7 +312,7 @@ fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> 
         );
     }
     let danger_pair_pot_cap = if ctx.from_subgame {
-        ctx.bb * 5
+        ctx.bb * 10
     } else {
         ctx.bb * 8
     };

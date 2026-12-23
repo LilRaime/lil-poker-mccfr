@@ -164,28 +164,28 @@ pub(in crate::cfr::subgame) fn dynamic_street_bucket_cap(
             if is_shallow || pot >= BIG_BLIND * 12 || active_combos <= 140 {
                 30
             } else {
-                26
+                28
             }
         }
         ROUND_TURN => {
             if max_depth_streets <= 1 || is_shallow || active_combos <= 120 {
-                16
+                18
             } else if eff_rem > pot_safe.saturating_mul(6) {
-                12
-            } else {
                 14
+            } else {
+                16
             }
         }
         ROUND_FLOP => {
             if max_depth_streets <= 1 || is_shallow {
-                16
+                18
             } else if eff_rem > pot_safe.saturating_mul(8) {
-                12
-            } else {
                 14
+            } else {
+                16
             }
         }
-        _ => 14,
+        _ => 16,
     }
 }
 

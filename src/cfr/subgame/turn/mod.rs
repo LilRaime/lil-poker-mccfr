@@ -1,8 +1,8 @@
 /*!
  * Exact Deterministic Vectorized 2-Street Turn+River CFR+ Solver.
  *
- * Compresses Turn ranges into `(base_bucket, score)` quantile buckets (`<= 12`, with
- * Hero's exact hand preserved in slot 0), evaluating `<= 8` stratified River board runouts
+ * Compresses Turn ranges into `(base_bucket, score)` quantile buckets (`<= 18`, with
+ * Hero's exact hand preserved in slot 0), evaluating `<= 12` stratified River board runouts
  * and stratum-weighted All-In River expectations with blocker-aware compatibility matrices.
  */
 
@@ -35,7 +35,7 @@ use crate::{
 use eval::{collect_turn_street_posterior, eval_turn_exact_avg};
 use rayon::prelude::*;
 
-const MAX_STRATIFIED_RIVERS: usize = 8;
+const MAX_STRATIFIED_RIVERS: usize = 12;
 const TURN_BOARD_CARDS: usize = 4;
 
 struct TurnRanges {
@@ -518,7 +518,7 @@ pub(super) fn solve_exact_turn(
         my_player: iter_ctx.my_player,
         has_opp_lock,
         use_safe_gadget: params.safe_gadget,
-        num_iters: (params.effective_iterations / 16).clamp(48, 104),
+        num_iters: (params.effective_iterations / 12).clamp(64, 180),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),

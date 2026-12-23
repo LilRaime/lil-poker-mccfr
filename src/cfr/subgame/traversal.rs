@@ -257,8 +257,8 @@ pub(super) fn filter_subgame_legal_actions_buf(
 }
 
 #[inline]
-pub(super) fn compute_opponent_node_lock_multipliers(
-    game: &TexasHoldemGame,
+pub(super) fn compute_opponent_node_lock_multipliers_for_round(
+    round: u8,
     facing_bet: bool,
     postflop_bucket: Option<usize>,
     opp_prior_bias: Option<(f64, f64)>,
@@ -267,7 +267,7 @@ pub(super) fn compute_opponent_node_lock_multipliers(
     let (mut fold_m, mut raise_m) = opp_prior_bias.unwrap_or((1.0, 1.0));
     if let Some(prof) = opp_profile {
         if facing_bet {
-            let street_fold = match game.round {
+            let street_fold = match round {
                 ROUND_FLOP => prof.flop_fold_to_cbet.map(|f| (f / 0.42).clamp(0.75, 1.55)),
                 ROUND_TURN => prof
                     .turn_fold_to_barrel
@@ -291,7 +291,7 @@ pub(super) fn compute_opponent_node_lock_multipliers(
             let ex = ((f - 0.15) / 0.30).clamp(0.0, 1.0);
             raise_m = (raise_m * (1.0 + 0.28 * ex)).min(1.42);
         }
-        if game.round >= ROUND_TURN
+        if round >= ROUND_TURN
             && postflop_bucket.is_some_and(|b| b < BUCKET_WEAK_PAIR_MIN)
             && let Some(vr) = prof.overbet_value_rate
         {
@@ -307,6 +307,23 @@ pub(super) fn compute_opponent_node_lock_multipliers(
         }
     }
     (fold_m, raise_m)
+}
+
+#[inline]
+pub(super) fn compute_opponent_node_lock_multipliers(
+    game: &TexasHoldemGame,
+    facing_bet: bool,
+    postflop_bucket: Option<usize>,
+    opp_prior_bias: Option<(f64, f64)>,
+    opp_profile: Option<OppStreetProfile>,
+) -> (f64, f64) {
+    compute_opponent_node_lock_multipliers_for_round(
+        game.round,
+        facing_bet,
+        postflop_bucket,
+        opp_prior_bias,
+        opp_profile,
+    )
 }
 
 #[inline]

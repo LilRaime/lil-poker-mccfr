@@ -1,9 +1,9 @@
 /*!
  * Exact Deterministic Vectorized Depth-Limited Flop CFR+ Solver.
  *
- * Compresses Flop ranges into `(base_bucket, score)` quantile buckets (`<= 10`, with
- * Hero's exact hand preserved in slot 0), evaluates `<= 6..8` stratified Turn runouts
- * each averaged over 4 stratified River cards with 52-card blocker compatibility matrices
+ * Compresses Flop ranges into `(base_bucket, score)` quantile buckets (`<= 18`, with
+ * Hero's exact hand preserved in slot 0), evaluates `<= 8..12` stratified Turn runouts
+ * each averaged over 6 stratified River cards with 52-card blocker compatibility matrices
  * and Pluribus-style Turn/River continuation leaves.
  */
 
@@ -35,9 +35,9 @@ use crate::{
 use eval::{collect_flop_street_posterior, eval_flop_exact_avg};
 use rayon::prelude::*;
 
-const MAX_STRATIFIED_TURNS_D2: usize = 6;
-const MAX_STRATIFIED_TURNS_D1: usize = 10;
-const RIVERS_PER_TURN: usize = 4;
+const MAX_STRATIFIED_TURNS_D2: usize = 8;
+const MAX_STRATIFIED_TURNS_D1: usize = 12;
+const RIVERS_PER_TURN: usize = 6;
 const FLOP_BOARD_CARDS: usize = 3;
 
 struct FlopRanges {
@@ -600,7 +600,7 @@ pub(super) fn solve_exact_flop(
         my_player: iter_ctx.my_player,
         has_opp_lock,
         use_safe_gadget: params.safe_gadget,
-        num_iters: (params.effective_iterations / 16).clamp(48, 128),
+        num_iters: (params.effective_iterations / 12).clamp(64, 220),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),

@@ -16,23 +16,26 @@ use super::multiway::{
     compute_multiway_seed, opponent_base_fold_prob,
 };
 use super::reach::{OpponentReachDistribution, ReachRequest};
+use super::root::compute_opp_prior_bias;
+use super::traversal::apply_opponent_node_lock_weights;
 use crate::{
-    cfr::abstraction::postflop_equity_bucket_with_score,
+    cfr::{abstraction::postflop_equity_bucket_with_score, preflop_6max::postflop_order},
     game::{
         config::{CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_MIN},
         holdem::{ALL_52_CARDS, Card, evaluate_7cards},
     },
 };
 use tensors::{EquityTensors, MAX_3WAY_BUCKETS, SeatRange, build_equity_tensors, build_runouts};
-use tree::{MAX_3WAY_ACTIONS, MwArena, MwNode, ThreeWayState, build_mw_tree};
+use tree::{MAX_3WAY_ACTIONS, MwArena, MwNode, SeatLockCfg, ThreeWayState, build_mw_tree};
 
-const CFR_ITERS: usize = 150;
-const CFR_BURN_IN: usize = 35;
+const CFR_ITERS: usize = 180;
+const CFR_BURN_IN: usize = 45;
 const PRIOR_WEIGHT: f64 = 1.5;
 
 struct SweepCtx<'a> {
     tensors: &'a EquityTensors,
     lens: [usize; 3],
+    seat_bases: [[u8; MAX_3WAY_BUCKETS]; 3],
     traverser: usize,
     hero_seat: usize,
     icm_bf: f64,
@@ -137,18 +140,39 @@ fn traverse_mw_cfr(
         }
         MwNode::Decision {
             player,
+            facing_bet,
+            legal,
             legal_len,
             children,
             data_offset,
-            ..
+            lock_offset,
         } => {
             let p = *player;
             let p_len = ctx.lens[p];
             let l_len = *legal_len;
+            let apply_lock = t == ctx.hero_seat && p != ctx.hero_seat && *lock_offset != usize::MAX;
             let mut strats = [[0.0f64; HOLDEM_NUM_ACTIONS]; MAX_3WAY_BUCKETS];
             for (i, st_row) in strats.iter_mut().enumerate().take(p_len) {
                 let base = *data_offset + i * l_len;
                 regret_match_dense(&arena.pred_regrets[base..base + l_len], st_row);
+                if apply_lock {
+                    let mut sparse = [0.0f64; HOLDEM_NUM_ACTIONS];
+                    for (k, &a) in legal[..l_len].iter().enumerate() {
+                        sparse[a as usize] = st_row[k];
+                    }
+                    let (fold_m, raise_m) = arena.opp_locks[*lock_offset + i];
+                    apply_opponent_node_lock_weights(
+                        &mut sparse,
+                        *facing_bet,
+                        Some(ctx.seat_bases[p][i] as usize),
+                        fold_m,
+                        raise_m,
+                        &legal[..l_len],
+                    );
+                    for (k, &a) in legal[..l_len].iter().enumerate() {
+                        st_row[k] = sparse[a as usize];
+                    }
+                }
             }
 
             if p == t {
@@ -200,20 +224,49 @@ fn traverse_mw_cfr(
     }
 }
 
-fn resolve_hero_seat(req: &MultiwayEquityRequest<'_>) -> usize {
+fn resolve_3way_seat_layout(req: &MultiwayEquityRequest<'_>) -> (usize, usize, usize) {
     if let Some(p) = req.my_player
         && p < 3
     {
-        return p;
+        return (p, (p + 1) % 3, (p + 2) % 3);
     }
-    if let Some(sp) = req.seat_position {
-        return match sp {
+    if let (Some(hs), Some(Some(s0)), Some(Some(s1))) = (
+        req.seat_position,
+        req.opp_seats.first().copied(),
+        req.opp_seats.get(1).copied(),
+    ) && hs < 6
+        && s0 < 6
+        && s1 < 6
+        && hs != s0
+        && hs != s1
+        && s0 != s1
+    {
+        let mut ordered = [
+            (postflop_order(hs), 0usize),
+            (postflop_order(s0), 1usize),
+            (postflop_order(s1), 2usize),
+        ];
+        ordered.sort_unstable_by_key(|&(ord, _)| ord);
+        let mut slot_of = [0usize; 3];
+        for (seat_idx, &(_, actor)) in ordered.iter().enumerate() {
+            slot_of[actor] = seat_idx;
+        }
+        return (slot_of[0], slot_of[1], slot_of[2]);
+    }
+    let hero = if let Some(sp) = req.seat_position
+        && sp < 6
+    {
+        match postflop_order(sp) {
             0 | 1 => 0,
             2 | 3 => 1,
             _ => 2,
-        };
-    }
-    if req.to_call > 0 { 2 } else { 1 }
+        }
+    } else if req.to_call > 0 {
+        2
+    } else {
+        1
+    };
+    (hero, (hero + 1) % 3, (hero + 2) % 3)
 }
 
 fn build_root_state(req: &MultiwayEquityRequest<'_>, hero_seat: usize) -> ThreeWayState {
@@ -332,10 +385,12 @@ fn compute_root_fold_equity_bet(
     let next1 = children[bet_k];
     let MwNode::Decision {
         player: p1,
+        facing_bet: fb1,
         legal: l1,
         legal_len: ll1,
         children: c1,
         data_offset: off1,
+        lock_offset: lo1,
     } = &nodes[next1]
     else {
         return fallback_fe;
@@ -346,19 +401,32 @@ fn compute_root_fold_equity_bet(
     let mut p1_fold = 0.0f64;
     for (i, &ri) in seats[*p1].reach.iter().enumerate().take(seats[*p1].len) {
         let b = *off1 + i * *ll1;
-        let st = normalize_avg_dense(
+        let mut st = normalize_avg_dense(
             &arena.strat_sums[b..b + *ll1],
             &arena.regrets[b..b + *ll1],
             &l1[..*ll1],
         );
+        if *lo1 != usize::MAX {
+            let (fold_m, raise_m) = arena.opp_locks[*lo1 + i];
+            apply_opponent_node_lock_weights(
+                &mut st,
+                *fb1,
+                Some(seats[*p1].bases[i] as usize),
+                fold_m,
+                raise_m,
+                &l1[..*ll1],
+            );
+        }
         p1_fold += ri * st[FOLD as usize];
     }
     let next2 = c1[f1_k];
     let p2_fold = if let MwNode::Decision {
         player: p2,
+        facing_bet: fb2,
         legal: l2,
         legal_len: ll2,
         data_offset: off2,
+        lock_offset: lo2,
         ..
     } = &nodes[next2]
     {
@@ -366,11 +434,22 @@ fn compute_root_fold_equity_bet(
             let mut acc = 0.0f64;
             for (i, &ri) in seats[*p2].reach.iter().enumerate().take(seats[*p2].len) {
                 let b = *off2 + i * *ll2;
-                let st = normalize_avg_dense(
+                let mut st = normalize_avg_dense(
                     &arena.strat_sums[b..b + *ll2],
                     &arena.regrets[b..b + *ll2],
                     &l2[..*ll2],
                 );
+                if *lo2 != usize::MAX {
+                    let (fold_m, raise_m) = arena.opp_locks[*lo2 + i];
+                    apply_opponent_node_lock_weights(
+                        &mut st,
+                        *fb2,
+                        Some(seats[*p2].bases[i] as usize),
+                        fold_m,
+                        raise_m,
+                        &l2[..*ll2],
+                    );
+                }
                 acc += ri * st[FOLD as usize];
             }
             acc
@@ -413,9 +492,7 @@ pub(super) fn solve_3way_postflop_cfr(
         .filter(|&c| !board.contains(&c))
         .collect();
 
-    let hero_seat = resolve_hero_seat(req);
-    let opp_a_seat = (hero_seat + 1) % 3;
-    let opp_b_seat = (hero_seat + 2) % 3;
+    let (hero_seat, opp_a_seat, opp_b_seat) = resolve_3way_seat_layout(req);
     let opp_a_dist = build_multiway_opp_dist(req, &rem_deck, board_len, 0);
     let opp_b_dist = build_multiway_opp_dist(req, &rem_deck, board_len, 1);
     let hero_dist = OpponentReachDistribution::build(
@@ -423,6 +500,7 @@ pub(super) fn solve_3way_postflop_cfr(
             remaining_deck: &board_only_deck,
             board,
             round: req.round,
+            preflop_prior_override: req.hero_preflop_priors,
             ..Default::default()
         },
         req.history,
@@ -449,6 +527,20 @@ pub(super) fn solve_3way_postflop_cfr(
         seats_opt[2].take()?,
     ];
 
+    let mut seat_locks = [SeatLockCfg::default(); 3];
+    for (seat, tracker_opt) in [
+        (opp_a_seat, req.opp_trackers.first().copied()),
+        (opp_b_seat, req.opp_trackers.get(1).copied()),
+    ] {
+        if let Some(tracker) = tracker_opt {
+            let (vpip, pfr) = tracker.observed_subgame_vpip_pfr();
+            seat_locks[seat] = SeatLockCfg {
+                prior_bias: compute_opp_prior_bias(vpip, pfr),
+                profile: tracker.subgame_street_profile(),
+            };
+        }
+    }
+
     let seed = compute_multiway_seed(req) ^ (hero_seat as u64).wrapping_mul(0x9E37_79B9);
     let runouts = build_runouts(board, req.hole, seed);
     if runouts.is_empty() {
@@ -458,7 +550,7 @@ pub(super) fn solve_3way_postflop_cfr(
     let pot_f =
         (root_state.contribs[0] + root_state.contribs[1] + root_state.contribs[2]).max(1) as f64;
     let spr = (root_state.eff_stack - root_state.contribs[hero_seat]).max(0) as f64 / pot_f;
-    let tensors = build_equity_tensors(&seats, &runouts, req.round, spr);
+    let tensors = build_equity_tensors(&seats, board, &runouts, req.round, spr);
 
     let mut nodes = Vec::with_capacity(128);
     let mut arena = MwArena::new();
@@ -468,10 +560,12 @@ pub(super) fn solve_3way_postflop_cfr(
         &root_state,
         req.round,
         &seats,
+        &seat_locks,
         req.legal_actions,
     );
 
     let lens = [seats[0].len, seats[1].len, seats[2].len];
+    let seat_bases = [seats[0].bases, seats[1].bases, seats[2].bases];
     let init_reaches = [seats[0].reach, seats[1].reach, seats[2].reach];
     let icm_bf = req.icm_bubble_factor.unwrap_or(1.0).clamp(1.0, 2.2);
     let mut ev_buf = [0.0f64; MAX_3WAY_BUCKETS];
@@ -487,6 +581,7 @@ pub(super) fn solve_3way_postflop_cfr(
             let ctx = SweepCtx {
                 tensors: &tensors,
                 lens,
+                seat_bases,
                 traverser,
                 hero_seat,
                 icm_bf,

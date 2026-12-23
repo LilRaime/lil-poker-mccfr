@@ -33,6 +33,7 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub is_three_flush: bool,
     pub from_subgame: bool,
     pub from_preflop_6max: bool,
+    pub from_preflop_hu: bool,
     pub raw_fold_prob: f64,
 }
 

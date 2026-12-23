@@ -300,6 +300,7 @@ fn prop_guard_pipeline_simplex_and_legality_invariants() {
             history: None,
             icm_bubble_factor: None,
             from_preflop_6max: false,
+            from_preflop_hu: false,
         };
 
         let (chosen, trace) = tracker.select_action_traced(&req, &mut rng);

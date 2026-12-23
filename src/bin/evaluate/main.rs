@@ -196,6 +196,14 @@ pub(crate) struct Args {
     /** Disable standalone 6-max preflop model (force HU blueprint + multiway guard for A/B) */
     #[arg(long, default_value_t = false)]
     pub(crate) no_preflop_6max: bool,
+
+    /** Optional path to standalone HU preflop equilibrium model (`.cbin`) */
+    #[arg(long)]
+    pub(crate) preflop_hu: Option<String>,
+
+    /** Disable standalone HU preflop model (force HU blueprint + preflop guards for A/B) */
+    #[arg(long, default_value_t = false)]
+    pub(crate) no_preflop_hu: bool,
 }
 
 pub(crate) fn eval_stacks(args: &Args) -> Vec<u32> {
@@ -325,6 +333,8 @@ fn run_holdem_evaluation(args: Args) {
                     guard_tuning,
                     subgame_iterations: args.subgame_iters,
                     subgame_flop_trigger_pot: args.subgame_flop_bb.max(0) * BIG_BLIND,
+                    preflop_hu_path: args.preflop_hu.as_deref(),
+                    disable_preflop_hu: args.no_preflop_hu,
                     ..Default::default()
                 });
             }

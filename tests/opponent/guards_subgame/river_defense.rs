@@ -461,4 +461,17 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
         "Crushed pair river bluff-catch vs neutral opponent must still fold (reasons={:?})",
         tr_cp_neu.guard_reasons
     );
+
+    /* 13. Clean 3-bet pot non-overbet river call with Top Pair preserves confident subgame CALL */
+    let clean_3bet_tp = Spot::post("As Qh", "Qd 8c 4s 2d 7s")
+        .pot(2_800, 5_600)
+        .stacks(100, 6_000)
+        .subgame();
+    let call_90: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
+    let (act_tp, tr_tp) = clean_3bet_tp.once(&neutral, &call_90, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_tp == CALL_CHECK && !tr_tp.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Clean 3-bet pot non-overbet river call with Top Pair must preserve confident subgame CALL (act={act_tp}, reasons={:?})",
+        tr_tp.guard_reasons
+    );
 }

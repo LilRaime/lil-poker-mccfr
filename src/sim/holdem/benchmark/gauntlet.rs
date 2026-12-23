@@ -27,6 +27,8 @@ pub struct GauntletConfig<'a> {
     pub stack_size: i32,
     pub subgame_iterations: usize,
     pub subgame_flop_trigger_pot: i32,
+    pub preflop_hu_path: Option<&'a str>,
+    pub disable_preflop_hu: bool,
 }
 
 impl Default for GauntletConfig<'_> {
@@ -43,6 +45,8 @@ impl Default for GauntletConfig<'_> {
             stack_size: STACK_SIZE,
             subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
             subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
+            preflop_hu_path: None,
+            disable_preflop_hu: false,
         }
     }
 }
@@ -111,6 +115,8 @@ pub fn run_holdem_gauntlet_benchmark_preloaded<S: StrategySource>(
                     stack_size,
                     subgame_iterations: cfg.subgame_iterations,
                     subgame_flop_trigger_pot: cfg.subgame_flop_trigger_pot,
+                    preflop_hu_path: cfg.preflop_hu_path,
+                    disable_preflop_hu: cfg.disable_preflop_hu,
                     ..Default::default()
                 },
                 strategy,

@@ -7,7 +7,8 @@ use super::state::board_len_to_round;
 use crate::{
     cfr::{
         DecisionTrace, GuardId, GuardSet, OpponentTracker, PolicyRequest, Preflop6MaxLine,
-        Preflop6MaxModel, StrategyLookupIndex, StrategySource, SubgameContext, SubgameSolver,
+        Preflop6MaxModel, PreflopHuModel, StrategyLookupIndex, StrategySource, SubgameContext,
+        SubgameSolver,
         abstraction::{
             BUCKET_FLUSH_MIN, BoardFlushTexture, detect_board_texture, postflop_equity_bucket,
             preflop_bucket, preflop_strength_tier,
@@ -50,9 +51,11 @@ pub struct LiveDecisionRequest<'a> {
     pub strategy_index: Option<&'a StrategyLookupIndex>,
     pub solver: Option<&'a SubgameSolver>,
     pub active_opp_trackers: &'a [&'a OpponentTracker],
+    pub active_opp_seats: &'a [Option<u8>],
     pub icm_bubble_factor: Option<f64>,
     pub preflop_6max: Option<&'a Preflop6MaxModel>,
     pub preflop_6max_line: Option<Preflop6MaxLine>,
+    pub preflop_hu: Option<&'a PreflopHuModel>,
     pub primary_opp_seat: Option<u8>,
 }
 
@@ -84,9 +87,11 @@ impl Default for LiveDecisionRequest<'_> {
             strategy_index: None,
             solver: None,
             active_opp_trackers: &[],
+            active_opp_seats: &[],
             icm_bubble_factor: None,
             preflop_6max: None,
             preflop_6max_line: None,
+            preflop_hu: None,
             primary_opp_seat: None,
         }
     }
@@ -145,6 +150,9 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
         && table_players >= 3
         && req.preflop_6max.is_some_and(|m| !m.is_empty())
         && req.seat_position.is_some();
+    let has_pf_hu = round == ROUND_PREFLOP
+        && table_players <= 2
+        && req.preflop_hu.is_some_and(|m| !m.is_empty());
     let state = LiveDecisionState {
         hole: &req.hole,
         board: req.board,
@@ -173,11 +181,11 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
     if let Some(early) = try_extreme_pot_commit_rescue(&state) {
         return early;
     }
-    if let Some(short_res) = try_short_stack_nash_decision(&state, tracker, has_pf6) {
+    if let Some(short_res) = try_short_stack_nash_decision(&state, tracker, has_pf6 || has_pf_hu) {
         return short_res;
     }
 
-    let (raw_probs, use_subgame, used_preflop_6max) = resolve_raw_strategy_probs(
+    let raw_res = resolve_raw_strategy_probs(
         &state,
         tracker,
         LiveSubgameParams {
@@ -189,16 +197,19 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             solver: req.solver,
             solver_ctx,
             active_opp_trackers: req.active_opp_trackers,
+            active_opp_seats: req.active_opp_seats,
             preflop_6max: req.preflop_6max,
             preflop_6max_line: req.preflop_6max_line,
+            preflop_hu: req.preflop_hu,
             primary_opp_seat: req.primary_opp_seat,
         },
         has_pf6,
+        has_pf_hu,
     );
 
     let (chosen_u8, trace) = tracker.select_action_traced(
         &PolicyRequest {
-            raw_probs: &raw_probs,
+            raw_probs: &raw_res.probs,
             legal_actions: &state.legal_u8,
             bucket: state.bucket,
             round: state.round,
@@ -211,8 +222,9 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             table_bb: state.bb,
             my_chips: state.eff_chips,
             opp_chips: None,
-            from_subgame: use_subgame,
-            from_preflop_6max: used_preflop_6max,
+            from_subgame: raw_res.used_subgame,
+            from_preflop_6max: raw_res.used_pf6,
+            from_preflop_hu: raw_res.used_pf_hu,
             my_player: Some(state.my_player),
             history: Some(state.history),
             icm_bubble_factor: state.icm_bubble_factor,

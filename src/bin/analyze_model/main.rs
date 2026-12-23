@@ -78,6 +78,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if compact::has_pf6_header(path) {
         return compact::analyze_preflop_6max_model(&strategy_path, args.pattern.as_deref());
     }
+    if compact::has_pfhu_header(path) {
+        return compact::analyze_preflop_hu_model(&strategy_path, args.pattern.as_deref());
+    }
     if compact::has_cbin_header(path) {
         return compact::analyze_compact_model(&strategy_path, args.pattern.as_deref(), file_size);
     }

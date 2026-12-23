@@ -11,7 +11,7 @@ use super::exact_common::{ExactSolveResult, normalize_avg_dense, regret_match_de
 use super::traversal::apply_opponent_node_lock_weights;
 use crate::game::config::{CALL_CHECK, HOLDEM_NUM_ACTIONS};
 
-/** Fixed upper bound on per-side range clusters (`River <= 31`, `Turn/Flop <= 17`, aligned to 8 lanes). */
+/** Fixed upper bound on per-side range clusters (`River <= 31`, `Turn/Flop <= 19`, aligned to 8 lanes). */
 pub(super) const MAX_EXACT_BUCKETS: usize = 32;
 const MIN_GADGET_FOLLOW: f64 = 0.70;
 
@@ -642,7 +642,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                     max_diff = d;
                 }
             }
-            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 1.0e-3 {
+            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 5.0e-4 {
                 stable_checks += 1;
                 if stable_checks >= 2 {
                     break;

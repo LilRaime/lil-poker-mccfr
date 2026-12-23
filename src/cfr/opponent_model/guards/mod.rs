@@ -45,10 +45,18 @@ impl OpponentTracker {
     ) {
         let ctx = GuardContext::new(self, input);
 
-        /* Standalone 6-max preflop CFR solutions bypass HU preflop heuristics and coarse
-         * multiway folds; retain only confirmed deep-jam exploit call-offs, pot-commitment rescue,
-         * and extreme off-tree jam trash protection. */
-        if ctx.is_preflop && ctx.from_preflop_6max {
+        /* Standalone 6-max / HU preflop CFR solutions bypass HU preflop heuristics and coarse
+         * discipline guards; retain only confirmed station value boosts, deep-jam exploit
+         * call-offs, pot-commitment rescue, and extreme off-tree jam trash protection. */
+        if ctx.is_preflop && (ctx.from_preflop_6max || ctx.from_preflop_hu) {
+            if ctx.from_preflop_hu
+                && ctx.to_call <= ctx.bb
+                && ctx.profile.is_passive_station
+                && self.is_guard_enabled(GuardId::PassiveStationBoost)
+            {
+                reasons.insert(GuardId::PassiveStationBoost);
+                Self::apply_passive_station_boost(probs, &ctx);
+            }
             let pf_tier = preflop_strength_tier(ctx.bucket);
             let facing_deep_jam = ctx.to_call >= ctx.bb * 15
                 && (ctx.is_allin_call
@@ -65,7 +73,8 @@ impl OpponentTracker {
                     shift_action_to(probs, ctx.legal_actions, FOLD, &[CALL_CHECK, ALL_IN]);
                 }
             }
-            if ctx.to_call >= ctx.bb * 12
+            let trash_jam_bb = if ctx.from_preflop_6max { 12 } else { 15 };
+            if ctx.to_call >= ctx.bb * trash_jam_bb
                 && pf_tier >= 7
                 && !ctx.allow_pot_commit_rescue
                 && self.is_guard_enabled(GuardId::ShoveDefenseFold)
