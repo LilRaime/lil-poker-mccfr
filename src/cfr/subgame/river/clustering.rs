@@ -1,0 +1,388 @@
+/*! Dynamic Blocker-Aware Range Clustering and Matrix Construction for Exact River Solver */
+
+use super::super::exact_common::{
+    NUM_SEMANTIC_BANDS, OppComboTotals, RIVER_BAND_PRIORITIES, ScoredCardCombo,
+    allocate_band_slots, card_id, pairwise_sorted_win_lose_compat_with_totals, same_hole_cards,
+};
+use super::super::reach::OpponentReachDistribution;
+use crate::{
+    cfr::abstraction::{
+        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+        postflop_equity_bucket_with_score,
+    },
+    game::{
+        config::{NUM_COMMUNITY_CARDS, NUM_SUITS},
+        holdem::{Card, evaluate_7cards},
+    },
+};
+
+pub(super) struct RiverBucket {
+    pub base_bucket: u8,
+    pub combos: Vec<ScoredCardCombo>,
+}
+
+pub(super) struct RiverRanges {
+    pub hero_buckets: Vec<RiverBucket>,
+    pub opp_buckets: Vec<RiverBucket>,
+    pub hero_bases: Vec<u8>,
+    pub opp_bases: Vec<u8>,
+    pub hero_reach_init: Vec<f64>,
+    pub opp_reach_init: Vec<f64>,
+    /* Row-major `[hero_bucket * num_opp_buckets + opp_bucket]`. */
+    pub win_mat: Vec<f32>,
+    pub lose_mat: Vec<f32>,
+    pub compat_mat: Vec<f32>,
+}
+
+struct RiverBlockerMask {
+    flush_suit: Option<usize>,
+    nut_rank: u8,
+    second_nut_rank: u8,
+    straight_missing_mask: u16,
+}
+
+impl RiverBlockerMask {
+    fn from_board(board_5: &[Card; NUM_COMMUNITY_CARDS]) -> Self {
+        let mut suit_counts = [0u8; NUM_SUITS];
+        let mut suit_masks = [0u16; NUM_SUITS];
+        let mut board_mask = 0u16;
+        for &c in board_5 {
+            let s = c.suit as usize;
+            let bit = 1u16 << (c.rank as usize);
+            suit_counts[s] += 1;
+            suit_masks[s] |= bit;
+            board_mask |= bit;
+        }
+        let max_suit_cnt = suit_counts.iter().copied().max().unwrap_or(0);
+        if max_suit_cnt == 3
+            && let Some((fs, _)) = suit_counts.iter().enumerate().find(|&(_, &cnt)| cnt == 3)
+        {
+            let unseen = 0x1FFFu16 & !suit_masks[fs];
+            let nut_rank = (15 - unseen.leading_zeros()) as u8;
+            let unseen_no_nut = unseen & !(1u16 << nut_rank);
+            let second_nut_rank = if unseen_no_nut != 0 {
+                (15 - unseen_no_nut.leading_zeros()) as u8
+            } else {
+                nut_rank
+            };
+            return Self {
+                flush_suit: Some(fs),
+                nut_rank,
+                second_nut_rank,
+                straight_missing_mask: 0,
+            };
+        }
+        let mut straight_missing_mask = 0u16;
+        if max_suit_cnt < 3 {
+            for start in (0..=8usize).rev() {
+                let win_mask = 0x1Fu16 << start;
+                if (board_mask & win_mask).count_ones() >= 3 {
+                    straight_missing_mask = win_mask & !board_mask;
+                    break;
+                }
+            }
+            if straight_missing_mask == 0 && (board_mask & 0x100Fu16).count_ones() >= 3 {
+                straight_missing_mask = 0x100Fu16 & !board_mask;
+            }
+        }
+        Self {
+            flush_suit: None,
+            nut_rank: 0,
+            second_nut_rank: 0,
+            straight_missing_mask,
+        }
+    }
+
+    #[inline]
+    fn blocker_tag(&self, combo: [Card; 2], category: u64) -> u8 {
+        if let Some(fs) = self.flush_suit
+            && category < 5
+        {
+            let mut tag = 0u8;
+            for c in combo {
+                if c.suit as usize == fs {
+                    let r = c.rank as u8;
+                    if r == self.nut_rank {
+                        return 2;
+                    }
+                    if r == self.second_nut_rank {
+                        tag = 1;
+                    }
+                }
+            }
+            return tag;
+        }
+        if self.straight_missing_mask != 0 && category < 4 {
+            let hole_mask = (1u16 << (combo[0].rank as usize)) | (1u16 << (combo[1].rank as usize));
+            if (hole_mask & self.straight_missing_mask) != 0 {
+                return 1;
+            }
+        }
+        0
+    }
+}
+
+type RiverClusterEntry = (u8, u8, u64, [Card; 2], f64);
+
+fn finalize_quantile_bucket(group: &[RiverClusterEntry]) -> (RiverBucket, f64) {
+    let mut combos: Vec<ScoredCardCombo> = Vec::with_capacity(group.len());
+    let mut total_w = 0.0f64;
+
+    for &(_, _, score, combo, w) in group {
+        combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
+        total_w += w;
+    }
+
+    let half_w = total_w * 0.5;
+    let mut cum_w = 0.0f64;
+    let mut base_bucket = group[group.len() / 2].1;
+    for &(_, base, _, _, w) in group {
+        cum_w += w;
+        if cum_w >= half_w {
+            base_bucket = base;
+            break;
+        }
+    }
+
+    combos.sort_unstable_by_key(|&(score, _, _, _)| score);
+    let inv = if total_w > 1e-15 { 1.0 / total_w } else { 0.0 };
+    for c in &mut combos {
+        c.3 *= inv;
+    }
+
+    (
+        RiverBucket {
+            base_bucket,
+            combos,
+        },
+        total_w,
+    )
+}
+
+fn push_river_entry(
+    entries: &mut [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS],
+    band_masses: &mut [f64; NUM_SEMANTIC_BANDS],
+    board_5: &[Card; NUM_COMMUNITY_CARDS],
+    score: u64,
+    combo: [Card; 2],
+    w: f64,
+    blocker_mask: &RiverBlockerMask,
+) {
+    let category = score >> 32;
+    let base = postflop_equity_bucket_with_score(&combo, board_5, score) as u8;
+    let band = if category == 0 {
+        0
+    } else if base < BUCKET_TOP_PAIR_MIN as u8 {
+        1
+    } else if base < BUCKET_TWO_PAIR_MIN as u8 {
+        2
+    } else if base < BUCKET_TRIPS_MIN as u8 {
+        3
+    } else {
+        4
+    };
+    let blocker = if band < 2 {
+        blocker_mask.blocker_tag(combo, category)
+    } else {
+        0
+    };
+    entries[band].push((blocker, base, score, combo, w));
+    band_masses[band] += w;
+}
+
+fn count_distinct_river_keys(entries: &[RiverClusterEntry]) -> usize {
+    if entries.is_empty() {
+        return 0;
+    }
+    let mut cnt = 1usize;
+    for i in 1..entries.len() {
+        if (entries[i].0, entries[i].2) != (entries[i - 1].0, entries[i - 1].2) {
+            cnt += 1;
+        }
+    }
+    cnt
+}
+
+fn cluster_river_dynamic(
+    mut band_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS],
+    band_masses: &[f64; NUM_SEMANTIC_BANDS],
+    max_buckets: usize,
+) -> (Vec<RiverBucket>, Vec<f64>) {
+    let mut band_distinct = [0usize; NUM_SEMANTIC_BANDS];
+    for b in 0..NUM_SEMANTIC_BANDS {
+        band_entries[b].sort_unstable_by_key(|&(blocker, _, score, _, _)| (blocker, score));
+        band_distinct[b] = count_distinct_river_keys(&band_entries[b]);
+    }
+    let slots = allocate_band_slots(
+        band_masses,
+        &band_distinct,
+        &RIVER_BAND_PRIORITIES,
+        max_buckets,
+    );
+
+    let mut buckets = Vec::with_capacity(max_buckets);
+    let mut bucket_weights = Vec::with_capacity(max_buckets);
+    for b in 0..NUM_SEMANTIC_BANDS {
+        let cap = slots[b];
+        let list = &band_entries[b];
+        if cap == 0 || list.is_empty() {
+            continue;
+        }
+        let mut rem_w = band_masses[b];
+        let exact_keys = band_distinct[b] <= cap;
+        let mut emitted = 0usize;
+        let mut start = 0usize;
+        let mut cur_w = 0.0f64;
+        for idx in 0..list.len() {
+            cur_w += list[idx].4;
+            let is_last = idx + 1 == list.len();
+            let next_same_key =
+                !is_last && (list[idx + 1].0, list[idx + 1].2) == (list[idx].0, list[idx].2);
+            let blocker_boundary = !is_last && b == 0 && list[idx + 1].0 != list[idx].0;
+            let can_split = emitted + 1 < cap;
+            let rem_slots = (cap - emitted).max(1) as f64;
+            let dyn_target = (rem_w / rem_slots).max(1e-15);
+            if is_last
+                || (!next_same_key
+                    && can_split
+                    && (exact_keys
+                        || cur_w >= dyn_target
+                        || (blocker_boundary && cur_w >= dyn_target * 0.20)))
+            {
+                let (rb, bw) = finalize_quantile_bucket(&list[start..=idx]);
+                buckets.push(rb);
+                bucket_weights.push(bw);
+                emitted += 1;
+                rem_w = (rem_w - bw).max(0.0);
+                start = idx + 1;
+                cur_w = 0.0;
+            }
+        }
+    }
+
+    (buckets, bucket_weights)
+}
+
+pub(super) fn build_river_ranges(
+    hole: [Card; 2],
+    board: &[Card],
+    opp_dist: &OpponentReachDistribution,
+    hero_dist: &OpponentReachDistribution,
+    max_buckets: usize,
+) -> Option<RiverRanges> {
+    if board.len() != NUM_COMMUNITY_CARDS {
+        return None;
+    }
+    let board_5: [Card; NUM_COMMUNITY_CARDS] = [board[0], board[1], board[2], board[3], board[4]];
+    let blocker_mask = RiverBlockerMask::from_board(&board_5);
+
+    let mut opp_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS] = Default::default();
+    let mut opp_masses = [0.0f64; NUM_SEMANTIC_BANDS];
+    for (&combo, &w) in opp_dist.combos.iter().zip(opp_dist.weights.iter()) {
+        if !w.is_finite() || w <= 1e-12 {
+            continue;
+        }
+        let score = evaluate_7cards(&combo, &board_5);
+        push_river_entry(
+            &mut opp_entries,
+            &mut opp_masses,
+            &board_5,
+            score,
+            combo,
+            w,
+            &blocker_mask,
+        );
+    }
+    let (opp_buckets, mut opp_reach_init) =
+        cluster_river_dynamic(opp_entries, &opp_masses, max_buckets);
+    let opp_total: f64 = opp_reach_init.iter().sum();
+    if opp_buckets.is_empty() || opp_total <= 1e-12 {
+        return None;
+    }
+    let inv_opp = 1.0 / opp_total;
+    for w in &mut opp_reach_init {
+        *w *= inv_opp;
+    }
+
+    let hero_score = evaluate_7cards(&hole, &board_5);
+    let hero_base = postflop_equity_bucket_with_score(&hole, &board_5, hero_score) as u8;
+    let mut exact_hole_w = 0.0f64;
+    let mut hero_entries: [Vec<RiverClusterEntry>; NUM_SEMANTIC_BANDS] = Default::default();
+    let mut hero_masses = [0.0f64; NUM_SEMANTIC_BANDS];
+
+    for (&combo, &w) in hero_dist.combos.iter().zip(hero_dist.weights.iter()) {
+        if !w.is_finite() || w <= 1e-12 {
+            continue;
+        }
+        if same_hole_cards(combo, hole) {
+            exact_hole_w += w;
+            continue;
+        }
+        let score = evaluate_7cards(&combo, &board_5);
+        push_river_entry(
+            &mut hero_entries,
+            &mut hero_masses,
+            &board_5,
+            score,
+            combo,
+            w,
+            &blocker_mask,
+        );
+    }
+
+    let (mut other_hero_buckets, other_hero_weights) =
+        cluster_river_dynamic(hero_entries, &hero_masses, max_buckets);
+    let mut hero_buckets = Vec::with_capacity(other_hero_buckets.len() + 1);
+    let mut hero_reach_init = Vec::with_capacity(other_hero_weights.len() + 1);
+
+    let slot0_w = exact_hole_w.max(1e-4);
+    hero_buckets.push(RiverBucket {
+        base_bucket: hero_base,
+        combos: vec![(hero_score, card_id(hole[0]), card_id(hole[1]), 1.0)],
+    });
+    hero_reach_init.push(slot0_w);
+    hero_buckets.append(&mut other_hero_buckets);
+    hero_reach_init.extend(other_hero_weights);
+
+    let hero_total: f64 = hero_reach_init.iter().sum();
+    let inv_hero = 1.0 / hero_total.max(1e-12);
+    for w in &mut hero_reach_init {
+        *w *= inv_hero;
+    }
+
+    let hero_bases: Vec<u8> = hero_buckets.iter().map(|b| b.base_bucket).collect();
+    let opp_bases: Vec<u8> = opp_buckets.iter().map(|b| b.base_bucket).collect();
+    let opp_totals: Vec<OppComboTotals> = opp_buckets
+        .iter()
+        .map(|ob| OppComboTotals::from_combos(&ob.combos))
+        .collect();
+    let h_len = hero_buckets.len();
+    let o_len = opp_buckets.len();
+    let mat_len = h_len * o_len;
+    let mut win_mat = vec![0.0f32; mat_len];
+    let mut lose_mat = vec![0.0f32; mat_len];
+    let mut compat_mat = vec![1.0f32; mat_len];
+
+    for (h, hb) in hero_buckets.iter().enumerate() {
+        for (o, (ob, ot)) in opp_buckets.iter().zip(opp_totals.iter()).enumerate() {
+            let (win_c, lose_c, compat_c) =
+                pairwise_sorted_win_lose_compat_with_totals(&hb.combos, &ob.combos, ot);
+            let cell = h * o_len + o;
+            win_mat[cell] = win_c as f32;
+            lose_mat[cell] = lose_c as f32;
+            compat_mat[cell] = compat_c as f32;
+        }
+    }
+
+    Some(RiverRanges {
+        hero_buckets,
+        opp_buckets,
+        hero_bases,
+        opp_bases,
+        hero_reach_init,
+        opp_reach_init,
+        win_mat,
+        lose_mat,
+        compat_mat,
+    })
+}

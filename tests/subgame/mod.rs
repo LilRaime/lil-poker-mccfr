@@ -1,3 +1,4 @@
+mod multiway;
 mod reach;
 mod solver;
 

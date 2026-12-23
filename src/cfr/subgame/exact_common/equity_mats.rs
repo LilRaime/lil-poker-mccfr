@@ -1,0 +1,431 @@
+/*! Blocker-Aware Pairwise Equity Matrices and Stratified Runout Selection */
+
+use super::clustering::{RangeBucket, card_id};
+use crate::game::{
+    config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_RANKS, NUM_SUITS},
+    holdem::{Card, Rank, evaluate_7cards},
+};
+
+/** Packed `(score, card0_id, card1_id, norm_weight)` entry for $O(|H|+|O|)$ blocker-aware sweeps. */
+pub(in crate::cfr::subgame) type ScoredCardCombo = (u64, u8, u8, f64);
+
+/** Computes lightweight board texture flags (`paired`, `flush_danger` in `{0.0, 0.5, 1.0}`). */
+#[inline]
+pub(in crate::cfr::subgame) fn board_leaf_texture(board: &[Card]) -> (bool, f32) {
+    let mut rank_counts = [0u8; NUM_RANKS];
+    let mut suit_counts = [0u8; NUM_SUITS];
+    for &c in board {
+        rank_counts[c.rank as usize] += 1;
+        suit_counts[c.suit as usize] += 1;
+    }
+    let paired = rank_counts.iter().any(|&cnt| cnt >= 2);
+    let max_suit = suit_counts.iter().copied().max().unwrap_or(0);
+    let flush_danger = if max_suit >= 3 {
+        1.0
+    } else if max_suit == 2 {
+        0.5
+    } else {
+        0.0
+    };
+    (paired, flush_danger)
+}
+
+/** Shared runout branch matrix used for stratified Turn branches (Flop) and River branches (Turn). */
+pub(in crate::cfr::subgame) struct RunoutBranchMatrix {
+    pub card: Card,
+    pub prob: f64,
+    pub win_mat: Vec<f32>,
+    pub lose_mat: Vec<f32>,
+    pub compat_mat: Vec<f32>,
+    pub hero_base: Vec<u8>,
+    pub opp_base: Vec<u8>,
+    pub board_paired: bool,
+    pub board_flush_danger: f32,
+}
+
+/** Borrowed grid of evaluated hero/opponent buckets and precomputed blocker totals. */
+pub(in crate::cfr::subgame) struct EvalBucketGrid<'a> {
+    pub hero_eval: &'a [Vec<ScoredCardCombo>],
+    pub hero_valid: &'a [bool],
+    pub opp_eval: &'a [Vec<ScoredCardCombo>],
+    pub opp_valid: &'a [bool],
+    pub opp_totals: &'a [OppComboTotals],
+}
+
+/** Mutable accumulator matrices for probability-weighted win/lose/compatibility sums. */
+pub(in crate::cfr::subgame) struct EquitySumMats {
+    pub win_sum: Vec<f64>,
+    pub lose_sum: Vec<f64>,
+    pub compat_sum: Vec<f64>,
+    pub w_sum: Vec<f64>,
+}
+
+impl EquitySumMats {
+    pub(in crate::cfr::subgame) fn zeros(mat_len: usize) -> Self {
+        Self {
+            win_sum: vec![0.0f64; mat_len],
+            lose_sum: vec![0.0f64; mat_len],
+            compat_sum: vec![0.0f64; mat_len],
+            w_sum: vec![0.0f64; mat_len],
+        }
+    }
+
+    pub(in crate::cfr::subgame) fn normalize(&self) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        normalize_weighted_equity_mats(&self.win_sum, &self.lose_sum, &self.compat_sum, &self.w_sum)
+    }
+
+    pub(in crate::cfr::subgame) fn add_weighted_mats(
+        &mut self,
+        weight: f64,
+        win_mat: &[f32],
+        lose_mat: &[f32],
+        compat_mat: &[f32],
+        child_w_sum: &[f64],
+    ) {
+        for c in 0..self.w_sum.len() {
+            if child_w_sum[c] > 1e-12 {
+                self.win_sum[c] += weight * (win_mat[c] as f64);
+                self.lose_sum[c] += weight * (lose_mat[c] as f64);
+                self.compat_sum[c] += weight * (compat_mat[c] as f64);
+                self.w_sum[c] += weight;
+            }
+        }
+    }
+}
+
+/**
+ * Evaluates every combo in `bucket` not blocked by `excluded` against `board_5`,
+ * sorting `out_combos` by 7-card score and normalizing weights to sum to 1.0.
+ * Returns `Some((best_combo, best_score))` when at least one unblocked combo remains.
+ */
+pub(in crate::cfr::subgame) fn eval_bucket_combos_excluding(
+    bucket: &RangeBucket,
+    board_5: &[Card; NUM_COMMUNITY_CARDS],
+    excluded: &[Card],
+    out_combos: &mut Vec<ScoredCardCombo>,
+) -> Option<([Card; 2], u64)> {
+    out_combos.clear();
+    let mut best_w = -1.0f64;
+    let mut best_score = 0u64;
+    let mut best_combo = bucket.combos[0].0;
+    let mut sum_w = 0.0f64;
+
+    for &(combo, w) in &bucket.combos {
+        if excluded.contains(&combo[0]) || excluded.contains(&combo[1]) {
+            continue;
+        }
+        let score = evaluate_7cards(&combo, board_5);
+        out_combos.push((score, card_id(combo[0]), card_id(combo[1]), w));
+        sum_w += w;
+        if w > best_w {
+            best_w = w;
+            best_score = score;
+            best_combo = combo;
+        }
+    }
+    if sum_w <= 1e-15 {
+        return None;
+    }
+    out_combos.sort_unstable_by_key(|&(score, _, _, _)| score);
+    let inv = 1.0 / sum_w;
+    for c in out_combos.iter_mut() {
+        c.3 *= inv;
+    }
+    Some((best_combo, best_score))
+}
+
+/** Accumulates probability-weighted pairwise blocker-aware equity across all `(hero, opp)` bucket pairs. */
+pub(in crate::cfr::subgame) fn accumulate_pairwise_equity_mat(
+    grid: &EvalBucketGrid<'_>,
+    weight: f64,
+    sums: &mut EquitySumMats,
+) {
+    let h_len = grid.hero_eval.len();
+    let o_len = grid.opp_eval.len();
+    for h in 0..h_len {
+        if !grid.hero_valid[h] {
+            continue;
+        }
+        for o in 0..o_len {
+            if !grid.opp_valid[o] {
+                continue;
+            }
+            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
+                &grid.hero_eval[h],
+                &grid.opp_eval[o],
+                &grid.opp_totals[o],
+            );
+            let cell = h * o_len + o;
+            sums.win_sum[cell] += weight * win_c;
+            sums.lose_sum[cell] += weight * lose_c;
+            sums.compat_sum[cell] += weight * compat_c;
+            sums.w_sum[cell] += weight;
+        }
+    }
+}
+
+/** Computes exact single-runout `(win_mat, lose_mat, compat_mat)` and per-cell validity mask. */
+pub(in crate::cfr::subgame) fn compute_runout_equity_mats(
+    grid: &EvalBucketGrid<'_>,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<u8>) {
+    let h_len = grid.hero_eval.len();
+    let o_len = grid.opp_eval.len();
+    let mat_len = h_len * o_len;
+    let mut s_win = vec![0.5f32; mat_len];
+    let mut s_lose = vec![0.5f32; mat_len];
+    let mut s_compat = vec![1.0f32; mat_len];
+    let mut s_valid = vec![0u8; mat_len];
+
+    for h in 0..h_len {
+        if !grid.hero_valid[h] {
+            continue;
+        }
+        for o in 0..o_len {
+            if !grid.opp_valid[o] {
+                continue;
+            }
+            let (win_c, lose_c, compat_c) = pairwise_sorted_win_lose_compat_with_totals(
+                &grid.hero_eval[h],
+                &grid.opp_eval[o],
+                &grid.opp_totals[o],
+            );
+            let cell = h * o_len + o;
+            s_win[cell] = win_c as f32;
+            s_lose[cell] = lose_c as f32;
+            s_compat[cell] = compat_c as f32;
+            s_valid[cell] = 1;
+        }
+    }
+    (s_win, s_lose, s_compat, s_valid)
+}
+
+/** Merges a single runout's `f32` matrices into running `f64` all-in sums. */
+pub(in crate::cfr::subgame) fn accum_valid_runout_into_sums(
+    weight: f64,
+    branch: &RunoutBranchMatrix,
+    valid: &[u8],
+    allin_sums: &mut EquitySumMats,
+) {
+    for (cell, &v) in valid.iter().enumerate() {
+        if v != 0 {
+            allin_sums.win_sum[cell] += weight * (branch.win_mat[cell] as f64);
+            allin_sums.lose_sum[cell] += weight * (branch.lose_mat[cell] as f64);
+            allin_sums.compat_sum[cell] += weight * (branch.compat_mat[cell] as f64);
+            allin_sums.w_sum[cell] += weight;
+        }
+    }
+}
+
+pub(in crate::cfr::subgame) fn normalize_weighted_equity_mats(
+    win_sum: &[f64],
+    lose_sum: &[f64],
+    compat_sum: &[f64],
+    w_sum: &[f64],
+) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let mat_len = w_sum.len();
+    let mut win_mat = vec![0.5f32; mat_len];
+    let mut lose_mat = vec![0.5f32; mat_len];
+    let mut compat_mat = vec![1.0f32; mat_len];
+    for c in 0..mat_len {
+        let w = w_sum[c];
+        if w > 1e-12 {
+            let inv = 1.0 / w;
+            win_mat[c] = (win_sum[c] * inv) as f32;
+            lose_mat[c] = (lose_sum[c] * inv) as f32;
+            compat_mat[c] = (compat_sum[c] * inv) as f32;
+        }
+    }
+    (win_mat, lose_mat, compat_mat)
+}
+
+/** Precomputed opponent bucket total weight and 52-card blocker histogram. */
+#[derive(Clone, Copy)]
+pub(in crate::cfr::subgame) struct OppComboTotals {
+    pub all_total: f64,
+    pub all_card: [f64; NUM_CARDS_DECK],
+}
+
+impl OppComboTotals {
+    #[inline]
+    pub(in crate::cfr::subgame) fn from_combos(o_combos: &[ScoredCardCombo]) -> Self {
+        let mut all_total = 0.0f64;
+        let mut all_card = [0.0f64; NUM_CARDS_DECK];
+        for &(_, c0, c1, wo) in o_combos {
+            all_total += wo;
+            all_card[c0 as usize] += wo;
+            all_card[c1 as usize] += wo;
+        }
+        Self {
+            all_total,
+            all_card,
+        }
+    }
+}
+
+/**
+ * Exact $O(|H| + |O|)$ blocker-aware pairwise win/lose/compatibility expectations
+ * between two sorted `ScoredCardCombo` slices via 52-card inclusion-exclusion,
+ * reusing precomputed `OppComboTotals`.
+ */
+#[inline]
+pub(in crate::cfr::subgame) fn pairwise_sorted_win_lose_compat_with_totals(
+    h_combos: &[ScoredCardCombo],
+    o_combos: &[ScoredCardCombo],
+    o_totals: &OppComboTotals,
+) -> (f64, f64, f64) {
+    if h_combos.is_empty() || o_combos.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let all_total = o_totals.all_total;
+    let all_card = &o_totals.all_card;
+
+    let mut less = 0usize;
+    let mut le = 0usize;
+    let mut less_total = 0.0f64;
+    let mut le_total = 0.0f64;
+    let mut less_card = [0.0f64; NUM_CARDS_DECK];
+    let mut le_card = [0.0f64; NUM_CARDS_DECK];
+
+    let mut win_eff = 0.0f64;
+    let mut lose_eff = 0.0f64;
+    let mut compat = 0.0f64;
+
+    for &(sh, ha, hb, wh) in h_combos {
+        let ha_u = ha as usize;
+        let hb_u = hb as usize;
+        while less < o_combos.len() && o_combos[less].0 < sh {
+            let (_, oa, ob, wo) = o_combos[less];
+            less_total += wo;
+            less_card[oa as usize] += wo;
+            less_card[ob as usize] += wo;
+            less += 1;
+        }
+        if le < less {
+            le = less;
+            le_total = less_total;
+            le_card = less_card;
+        }
+        while le < o_combos.len() && o_combos[le].0 <= sh {
+            let (_, oa, ob, wo) = o_combos[le];
+            le_total += wo;
+            le_card[oa as usize] += wo;
+            le_card[ob as usize] += wo;
+            le += 1;
+        }
+
+        let win_c = (less_total - less_card[ha_u] - less_card[hb_u]).max(0.0);
+        let lose_c = ((all_total - le_total)
+            - (all_card[ha_u] - le_card[ha_u])
+            - (all_card[hb_u] - le_card[hb_u]))
+            .max(0.0);
+
+        let mut w_self = 0.0f64;
+        for &(_, oa, ob, wo) in &o_combos[less..le] {
+            if (oa == ha && ob == hb) || (oa == hb && ob == ha) {
+                w_self += wo;
+            }
+        }
+        let tot_c = (all_total - all_card[ha_u] - all_card[hb_u] + w_self).max(0.0);
+
+        win_eff += wh * win_c;
+        lose_eff += wh * lose_c;
+        compat += wh * tot_c;
+    }
+
+    let compat_c = compat.clamp(0.0, 1.0);
+    let win_c = win_eff.clamp(0.0, compat_c);
+    let lose_c = lose_eff.clamp(0.0, (compat_c - win_c).max(0.0));
+    (win_c, lose_c, compat_c)
+}
+
+/**
+ * Deterministic board-texture stratification selecting up to `max_groups`
+ * representative runout cards with exact stratum probability weights summing to 1.0.
+ */
+pub(in crate::cfr::subgame) fn select_stratified_cards(
+    all_cards: &[Card],
+    board: &[Card],
+    max_groups: usize,
+) -> Vec<(Card, f64)> {
+    if all_cards.is_empty() || max_groups == 0 {
+        return Vec::new();
+    }
+    let mut suit_counts = [0u8; NUM_SUITS];
+    let mut rank_mask = 0u16;
+    let mut max_board_rank = 0usize;
+    for &c in board {
+        suit_counts[c.suit as usize] += 1;
+        let r = c.rank as usize;
+        rank_mask |= 1u16 << r;
+        if r > max_board_rank {
+            max_board_rank = r;
+        }
+    }
+    let mut board_ranks = [0usize; 5];
+    let mut br_len = 0usize;
+    for r in 0..NUM_RANKS {
+        if (rank_mask & (1u16 << r)) != 0 {
+            board_ranks[br_len] = r;
+            br_len += 1;
+        }
+    }
+
+    let mut strata: [Vec<Card>; 5] = Default::default();
+    for &c in all_cards {
+        let r = c.rank as usize;
+        let s = c.suit as usize;
+        if suit_counts[s] >= 2 {
+            strata[0].push(c);
+        } else if (rank_mask & (1u16 << r)) != 0 {
+            strata[1].push(c);
+        } else {
+            let near_cnt = board_ranks[..br_len]
+                .iter()
+                .filter(|&&br| br.abs_diff(r) <= 2)
+                .count();
+            if near_cnt >= 2 {
+                strata[2].push(c);
+            } else if r > max_board_rank || r >= Rank::Jack as usize {
+                strata[3].push(c);
+            } else {
+                strata[4].push(c);
+            }
+        }
+    }
+
+    let mut groups: Vec<Vec<Card>> = strata.into_iter().filter(|g| !g.is_empty()).collect();
+    for g in &mut groups {
+        g.sort_unstable_by_key(|c| (c.rank as u8, c.suit as u8));
+    }
+    while groups.len() < max_groups {
+        let Some((best_idx, _)) = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| g.len() >= 8)
+            .max_by_key(|(_, g)| g.len())
+        else {
+            break;
+        };
+        let mid = groups[best_idx].len() / 2;
+        let right = groups[best_idx].split_off(mid);
+        groups.push(right);
+    }
+    if groups.len() > max_groups {
+        groups.sort_unstable_by_key(|g| std::cmp::Reverse(g.len()));
+        while groups.len() > max_groups {
+            let tail = groups.pop().unwrap_or_default();
+            if let Some(last) = groups.last_mut() {
+                last.extend(tail);
+            }
+        }
+        for g in &mut groups {
+            g.sort_unstable_by_key(|c| (c.rank as u8, c.suit as u8));
+        }
+    }
+
+    let inv_total = 1.0 / all_cards.len() as f64;
+    groups
+        .into_iter()
+        .map(|g| (g[g.len() / 2], g.len() as f64 * inv_total))
+        .collect()
+}

@@ -169,23 +169,11 @@ pub(super) fn build_multiway_opp_dist(
  * 3-player PCFR+ subgame solver, falling back to blocker-safe Monte-Carlo for
  * 4-to-6-way pots.
  */
-pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<MultiwayEvalResult> {
-    if req.active_opponents < 2
-        || req.round < ROUND_FLOP
-        || req.board.len() < 3
-        || req.legal_actions.is_empty()
-    {
-        return None;
-    }
-
-    if req.active_opponents == 2
-        && let Some(cfr_res) = super::multiway_cfr::solve_3way_postflop_cfr(req)
-    {
-        return Some(cfr_res);
-    }
-
-    let k = req.active_opponents.clamp(2, MAX_ACTIVE_OPPS);
-    let board_len = req.board.len().min(5);
+fn estimate_multiway_mc_equity(
+    req: &MultiwayEquityRequest<'_>,
+    k: usize,
+    board_len: usize,
+) -> Option<f64> {
     let need_board = 5usize.saturating_sub(board_len);
     let mut base_mask = card_bit(req.hole[0]) | card_bit(req.hole[1]);
     for &c in &req.board[..board_len] {
@@ -282,12 +270,18 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
         }
     }
 
-    let win_tie_equity = if valid_trials > 0 {
+    Some(if valid_trials > 0 {
         (win_sum / valid_trials as f64).clamp(0.0, 1.0)
     } else {
         1.0 / (k + 1) as f64
-    };
+    })
+}
 
+fn compute_multiway_action_probs(
+    req: &MultiwayEquityRequest<'_>,
+    k: usize,
+    win_tie_equity: f64,
+) -> (f64, f64, [f64; HOLDEM_NUM_ACTIONS]) {
     let base_folds: Vec<f64> = (0..k)
         .map(|j| opponent_base_fold_prob(req.opp_trackers.get(j).copied(), req.round))
         .collect();
@@ -363,6 +357,30 @@ pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<Multiw
     } else if req.legal_actions.contains(&CALL_CHECK) {
         action_probs[CALL_CHECK as usize] = 1.0;
     }
+
+    (fold_equity_bet, call_ev_chips, action_probs)
+}
+
+pub fn solve_multiway_postflop(req: &MultiwayEquityRequest<'_>) -> Option<MultiwayEvalResult> {
+    if req.active_opponents < 2
+        || req.round < ROUND_FLOP
+        || req.board.len() < 3
+        || req.legal_actions.is_empty()
+    {
+        return None;
+    }
+
+    if req.active_opponents == 2
+        && let Some(cfr_res) = super::multiway_cfr::solve_3way_postflop_cfr(req)
+    {
+        return Some(cfr_res);
+    }
+
+    let k = req.active_opponents.clamp(2, MAX_ACTIVE_OPPS);
+    let board_len = req.board.len().min(5);
+    let win_tie_equity = estimate_multiway_mc_equity(req, k, board_len)?;
+    let (fold_equity_bet, call_ev_chips, action_probs) =
+        compute_multiway_action_probs(req, k, win_tie_equity);
 
     Some(MultiwayEvalResult {
         win_tie_equity,

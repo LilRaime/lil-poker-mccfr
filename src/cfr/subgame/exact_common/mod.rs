@@ -3,7 +3,9 @@
  * for Exact River, Turn, and Flop Solvers.
  */
 
-mod ranges;
+mod carryover;
+mod clustering;
+mod equity_mats;
 mod tree;
 
 use super::reach::{CachedStreetCfv, SolvedStreetPosterior};
@@ -34,5 +36,7 @@ pub(super) struct ExactSolveResult {
     pub solved_posterior: Option<SolvedStreetPosterior>,
 }
 
-pub(super) use ranges::*;
+pub(super) use carryover::*;
+pub(super) use clustering::*;
+pub(super) use equity_mats::*;
 pub(super) use tree::*;

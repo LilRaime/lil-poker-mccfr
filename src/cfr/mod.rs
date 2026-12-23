@@ -1,4 +1,5 @@
 pub mod abstraction;
+mod batch_buffer;
 mod checkpoint;
 pub mod fallback;
 pub mod flat_table;
