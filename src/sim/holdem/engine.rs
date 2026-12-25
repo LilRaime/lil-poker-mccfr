@@ -7,9 +7,9 @@ use rand::rngs::SmallRng;
 use super::strategy::find_strategy_or_fallback_source;
 use crate::{
     cfr::{
-        DecisionTrace, GuardSet, OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest,
-        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
-        SubgameRequest, SubgameSolver,
+        DecisionMaker, DecisionSource, DecisionTrace, GuardSet, OpponentTracker, PFHU_ALL_IN,
+        PfHuActionMapRequest, PolicyRequest, PreflopHuLine, PreflopHuModel, ShortStackRequest,
+        StrategyLookupIndex, StrategySource, SubgameRequest, SubgameSolver,
         abstraction::{postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
@@ -444,6 +444,8 @@ fn select_bot_sim_action(
                 pot_odds_bps: po_bps,
                 raw_top_action: short_act,
                 final_action: short_act,
+                source: DecisionSource::ShortStackNash,
+                decision_maker: DecisionMaker::Guard,
                 guard_reasons: GuardSet::from_id(short_reason),
                 ..Default::default()
             },

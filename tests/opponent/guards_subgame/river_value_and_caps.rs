@@ -539,4 +539,37 @@ fn test_subgame_river_dead_stack_check_and_station_air_caps() {
         !r_op.contains(GuardId::PostSubgameReraiseCap) && op_raises >= 50,
         "Clean river Overpair facing small block bet must unlock value-raises (counts={c_op:?}, reasons={r_op:?})"
     );
+
+    /* 13. High-conviction clean-river subgame K-high bluff preserves RAISE_MIN..=RAISE_POT */
+    let clean_k_high_bluff = Spot::post("Jd Kh", "Ts 2s 3h Ac 7d")
+        .pot(0, 11_340)
+        .stacks(600, 17_309)
+        .subgame();
+    assert_eq!(clean_k_high_bluff.bucket, 8);
+    let high_conv_bluff: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.05, 0.23, 0.34, 0.35, 0.02, 0.01, 0.0];
+    let (c_kh, r_kh) =
+        clean_k_high_bluff.sample(&neutral, &high_conv_bluff, &LEGAL_OPEN, 80, &mut rng);
+    let kh_bets = c_kh[RAISE_MIN as usize]
+        + c_kh[RAISE_THIRD_POT as usize]
+        + c_kh[RAISE_HALF_POT as usize]
+        + c_kh[RAISE_POT as usize];
+    assert!(
+        kh_bets >= 65 && c_kh[CALL_CHECK as usize] <= 15,
+        "High-conviction clean river K-high subgame bluff must be preserved (counts={c_kh:?}, reasons={r_kh:?})"
+    );
+
+    /* 14. Subgame river two-pair on 4-straight board downsizes to compact bet without leaking check mass */
+    let two_pair_4st = Spot::post("5s 8s", "Ac 4d 5d 2c 8h")
+        .pot(0, 800)
+        .stacks(100, 17_337)
+        .subgame();
+    assert_eq!(two_pair_4st.bucket, 57);
+    let overbet_val: [f64; HOLDEM_NUM_ACTIONS] = [0.0, 0.03, 0.02, 0.03, 0.04, 0.05, 0.55, 0.28];
+    let (c_tp4, r_tp4) = two_pair_4st.sample(&neutral, &overbet_val, &LEGAL_OPEN, 80, &mut rng);
+    assert!(
+        r_tp4.contains(GuardId::PostRiverBluffCap)
+            && c_tp4[RAISE_THIRD_POT as usize] >= 65
+            && c_tp4[CALL_CHECK as usize] <= 10,
+        "Subgame river two-pair on 4-straight board must downsize into compact value bet without leaking check mass (counts={c_tp4:?}, reasons={r_tp4:?})"
+    );
 }

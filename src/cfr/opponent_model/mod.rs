@@ -16,5 +16,8 @@ pub use icm::{
     BubbleFactorRequest, compute_bubble_factor, compute_icm_equities, icm_adjusted_pot_odds,
     parse_icm_payouts,
 };
-pub use policy::{DecisionTrace, PolicyRequest, ShortStackRequest, effective_remaining_chips};
+pub use policy::{
+    DecisionMaker, DecisionSource, DecisionTrace, PolicyRequest, ShortStackRequest,
+    effective_remaining_chips,
+};
 pub use tracker::*;

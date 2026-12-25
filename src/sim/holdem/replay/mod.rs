@@ -19,7 +19,9 @@ use super::compact::CompactStrategy;
 use crate::{
     cfr::{OpponentTracker, StrategyLookupIndex, StrategySource, SubgameContext, SubgameSolver},
     game::config::{BIG_BLIND, CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER},
-    live::{LiveDecisionRequest, decide_action_traced_with_rng},
+    live::{
+        LiveDecisionRequest, decide_action_traced_with_rng, decision::normalize_uncallable_bet,
+    },
 };
 use ev_audit::{AuditEnv, PostflopAuditSpot, audit_postflop_ev_spot};
 use parser::{
@@ -48,6 +50,10 @@ pub struct ReplaySpotDiff {
     pub board: String,
     pub pot: i32,
     pub to_call: i32,
+    pub old_source: String,
+    pub old_dec: String,
+    pub new_source: String,
+    pub new_dec: String,
     pub old_action: String,
     pub new_action: String,
     pub old_guards: String,
@@ -206,11 +212,14 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
             .unwrap_or(self.bb)
             .max(1);
         let (old_guards, _) = extract_bracket_kv(rest, "guards=");
+        let old_source = find_kv(rest, "src=").unwrap_or("bp");
+        let old_dec = find_kv(rest, "dec=").unwrap_or(old_source);
         let old_act_raw = find_kv(rest, "act=").unwrap_or("check");
         let (old_act_name, old_amt) = parse_action_token(old_act_raw);
 
-        let my_contrib = ((pot - to_call) / 2).max(0);
-        let opp_contrib = (pot - my_contrib).max(my_contrib + to_call);
+        let (eff_to_call, eff_pot) = normalize_uncallable_bet(to_call, pot, stack);
+        let my_contrib = ((eff_pot - eff_to_call) / 2).max(0);
+        let opp_contrib = (eff_pot - my_contrib).max(my_contrib + eff_to_call);
         let contributions = if self.hand.hero_player == 0 {
             [my_contrib, opp_contrib]
         } else {
@@ -267,8 +276,12 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
                 street: street_str.to_string(),
                 hole: find_kv(rest, "hole=").unwrap_or("-").to_string(),
                 board: find_kv(rest, "board=").unwrap_or("-").to_string(),
-                pot,
-                to_call,
+                pot: eff_pot,
+                to_call: eff_to_call,
+                old_source: old_source.to_string(),
+                old_dec: old_dec.to_string(),
+                new_source: trace.source.as_str().to_string(),
+                new_dec: trace.decision_maker_str().to_string(),
                 old_action: old_act_raw.to_string(),
                 new_action: format_new_action(&new_act, new_amt),
                 old_guards: old_guards.to_string(),
@@ -299,8 +312,8 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
                     raises_this_round,
                     street_str,
                     rest,
-                    pot,
-                    to_call,
+                    pot: eff_pot,
+                    to_call: eff_to_call,
                     old_act_raw,
                     old_u8,
                     old_guards,
@@ -452,7 +465,7 @@ fn print_replay_summary_report(cfg: &ReplayConfig<'_>, total: &mut ReplaySummary
         );
         for d in &total.diffs[..max_show] {
             println!(
-                "  {} h={} {:<7} hole={} board={} pot={} call={} | {} {} -> {} {}",
+                "  {} h={} {:<7} hole={} board={} pot={} call={} | [{}/{}] {} {} -> [{}/{}] {} {}",
                 d.file_name,
                 d.hand_id,
                 d.street,
@@ -460,8 +473,12 @@ fn print_replay_summary_report(cfg: &ReplayConfig<'_>, total: &mut ReplaySummary
                 d.board,
                 d.pot,
                 d.to_call,
+                d.old_source,
+                d.old_dec,
                 d.old_action,
                 d.old_guards,
+                d.new_source,
+                d.new_dec,
                 d.new_action,
                 d.new_guards
             );

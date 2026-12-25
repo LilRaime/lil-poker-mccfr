@@ -15,7 +15,7 @@ fn test_replay_match_log_str_parses_streets_and_showdowns() {
 [OPP] h=2 s=preflop seat=1 act=call(335) pot=1100
 [GAME] h=2 s=flop pos=BB hole=AcKc board=Ah7s2c pot=1100 call=0 stack=9350 bb=100 b=50 src=bp raw=[0,10,30,60,0,0] act=raise(550) guards=[] opp=UNK(100/100) ms=1
 [OPP] h=2 s=flop seat=1 act=raise(1650) pot=3300
-[GAME] h=2 s=flop pos=BB hole=AcKc board=Ah7s2c pot=3300 call=1100 stack=8800 bb=100 b=50 src=subgame raw=[0,80,10,10,0,0] act=call guards=[] opp=UNK(100/100) ms=12
+[GAME] h=2 s=flop pos=BB hole=AcKc board=Ah7s2c pot=3300 call=1100 stack=8800 bb=100 b=50 src=subgame dec=guard raw=[0,80,10,10,0,0] act=call guards=[] opp=UNK(100/100) ms=12
 [HAND] h=2 board=Ah7s2cTd3h pot=4400 win=[s0:+4400] sd=[s0:AcKc(Pair),s1:QdJd(High Card)]
 ";
     let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
@@ -97,4 +97,75 @@ fn test_replay_ev_leak_analyzer_flags_postflop_mistake() {
     );
     assert_eq!(summary.ev_leaks[0].logged_action, "fold");
     assert_ne!(summary.ev_leaks[0].best_action, "fold");
+}
+
+#[test]
+fn test_replay_normalizes_uncallable_shove_and_records_src_dec() {
+    let uncallable_log = "\
+[MATCH_START] id=test-uncallable seat=0 blinds=100/200 stack=10000 players=2 seats=[s0:Hero,s1:Villain]
+[GAME] h=1 s=preflop pos=SB hole=4s8c board=- pot=300 call=100 stack=4061 bb=200 b=151 src=pfhu dec=pfhu raw=[0,100,0,0,0,0,0,0] act=call guards=[] opp=UNK(50/25) ms=0
+[OPP] h=1 s=preflop seat=1 act=check pot=400
+[OPP] h=1 s=flop seat=1 act=raise(239) pot=639
+[GAME] h=1 s=flop pos=SB hole=4s8c board=7sAd4c pot=639 call=239 stack=3961 bb=200 b=30 src=bp dec=bp raw=[0,92,7,0,0,1,0,0] act=call guards=[] opp=UNK(50/25) ms=0
+[OPP] h=1 s=turn seat=1 act=raise(357) pot=1235
+[GAME] h=1 s=turn pos=SB hole=4s8c board=7sAd4c8h pot=1235 call=357 stack=3722 bb=200 b=59 src=subgame dec=subgame raw=[0,20,74,3,4,0,0,0] act=call guards=[] opp=UNK(50/25) ms=10
+[OPP] h=1 s=river seat=1 act=raise(15043) pot=16635
+[GAME] h=1 s=river pos=SB hole=4s8c board=7sAd4c8hKc pot=16635 call=15043 stack=3365 bb=200 b=58 src=subgame dec=guard raw=[0,100,0,0,0,0,0,0] act=call guards=[] opp=UNK(50/25) ms=3
+[HAND] h=1 board=7sAd4c8hKc pot=8322 win=[s1:+8322]
+";
+    let strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let summary = replay_match_log_str_with_ev_audit(
+        "synthetic_uncallable.log",
+        uncallable_log,
+        &strategy_map,
+        None,
+        ReplayAuditOpts {
+            enable_subgame: true,
+            audit_ev_leaks: true,
+            exploit_factor: 0.0,
+            seed: 42,
+        },
+    );
+    let max_ev_loss = summary
+        .ev_leaks
+        .iter()
+        .map(|l| l.ev_loss_bb)
+        .fold(0.0f64, f64::max);
+    assert!(
+        max_ev_loss < 10.0,
+        "Uncallable river shove must normalize pot/call to hero stack (max_ev_loss={max_ev_loss:.2} BB, leaks={:?})",
+        summary.ev_leaks
+    );
+    if let Some(river_diff) = summary
+        .diffs
+        .iter()
+        .find(|d| d.hand_id == 1 && d.street == "river")
+    {
+        assert_eq!(river_diff.old_source, "subgame");
+        assert_eq!(river_diff.old_dec, "guard");
+        assert!(!river_diff.new_source.is_empty());
+        assert!(!river_diff.new_dec.is_empty());
+    }
+
+    /* Also confirm a forced source/dec mismatch populates ReplaySpotDiff metadata verbatim. */
+    let diff_log = "\
+[MATCH_START] id=test-src-dec seat=0 blinds=50/100 stack=10000 players=2 seats=[s0:Hero,s1:Villain]
+[GAME] h=1 s=preflop pos=SB hole=4d2s board=- pot=150 call=50 stack=9950 bb=100 b=167 src=pfhu dec=guard raw=[0,0,0,0,0,0,0,0] act=all_in guards=[\"PF_DISCIPLINE_GUARD\"] opp=UNK(50/25) ms=0
+[HAND] h=1 board=- pot=100 win=[s1:+150]
+";
+    let diff_summary = replay_match_log_str(
+        "synthetic_diff.log",
+        diff_log,
+        &strategy_map,
+        None,
+        false,
+        0.0,
+        7,
+    );
+    assert_eq!(diff_summary.diffs.len(), 1);
+    let d = &diff_summary.diffs[0];
+    assert_eq!(d.old_source, "pfhu");
+    assert_eq!(d.old_dec, "guard");
+    assert_eq!(d.new_source, "fallback");
+    assert!(!d.new_dec.is_empty());
 }

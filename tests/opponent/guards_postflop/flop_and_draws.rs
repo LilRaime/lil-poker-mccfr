@@ -620,4 +620,44 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
         "Weak top pair vs maniac must not force check-raise (reasons={:?})",
         tr_wtp.guard_reasons
     );
+
+    /* FlopValueCheckRaise must not fire from SubgameSolver, IP (my_player == 0), or facing a flop 3-bet */
+    let mut flop_3bet_hist = [lil_poker_mccfr::game::holdem::RoundHistory::new(); 4];
+    flop_3bet_hist[1].push(RAISE_MIN);
+    flop_3bet_hist[1].push(RAISE_THIRD_POT);
+    let two_pair_base = Spot::post("8d 3d", "3h 8c Ts")
+        .pot(800, 1_800)
+        .stacks(100, 9_500);
+    let pure_call = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    for (from_sg, my_player, hist_opt, label) in [
+        (true, Some(1usize), None, "from_subgame"),
+        (false, Some(0usize), None, "HU IP"),
+        (false, Some(1usize), Some(&flop_3bet_hist), "flop 3-bet"),
+    ] {
+        let (_, tr) = neutral.select_action_traced(
+            &lil_poker_mccfr::cfr::PolicyRequest {
+                raw_probs: &pure_call,
+                legal_actions: &LEGAL_FULL,
+                bucket: two_pair_base.bucket,
+                round: two_pair_base.round,
+                to_call: two_pair_base.to_call,
+                pot: two_pair_base.pot,
+                hole: two_pair_base.hole_cards.as_ref(),
+                board: Some(two_pair_base.board_cards.as_slice()),
+                active_opponents: 1,
+                table_bb: two_pair_base.table_bb,
+                my_chips: two_pair_base.my_chips,
+                from_subgame: from_sg,
+                my_player,
+                history: hist_opt,
+                ..Default::default()
+            },
+            &mut rng,
+        );
+        assert!(
+            !tr.guard_reasons.contains(GuardId::FlopValueCheckRaise),
+            "FlopValueCheckRaise must not fire on {label} (reasons={:?})",
+            tr.guard_reasons
+        );
+    }
 }

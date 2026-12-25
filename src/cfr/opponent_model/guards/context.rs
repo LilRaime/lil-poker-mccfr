@@ -12,7 +12,7 @@ use crate::{
     },
     game::{
         config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
-        holdem::{Card, Rank, evaluate_7cards},
+        holdem::{Card, Rank, RoundHistory, evaluate_7cards},
     },
 };
 
@@ -35,6 +35,8 @@ pub(in crate::cfr::opponent_model) struct GuardInput<'a> {
     pub from_preflop_6max: bool,
     pub from_preflop_hu: bool,
     pub raw_fold_prob: f64,
+    pub my_player: Option<usize>,
+    pub history: Option<&'a [RoundHistory; 4]>,
 }
 
 pub(in crate::cfr::opponent_model) struct GuardContext<'a> {

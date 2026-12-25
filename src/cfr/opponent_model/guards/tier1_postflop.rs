@@ -184,7 +184,13 @@ impl OpponentTracker {
             || (is_aggro_opp
                 && pb.as_u8() >= PostflopBucket::GOOD_DRY_TOP_PAIR_MIN
                 && !ctx.is_paired_board);
-        if ctx.round != ROUND_FLOP
+        let facing_flop_3bet = ctx
+            .history
+            .is_some_and(|h| h[1].as_slice().iter().filter(|&&a| a >= RAISE_MIN).count() >= 2);
+        if ctx.from_subgame
+            || (ctx.active_opponents == 1 && ctx.my_player == Some(0))
+            || facing_flop_3bet
+            || ctx.round != ROUND_FLOP
             || ctx.to_call <= 0
             || ctx.is_allin_call
             || ctx.is_three_flush

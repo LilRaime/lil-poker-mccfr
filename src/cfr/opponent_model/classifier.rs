@@ -58,11 +58,11 @@ impl OpponentTracker {
             || (self.total_actions() >= 15 && sm_fold < 0.14 && sm_raise <= 0.22);
         let is_overbet_bluffer = self.is_overbet_bluffer();
         let is_known_maniac = self.total_actions() >= 10
-            && (self.total_hands < 6 || sm_pfr >= 0.26)
-            && ((sm_raise > 0.42 && sm_vpip >= 0.52)
-                || (sm_vpip > 0.65 && sm_raise > 0.38)
-                || (sm_pfr > 0.48 && sm_raise > 0.32)
-                || (sm_vpip > 0.80 && sm_raise > 0.28)
+            && (self.total_hands < 6 || sm_pfr >= 0.30)
+            && ((sm_raise > 0.46 && sm_vpip >= 0.55)
+                || (sm_vpip > 0.72 && sm_raise > 0.44)
+                || (sm_pfr > 0.55 && sm_raise > 0.40)
+                || (sm_vpip > 0.85 && sm_raise > 0.38)
                 || (sm_raise > 0.48 && sm_pfr >= 0.42));
         let is_allin_spammer = self.allin_count >= 4
             && self.raise_count > 0

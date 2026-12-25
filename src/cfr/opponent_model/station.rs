@@ -24,8 +24,10 @@ impl OpponentTracker {
             return false;
         }
         let overall_station = self.total_actions() >= 8
+            && self.vpip_ratio() >= 0.45
             && self.raise_ratio() < 0.12
-            && (self.call_ratio() > 0.50 || self.fold_ratio() < 0.22);
+            && (self.call_ratio() > 0.50 || self.fold_ratio() < 0.22)
+            && self.fold_ratio() < 0.35;
         let post_total = self.postflop_total_actions();
         let postflop_station = self.total_hands >= 10
             && post_total >= 14

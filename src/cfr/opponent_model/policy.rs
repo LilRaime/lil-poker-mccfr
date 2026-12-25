@@ -13,6 +13,51 @@ use crate::game::{
 };
 use rand::{Rng, RngExt};
 
+/** Origin model or engine that produced the raw action probability distribution. */
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DecisionSource {
+    #[default]
+    Blueprint,
+    Fallback,
+    Subgame,
+    PreflopHu,
+    Preflop6Max,
+    MultiwayCfr,
+    MultiwayMc,
+    ShortStackNash,
+    CommitRescue,
+}
+
+impl DecisionSource {
+    /** Compact identifier logged in `[GAME] src=...` and `tracing` telemetry. */
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blueprint => "bp",
+            Self::Fallback => "fallback",
+            Self::Subgame => "subgame",
+            Self::PreflopHu => "pfhu",
+            Self::Preflop6Max => "pf6",
+            Self::MultiwayCfr => "mw3",
+            Self::MultiwayMc => "mw_mc",
+            Self::ShortStackNash => "nash",
+            Self::CommitRescue => "rescue",
+        }
+    }
+}
+
+/** Component that ultimately determined the final submitted action. */
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DecisionMaker {
+    #[default]
+    Source,
+    Exploit,
+    Guard,
+    CommitGuard,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PolicyRequest<'a> {
     pub raw_probs: &'a [f64],
@@ -31,6 +76,7 @@ pub struct PolicyRequest<'a> {
     pub from_subgame: bool,
     pub from_preflop_6max: bool,
     pub from_preflop_hu: bool,
+    pub source: DecisionSource,
     pub my_player: Option<usize>,
     pub history: Option<&'a [RoundHistory; 4]>,
     pub icm_bubble_factor: Option<f64>,
@@ -55,6 +101,7 @@ impl Default for PolicyRequest<'_> {
             from_subgame: false,
             from_preflop_6max: false,
             from_preflop_hu: false,
+            source: DecisionSource::Blueprint,
             my_player: None,
             history: None,
             icm_bubble_factor: None,
@@ -73,15 +120,43 @@ pub struct DecisionTrace {
     pub used_subgame: bool,
     pub used_preflop_6max: bool,
     pub used_preflop_hu: bool,
+    pub source: DecisionSource,
+    pub decision_maker: DecisionMaker,
     pub raw_probs_bps: [u16; HOLDEM_NUM_ACTIONS],
     pub guard_reasons: GuardSet,
+}
+
+impl DecisionTrace {
+    /** Compact identifier for the component that ultimately decided the action (`dec=...`). */
+    #[inline]
+    pub const fn decision_maker_str(self) -> &'static str {
+        match self.decision_maker {
+            DecisionMaker::Source => self.source.as_str(),
+            DecisionMaker::Exploit => "exploit",
+            DecisionMaker::Guard => "guard",
+            DecisionMaker::CommitGuard => "commit_guard",
+        }
+    }
+}
+
+struct GuardedProbResult {
+    probs_buf: [f64; HOLDEM_NUM_ACTIONS],
+    raw_norm_buf: [f64; HOLDEM_NUM_ACTIONS],
+    adj_norm_buf: [f64; HOLDEM_NUM_ACTIONS],
+    n_legal: usize,
+    pot_odds: f64,
+    bb: i32,
+    eff_my_chips: i32,
+    reasons: GuardSet,
 }
 
 impl OpponentTracker {
     /** Evaluates normalized post-guard action probabilities without sampling (used by LBR & diagnostics). */
     pub fn guarded_action_probs(&self, req: &PolicyRequest<'_>) -> [f64; HOLDEM_NUM_ACTIONS] {
         let mut out = [0.0f64; HOLDEM_NUM_ACTIONS];
-        let (probs_buf, n_legal, _, bb, eff_my_chips, _) = self.compute_guarded_legal_probs(req);
+        let res = self.compute_guarded_legal_probs(req);
+        let (probs_buf, n_legal, bb, eff_my_chips) =
+            (res.probs_buf, res.n_legal, res.bb, res.eff_my_chips);
         let max_nash_bb = if req.from_preflop_6max || req.from_preflop_hu {
             7
         } else {
@@ -121,10 +196,7 @@ impl OpponentTracker {
         out
     }
 
-    fn compute_guarded_legal_probs(
-        &self,
-        req: &PolicyRequest<'_>,
-    ) -> ([f64; HOLDEM_NUM_ACTIONS], usize, f64, i32, i32, GuardSet) {
+    fn compute_guarded_legal_probs(&self, req: &PolicyRequest<'_>) -> GuardedProbResult {
         let bb = if req.table_bb > 0 {
             req.table_bb
         } else {
@@ -142,28 +214,45 @@ impl OpponentTracker {
         });
 
         let mut probs_buf = [0.0f64; HOLDEM_NUM_ACTIONS];
+        let mut raw_norm_buf = [0.0f64; HOLDEM_NUM_ACTIONS];
+        let mut adj_norm_buf = [0.0f64; HOLDEM_NUM_ACTIONS];
         let n_legal = req.legal_actions.len().min(HOLDEM_NUM_ACTIONS);
+        let mut adj_legal_sum = 0.0f64;
         let probs = &mut probs_buf[..n_legal];
         for (i, &a) in req.legal_actions.iter().take(n_legal).enumerate() {
-            probs[i] = adjusted_probs
+            let p = adjusted_probs
                 .get(a as usize)
                 .copied()
                 .unwrap_or(0.0)
                 .max(0.0);
+            probs[i] = p;
+            adj_norm_buf[i] = p;
+            adj_legal_sum += p;
+        }
+        if adj_legal_sum > 1e-12 {
+            let inv = 1.0 / adj_legal_sum;
+            for v in &mut adj_norm_buf[..n_legal] {
+                *v *= inv;
+            }
         }
 
-        let raw_legal_sum: f64 = req
-            .legal_actions
-            .iter()
-            .take(n_legal)
-            .map(|&a| {
-                req.raw_probs
-                    .get(a as usize)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .max(0.0)
-            })
-            .sum();
+        let mut raw_legal_sum = 0.0f64;
+        for (i, &a) in req.legal_actions.iter().take(n_legal).enumerate() {
+            let p = req
+                .raw_probs
+                .get(a as usize)
+                .copied()
+                .unwrap_or(0.0)
+                .max(0.0);
+            raw_norm_buf[i] = p;
+            raw_legal_sum += p;
+        }
+        if raw_legal_sum > 1e-12 {
+            let inv = 1.0 / raw_legal_sum;
+            for v in &mut raw_norm_buf[..n_legal] {
+                *v *= inv;
+            }
+        }
         let raw_fold_prob = if raw_legal_sum > 1e-12 && req.legal_actions[..n_legal].contains(&FOLD)
         {
             req.raw_probs
@@ -216,10 +305,21 @@ impl OpponentTracker {
                 from_preflop_6max: req.from_preflop_6max,
                 from_preflop_hu: req.from_preflop_hu,
                 raw_fold_prob,
+                my_player: req.my_player,
+                history: req.history,
             },
             &mut reasons,
         );
-        (probs_buf, n_legal, pot_odds, bb, eff_my_chips, reasons)
+        GuardedProbResult {
+            probs_buf,
+            raw_norm_buf,
+            adj_norm_buf,
+            n_legal,
+            pot_odds,
+            bb,
+            eff_my_chips,
+            reasons,
+        }
     }
 
     /** Contextual purified action sampling with opponent exploitation and guard pipeline */
@@ -234,17 +334,68 @@ impl OpponentTracker {
         rng: &mut R,
     ) -> (u8, DecisionTrace) {
         let raw_top_action = top_legal_action(req.raw_probs, req.legal_actions);
-        let (mut probs_buf, n_legal, pot_odds, bb, eff_my_chips, mut reasons) =
-            self.compute_guarded_legal_probs(req);
-        let probs = &mut probs_buf[..n_legal];
-
-        let deep_allin_purify =
-            eff_my_chips > bb * 35 && req.to_call < eff_my_chips && req.pot * 3 < eff_my_chips;
-        let mut chosen =
-            purify_and_sample(probs, &req.legal_actions[..n_legal], deep_allin_purify, rng);
-        if req.my_player.is_some() || req.history.is_some() {
-            self.apply_post_selection_guards(req, eff_my_chips, bb, &mut chosen, &mut reasons);
+        let mut res = self.compute_guarded_legal_probs(req);
+        let n_legal = res.n_legal;
+        let legal_slice = &req.legal_actions[..n_legal];
+        let guard_sum: f64 = res.probs_buf[..n_legal].iter().sum();
+        let mut guard_norm_buf = [0.0f64; HOLDEM_NUM_ACTIONS];
+        if guard_sum > 1e-12 {
+            let inv = 1.0 / guard_sum;
+            for (dst, &p) in guard_norm_buf[..n_legal]
+                .iter_mut()
+                .zip(res.probs_buf[..n_legal].iter())
+            {
+                *dst = p * inv;
+            }
         }
+        let probs = &mut res.probs_buf[..n_legal];
+
+        let deep_allin_purify = res.eff_my_chips > res.bb * 35
+            && req.to_call < res.eff_my_chips
+            && req.pot * 3 < res.eff_my_chips;
+        let mut chosen = purify_and_sample(probs, legal_slice, deep_allin_purify, rng);
+        let sampled_before_post = chosen;
+        if req.my_player.is_some() || req.history.is_some() {
+            self.apply_post_selection_guards(
+                req,
+                res.eff_my_chips,
+                res.bb,
+                &mut chosen,
+                &mut res.reasons,
+            );
+        }
+
+        let source = if req.source != DecisionSource::Blueprint {
+            req.source
+        } else if req.from_subgame {
+            DecisionSource::Subgame
+        } else if req.from_preflop_6max {
+            DecisionSource::Preflop6Max
+        } else if req.from_preflop_hu {
+            DecisionSource::PreflopHu
+        } else {
+            DecisionSource::Blueprint
+        };
+        let decision_maker = if chosen != sampled_before_post {
+            DecisionMaker::Guard
+        } else {
+            let pos = legal_slice.iter().position(|&a| a == chosen);
+            let (raw_p, adj_p, guard_p) = pos.map_or((0.0, 0.0, 0.0), |i| {
+                (res.raw_norm_buf[i], res.adj_norm_buf[i], guard_norm_buf[i])
+            });
+            if !res.reasons.is_empty()
+                && ((adj_p < 0.05 && guard_p >= 0.15)
+                    || (guard_p - adj_p >= 0.25 && guard_p >= adj_p * 2.0))
+            {
+                DecisionMaker::Guard
+            } else if (raw_p < 0.05 && adj_p >= 0.15)
+                || (adj_p - raw_p >= 0.25 && adj_p >= raw_p * 2.0)
+            {
+                DecisionMaker::Exploit
+            } else {
+                DecisionMaker::Source
+            }
+        };
 
         let mut raw_probs_bps = [0u16; HOLDEM_NUM_ACTIONS];
         for (dst, &p) in raw_probs_bps.iter_mut().zip(req.raw_probs.iter()) {
@@ -253,14 +404,16 @@ impl OpponentTracker {
         let trace = DecisionTrace {
             bucket: req.bucket,
             round: req.round,
-            pot_odds_bps: (pot_odds.clamp(0.0, 1.0) * 10_000.0).round() as u16,
+            pot_odds_bps: (res.pot_odds.clamp(0.0, 1.0) * 10_000.0).round() as u16,
             raw_top_action,
             final_action: chosen,
             used_subgame: req.from_subgame,
             used_preflop_6max: req.from_preflop_6max,
             used_preflop_hu: req.from_preflop_hu,
+            source,
+            decision_maker,
             raw_probs_bps,
-            guard_reasons: reasons,
+            guard_reasons: res.reasons,
         };
         (chosen, trace)
     }

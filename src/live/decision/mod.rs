@@ -6,9 +6,9 @@ use super::protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, ma
 use super::state::board_len_to_round;
 use crate::{
     cfr::{
-        DecisionTrace, GuardId, GuardSet, OpponentTracker, PolicyRequest, Preflop6MaxLine,
-        Preflop6MaxModel, PreflopHuModel, StrategyLookupIndex, StrategySource, SubgameContext,
-        SubgameSolver,
+        DecisionMaker, DecisionSource, DecisionTrace, GuardId, GuardSet, OpponentTracker,
+        PolicyRequest, Preflop6MaxLine, Preflop6MaxModel, PreflopHuModel, StrategyLookupIndex,
+        StrategySource, SubgameContext, SubgameSolver,
         abstraction::{
             BUCKET_FLUSH_MIN, BoardFlushTexture, detect_board_texture, postflop_equity_bucket,
             preflop_bucket, preflop_strength_tier,
@@ -225,6 +225,7 @@ pub fn decide_action_traced_with_rng<S: StrategySource + ?Sized, R: rand::Rng>(
             from_subgame: raw_res.used_subgame,
             from_preflop_6max: raw_res.used_pf6,
             from_preflop_hu: raw_res.used_pf_hu,
+            source: raw_res.source,
             my_player: Some(state.my_player),
             history: Some(state.history),
             icm_bubble_factor: state.icm_bubble_factor,
@@ -278,7 +279,8 @@ pub(super) struct LiveDecisionState<'a> {
     pub icm_bubble_factor: Option<f64>,
 }
 
-fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32) {
+/** Trims the uncallable excess of an opponent bet exceeding `my_chips` from both `to_call` and `pot`. */
+pub(crate) fn normalize_uncallable_bet(to_call: i32, pot: i32, my_chips: i32) -> (i32, i32) {
     if my_chips > 0 && to_call > my_chips {
         let uncallable = to_call - my_chips;
         let eff_pot = if pot > uncallable + my_chips {
@@ -337,6 +339,12 @@ fn try_extreme_pot_commit_rescue(
     if s.to_call <= 0 || !(s.legal_flags.call || s.legal_flags.any_allin()) {
         return None;
     }
+    let is_micro_stack = s.my_chips > 0 && s.my_chips <= s.bb / 2;
+    let can_raise_with_chips =
+        (s.legal_flags.raise || s.legal_flags.bet) && (s.my_chips == 0 || s.eff_chips > s.to_call);
+    if can_raise_with_chips && !is_micro_stack {
+        return None;
+    }
     let new_pot = (s.pot + s.to_call).max(1);
     let is_extreme_commit = s.to_call * 8 <= new_pot
         || (s.my_chips > 0
@@ -357,6 +365,8 @@ fn try_extreme_pot_commit_rescue(
         pot_odds_bps,
         raw_top_action: CALL_CHECK,
         final_action: CALL_CHECK,
+        source: DecisionSource::CommitRescue,
+        decision_maker: DecisionMaker::Guard,
         guard_reasons: GuardSet::from_id(GuardId::PotCommitDecisionRescue),
         ..Default::default()
     };

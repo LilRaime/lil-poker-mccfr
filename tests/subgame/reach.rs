@@ -502,3 +502,33 @@ fn test_postflop_blueprint_driven_bayesian_reach_update() {
         "Unseen sparse lines must fall back cleanly"
     );
 }
+
+#[test]
+fn test_paired_river_extreme_overbet_discounts_single_pair_below_trips() {
+    let h = hole("9c 8d");
+    let b = board("5s 9h Qd 3h 9s");
+    let rem = used_rem(h, &b);
+    let mut history = [RoundHistory::new(); NUM_ROUNDS];
+    history[0].push(CALL_CHECK);
+    history[0].push(CALL_CHECK);
+    history[1].push(CALL_CHECK);
+    history[1].push(CALL_CHECK);
+    history[2].push(CALL_CHECK);
+    history[2].push(RAISE_MIN);
+    history[3].push(RAISE_OVERBET);
+
+    let dist = OpponentReachDistribution::build(
+        &ReachRequest {
+            facing_bet_pot_ratio: Some(10.0),
+            ..reach_req(&rem, &b, 4, Some(1), Some(0))
+        },
+        &history,
+    );
+    let w_trips = combo_weight(&dist, card("Ac"), card("9d"));
+    let w_top_pair = combo_weight(&dist, card("Qd"), card("2c"));
+    let w_low_pair = combo_weight(&dist, card("5c"), card("2c"));
+    assert!(
+        w_trips > w_top_pair * 4.0 && w_trips > w_low_pair * 4.0,
+        "Paired-river extreme overbet must discount single pairs well below genuine trips (trips={w_trips:.5}, tp={w_top_pair:.5}, lp={w_low_pair:.5})"
+    );
+}

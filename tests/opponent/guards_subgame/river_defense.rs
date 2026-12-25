@@ -3,7 +3,7 @@ use crate::opponent::{
     make_ultra_nit, probs6,
 };
 use lil_poker_mccfr::{
-    cfr::{GuardId, OpponentTracker},
+    cfr::{DecisionMaker, GuardId, OpponentTracker},
     game::{
         config::HOLDEM_NUM_ACTIONS,
         holdem::{CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT},
@@ -474,4 +474,61 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
         "Clean 3-bet pot non-overbet river call with Top Pair must preserve confident subgame CALL (act={act_tp}, reasons={:?})",
         tr_tp.guard_reasons
     );
+
+    /* 14. Clean-board river underpair facing priced 56% pot all-in (26.5% odds, 95% solver call) preserves CALL */
+    let clean_underpair_call = Spot::post("6d 6c", "3c Jd 5h Qs Ts")
+        .pot(4_224, 11_724)
+        .stacks(150, 8_276)
+        .opp(Some(4_224))
+        .subgame();
+    let call_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.05, 0.95, 0.0, 0.0, 0.0, 0.0]);
+    let (act_up, tr_up) = clean_underpair_call.once(&neutral, &call_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_up == CALL_CHECK && !tr_up.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Clean-board river underpair facing priced 56% pot all-in with 95% subgame call must preserve CALL (act={act_up}, reasons={:?})",
+        tr_up.guard_reasons
+    );
+
+    /* 15. 3-flush river second/medium pair facing 55% pot non-all-in (26.2% odds, 100% solver call) preserves CALL */
+    let three_flush_mid_pair = Spot::post("6s Kd", "Qc Kc 7d 7c Ah")
+        .pot(2_748, 7_748)
+        .stacks(400, 5_504)
+        .subgame();
+    let call_100: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    let (act_3f, tr_3f) = three_flush_mid_pair.once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3f == CALL_CHECK && !tr_3f.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river medium pair facing affordable non-all-in with 100% subgame call must preserve CALL (act={act_3f}, reasons={:?})",
+        tr_3f.guard_reasons
+    );
+
+    /* 16. Extreme >=4x pot / >=40 BB paired-river shove folds weak-kicker trips while keeping top-kicker trips */
+    let weak_trips_shove = Spot::post("9c 8d", "5s 9h Qd 3h 9s")
+        .pot(9_191, 9_591)
+        .stacks(100, 10_409)
+        .opp(Some(0))
+        .subgame();
+    assert_eq!(weak_trips_shove.bucket, 65);
+    let (act_wt, tr_wt) = weak_trips_shove.once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_wt == FOLD && tr_wt.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Weak-kicker trips facing extreme >=4x pot / >=40 BB paired-river shove must fold (act={act_wt}, reasons={:?})",
+        tr_wt.guard_reasons
+    );
+    assert_eq!(tr_wt.decision_maker, DecisionMaker::Guard);
+    assert_eq!(tr_wt.decision_maker_str(), "guard");
+    let top_trips_shove = Spot::post("Ac 9d", "5s 9h Qd 3h 9s")
+        .pot(9_191, 9_591)
+        .stacks(100, 10_409)
+        .opp(Some(0))
+        .subgame();
+    assert_eq!(top_trips_shove.bucket, 67);
+    let (act_tt, tr_tt) = top_trips_shove.once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_tt == CALL_CHECK && !tr_tt.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Top-kicker trips facing extreme >=4x pot / >=40 BB paired-river shove must preserve CALL (act={act_tt}, reasons={:?})",
+        tr_tt.guard_reasons
+    );
+    assert_eq!(tr_tt.decision_maker, DecisionMaker::Source);
+    assert_eq!(tr_tt.decision_maker_str(), "subgame");
 }

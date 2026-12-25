@@ -525,7 +525,7 @@ impl OpponentTracker {
 
         let conf = (self.total_hands as f64 / (self.total_hands as f64 + 7.0)).min(0.95);
 
-        if pfr > 0.38 && raise > 0.35 {
+        if (pfr > 0.50 && raise > 0.42) || (pfr > 0.42 && raise > 0.48) {
             (OpponentStyle::Maniac, conf)
         } else if vpip > 0.60 && pfr < 0.20 && fold < 0.28 {
             (OpponentStyle::CallingStation, conf)
@@ -533,9 +533,13 @@ impl OpponentTracker {
             (OpponentStyle::Rock, conf)
         } else if (0.18..=0.35).contains(&vpip) && (pfr >= 0.14 || raise >= 0.15) {
             (OpponentStyle::Tag, conf)
-        } else if vpip <= 0.35 && fold >= 0.40 {
+        } else if (vpip <= 0.35 && fold >= 0.40)
+            || (vpip <= 0.40 && pfr < 0.12 && raise < 0.15 && fold >= 0.32)
+        {
             (OpponentStyle::Rock, conf * 0.85)
-        } else if (0.35..=0.65).contains(&vpip) || (vpip > 0.65 && pfr >= 0.25) {
+        } else if ((0.35..=0.65).contains(&vpip) && (pfr >= 0.16 || raise >= 0.22))
+            || (vpip > 0.65 && (pfr >= 0.25 || raise >= 0.28))
+        {
             (OpponentStyle::Lag, conf)
         } else {
             (OpponentStyle::CallingStation, conf * 0.7)

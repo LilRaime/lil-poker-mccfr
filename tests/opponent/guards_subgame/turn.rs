@@ -695,4 +695,16 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
         "Paired 3-flush Turn Top Pair with <15% subgame fold must preserve CALL (act={act_p3f_tp}, reasons={:?})",
         tr_p3f_tp.guard_reasons
     );
+
+    /* 6. 10-out gutshot + 2 overcards in a 3-bet pot at 22.6% pot odds preserves subgame CALL */
+    let turn_ten_out = probs6([0.25, 0.74, 0.0, 0.0, 0.0, 0.01]);
+    let (c_10out, r_10out) = Spot::post("Ah Kd", "Js Qh 6s 2d")
+        .pot(1_254, 4_296)
+        .stacks(100, 7_274)
+        .subgame()
+        .sample(&neutral, &turn_ten_out, &LEGAL_FULL, 80, &mut rng);
+    assert!(
+        !r_10out.contains(GuardId::PostAirGutshotGuard) && c_10out[CALL_CHECK as usize] >= 45,
+        "Turn 10-out gutshot + 2 overcards at 22.6% pot odds must preserve subgame CALL (counts={c_10out:?}, reasons={r_10out:?})"
+    );
 }

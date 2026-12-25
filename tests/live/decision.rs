@@ -1,8 +1,8 @@
 use super::{board, hole};
 use lil_poker_mccfr::{
     cfr::{
-        DecisionTrace, GuardId, OpponentTracker, StrategyLookupIndex, SubgameContext,
-        SubgameSolver,
+        DecisionMaker, DecisionSource, DecisionTrace, GuardId, OpponentTracker,
+        StrategyLookupIndex, SubgameContext, SubgameSolver,
         abstraction::{nash_open_push_max_bb, postflop_equity_bucket, preflop_bucket},
     },
     game::{
@@ -115,6 +115,8 @@ fn test_live_decide_action_with_real_contributions() {
         tr_srp.used_subgame,
         "4.5 BB SRP flop pot must trigger Flop SubgameSolver"
     );
+    assert_eq!(tr_srp.source, DecisionSource::Subgame);
+    assert_eq!(tr_srp.decision_maker_str(), "subgame");
 
     let mut r_limp = p1_req(
         base_req(h, &b, &legal_chk, 300, 0),
@@ -539,6 +541,8 @@ fn test_decision_seat_position_and_pot_odds_bps() {
             "{cards} at bb={bb} reasons={:?}",
             p_tr.guard_reasons
         );
+        assert_eq!(p_tr.source, DecisionSource::ShortStackNash);
+        assert_eq!(p_tr.decision_maker, DecisionMaker::Guard);
     }
 }
 
@@ -560,6 +564,8 @@ fn test_micro_stack_pot_commit_rescue_and_exact_my_bet_shove() {
         "Micro-stack BB (<=0.5 BB behind, facing all-in) must rescue call, not fold (guards={:?})",
         tr_micro.guard_reasons
     );
+    assert_eq!(tr_micro.source, DecisionSource::CommitRescue);
+    assert_eq!(tr_micro.decision_maker, DecisionMaker::Guard);
 
     /* 2. Multiway short-stack push using raise-only API uses exact my_bet, not current_bet - to_call */
     let legal_raise_only = legal_list(&["fold", "call", "raise"]);
@@ -620,6 +626,12 @@ fn test_live_commit_guard_monotone_flop_bare_pair_vs_redraw() {
         &mut trace_bare,
     );
     assert_eq!(res_bare, ("bet".to_string(), 3_000));
+    assert_eq!(trace_bare.decision_maker, DecisionMaker::Source);
+    assert!(
+        !trace_bare
+            .guard_reasons
+            .contains(GuardId::LiveRaiseCommitAllin)
+    );
 
     /* Top pair WITH flush redraw (AhQc, b=49) at identical SPR still escalates to all_in. */
     let mut trace_redraw = DecisionTrace::default();
@@ -631,4 +643,92 @@ fn test_live_commit_guard_monotone_flop_bare_pair_vs_redraw() {
         &mut trace_redraw,
     );
     assert_eq!(res_redraw, ("all_in".to_string(), 0));
+    assert_eq!(trace_redraw.decision_maker, DecisionMaker::CommitGuard);
+    assert!(
+        trace_redraw
+            .guard_reasons
+            .contains(GuardId::LiveRaiseCommitAllin)
+    );
+
+    /* Turn set without flush redraw on a 3-flush turn must NOT escalate to all_in. */
+    let turn_snap = LiveSnapshot {
+        hand_id: 2,
+        phase: "Turn".to_string(),
+        hole: hole("Jc Js"),
+        board: board("Kc 3d Jd 8d"),
+        legal_actions: legal_list(&["check", "bet", "raise", "all_in"]),
+        current_bet: 0,
+        my_bet: 0,
+        opp_bet: 0,
+        my_chips: 7_406,
+        opp_chips: Some(7_406),
+        pot: 4_800,
+        to_call: 0,
+        big_blind: 200,
+        small_blind: 100,
+        my_is_sb: false,
+        opp_is_sb: true,
+        my_player: 1,
+        active_opponents: 1,
+        table_players: 2,
+        seat_position: 5,
+        opp_name: String::new(),
+        action_seq_key: String::new(),
+        table_stacks: vec![7_406, 7_406],
+        hero_stack_idx: Some(1),
+        opp_stack_idx: Some(0),
+    };
+    let mut trace_set = DecisionTrace::default();
+    let res_set =
+        apply_live_commit_guards("bet".to_string(), 3_600, &turn_snap, 7_406, &mut trace_set);
+    assert_eq!(res_set, ("bet".to_string(), 3_600));
+    assert_eq!(trace_set.decision_maker, DecisionMaker::Source);
+    assert!(
+        !trace_set
+            .guard_reasons
+            .contains(GuardId::LiveRaiseCommitAllin)
+    );
+}
+
+#[test]
+fn test_empty_blueprint_without_subgame_reports_fallback_source() {
+    let tracker = OpponentTracker::new();
+    let legal = legal_list(&["fold", "call", "raise"]);
+    let b = board("Qd 7c 2s");
+    let mut req = base_req(hole("As Kh"), &b, &legal, 600, 200);
+    req.subgame_search = false;
+    req.my_chips = 9_500;
+    let (_, _, tr) = trace_empty(&req, &tracker);
+    assert_eq!(tr.source, DecisionSource::Fallback);
+    assert_eq!(tr.source.as_str(), "fallback");
+}
+
+#[test]
+fn test_extreme_pot_commit_rescue_preserves_deep_stack_value_raise() {
+    let tracker = OpponentTracker::new();
+    let mut strategy_map: HashMap<String, Vec<f64>> = HashMap::new();
+    let b = board("5d 3h Ks Kh 7h");
+    let h = hole("7d 7c");
+    let mut hist = [RoundHistory::new(); NUM_ROUNDS];
+    hist[3].push(RAISE_MIN);
+    let bucket = postflop_equity_bucket(&h, &b);
+    strategy_map.insert(
+        format!("R:{bucket}/"),
+        vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    );
+    let legal = legal_list(&["fold", "call", "raise", "all_in"]);
+    let mut req = base_req(h, &b, &legal, 3_900, 150);
+    req.big_blind = 150;
+    req.my_chips = 8_537;
+    req.opp_chips = Some(8_537);
+    req.current_bet = 150;
+    req.history = hist;
+    let (act, _, tr) = decide_action_traced(&req, &strategy_map, &tracker, None);
+    assert!(
+        !tr.guard_reasons.contains(GuardId::PotCommitDecisionRescue)
+            && act != "fold"
+            && act != "check",
+        "Deep-stack full house facing 1 BB min-bet must not short-circuit PotCommitDecisionRescue (act={act}, reasons={:?})",
+        tr.guard_reasons
+    );
 }

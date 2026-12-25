@@ -326,18 +326,26 @@ pub(super) fn apply_river_bluff_cap(
         if ctx.has_river_nut_blocker && !ctx.profile.is_passive_station {
             return;
         }
+        let check_p = action_idx(ctx.legal_actions, CALL_CHECK).map_or(0.0, |i| probs[i]);
         let is_clean_subgame_rag_bluff = ctx.from_subgame
             && ctx.is_clean_board()
             && !ctx.is_dangerous_board
             && !ctx.profile.is_passive_station
             && !ctx.profile.is_sticky_caller
             && pb.is_pure_rag_air();
+        let is_high_conviction_clean_subgame_bluff = ctx.from_subgame
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && !ctx.profile.is_passive_station
+            && !ctx.profile.is_sticky_caller
+            && pb.is_high_card()
+            && check_p <= 0.15;
         if shift_where_to(
             probs,
             ctx.legal_actions,
             |a| {
                 (strip_half_and_allin_for_air
-                    && if is_clean_subgame_rag_bluff {
+                    && if is_clean_subgame_rag_bluff || is_high_conviction_clean_subgame_bluff {
                         a >= RAISE_OVERBET
                     } else {
                         a >= RAISE_HALF_POT
@@ -346,6 +354,7 @@ pub(super) fn apply_river_bluff_cap(
                     || ((PostflopBucket::SHOWDOWN_HIGH_CARD_MIN..=BUCKET_HIGH_CARD_MAX as u8)
                         .contains(&pb.as_u8())
                         && !ctx.has_river_nut_blocker
+                        && !is_high_conviction_clean_subgame_bluff
                         && a >= RAISE_MIN)
                     || (ctx.is_paired_board
                         && pb.is_high_card()
@@ -382,7 +391,14 @@ pub(super) fn apply_river_bluff_cap(
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
             if shifted > 0.0 {
                 reasons.insert(GuardId::PostRiverBluffCap);
-                let call_share = if strong_tp_capped {
+                let call_share = if strong_tp_capped
+                    && ctx.from_subgame
+                    && ctx.bucket >= BUCKET_TWO_PAIR_MIN
+                    && ctx.is_four_straight_board
+                    && !ctx.is_four_flush_board
+                {
+                    0.0
+                } else if strong_tp_capped {
                     0.20
                 } else if ctx.is_four_board_danger {
                     0.65

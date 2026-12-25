@@ -23,9 +23,9 @@ pub use holdem_mccfr::{HoldemMCCFRSolver, StepResult, TrainState};
 pub use mccfr::MCCFRSolver;
 pub use node::InfosetNode;
 pub use opponent_model::{
-    BubbleFactorRequest, DecisionTrace, ExploitRequest, GuardId, GuardSet, GuardTuning,
-    OpponentTracker, PolicyRequest, ShortStackRequest, compute_bubble_factor, compute_icm_equities,
-    icm_adjusted_pot_odds, parse_icm_payouts,
+    BubbleFactorRequest, DecisionMaker, DecisionSource, DecisionTrace, ExploitRequest, GuardId,
+    GuardSet, GuardTuning, OpponentTracker, PolicyRequest, ShortStackRequest,
+    compute_bubble_factor, compute_icm_equities, icm_adjusted_pot_odds, parse_icm_payouts,
 };
 pub use preflop_6max::{
     DEFAULT_PREFLOP_6MAX_PATH, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE,

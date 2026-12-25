@@ -122,17 +122,10 @@ impl LiveSession {
         let (hole_str, board_str) = format_hand_cards(turn.snapshot.hole, &turn.snapshot.board);
         let latency_ms = started.elapsed().as_millis() as u64;
 
+        let src = trace.source.as_str();
+        let dec = trace.decision_maker_str();
         if self.game_log {
             let rp = format_raw_pct(&trace.raw_probs_bps);
-            let src = if trace.used_subgame {
-                "subgame"
-            } else if trace.used_preflop_6max {
-                "pf6"
-            } else if trace.used_preflop_hu {
-                "pfhu"
-            } else {
-                "bp"
-            };
             let (style, _) = turn.tracker.classify_style();
             let vpip_pct = turn.tracker.vpip_ratio() * 100.0;
             let pfr_pct = turn.tracker.pfr_ratio() * 100.0;
@@ -153,7 +146,7 @@ impl LiveSession {
                 board_str.as_str()
             };
             println!(
-                "[GAME] h={} s={} pos={} hole={} board={} pot={} call={} stack={} bb={} b={} src={} raw=[{},{},{},{},{},{},{},{}] act={}({}) guards={:?} opp={}({:.0}/{:.0}) ms={}",
+                "[GAME] h={} s={} pos={} hole={} board={} pot={} call={} stack={} bb={} b={} src={} dec={} raw=[{},{},{},{},{},{},{},{}] act={}({}) guards={:?} opp={}({:.0}/{:.0}) ms={}",
                 turn.snapshot.hand_id,
                 turn.snapshot.phase,
                 pos_str,
@@ -165,6 +158,7 @@ impl LiveSession {
                 turn.snapshot.big_blind.max(1),
                 trace.bucket,
                 src,
+                dec,
                 rp[0],
                 rp[1],
                 rp[2],
@@ -192,6 +186,8 @@ impl LiveSession {
             board = %board_str,
             round = trace.round,
             bucket = trace.bucket,
+            src = src,
+            dec = dec,
             pot_odds_pct = format_args!("{:.1}", f64::from(trace.pot_odds_bps) / 100.0),
             raw_act = trace.raw_top_action,
             final_act = trace.final_action,

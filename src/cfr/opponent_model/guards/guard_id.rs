@@ -88,6 +88,9 @@ define_guard_ids!(
     (ShortStackBb3BetShove, "SHORT_STACK_BB_3BET_SHOVE"),
     (ShortStackBbFlatCall, "SHORT_STACK_BB_FLAT_CALL"),
     (ShortStackPricedInCall, "SHORT_STACK_PRICED_IN_CALL"),
+    (LiveRaiseCommitAllin, "LIVE_RAISE_COMMIT"),
+    (LiveCallCommitAllin, "LIVE_CALL_COMMIT"),
+    (LiveAirRiskDowngrade, "LIVE_AIR_RISK_DOWNGRADE"),
 );
 
 const _: () = assert!(GuardId::COUNT <= 64);

@@ -1,10 +1,10 @@
 /*! Live Stack-Risk and Stack-Commitment Execution Guards */
 use crate::{
     cfr::{
-        DecisionTrace,
+        DecisionMaker, DecisionTrace, GuardId,
         abstraction::{
-            BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
-            PostflopBucket, compute_board_summary, detect_river_nut_blocker,
+            BUCKET_FLUSH_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_DRAW_MIN,
+            BUCKET_WEAK_PAIR_MIN, PostflopBucket, compute_board_summary, detect_river_nut_blocker,
             postflop_equity_bucket,
         },
     },
@@ -20,25 +20,30 @@ pub fn apply_live_commit_guards(
     trace: &mut DecisionTrace,
 ) -> (String, i32) {
     let legal = LegalActions::parse(&snapshot.legal_actions);
-    let res = if (chosen_action == "raise" || chosen_action == "bet") && eff_chips > 0 {
-        apply_raise_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
-    } else if chosen_action == "call"
-        && eff_chips > snapshot.to_call
-        && snapshot.to_call > 0
-        && !snapshot.board.is_empty()
-        && snapshot.board.len() < 5
-    {
-        apply_postflop_call_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
-    } else {
-        return (chosen_action, raw_amount);
-    };
-    trace.final_action = match res.0.as_str() {
+    let (act, amt, override_guard) =
+        if (chosen_action == "raise" || chosen_action == "bet") && eff_chips > 0 {
+            apply_raise_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
+        } else if chosen_action == "call"
+            && eff_chips > snapshot.to_call
+            && snapshot.to_call > 0
+            && !snapshot.board.is_empty()
+            && snapshot.board.len() < 5
+        {
+            apply_postflop_call_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
+        } else {
+            return (chosen_action, raw_amount);
+        };
+    if let Some(gid) = override_guard {
+        trace.guard_reasons.insert(gid);
+        trace.decision_maker = DecisionMaker::CommitGuard;
+    }
+    trace.final_action = match act.as_str() {
         "fold" => FOLD,
         "check" | "call" => CALL_CHECK,
         "all_in" | "allin" => ALL_IN,
         _ => trace.final_action,
     };
-    res
+    (act, amt)
 }
 
 fn prefer_all_in_action(
@@ -82,7 +87,7 @@ fn apply_raise_commit_guard(
     snapshot: &LiveSnapshot,
     legal: LegalActions,
     eff_chips: i32,
-) -> (String, i32) {
+) -> (String, i32, Option<GuardId>) {
     let max_total = eff_chips + snapshot.my_bet;
     let min_legal_total = if snapshot.current_bet > 0 {
         snapshot.current_bet + snapshot.to_call.max(snapshot.big_blind)
@@ -102,9 +107,11 @@ fn apply_raise_commit_guard(
             || remaining_behind <= snapshot.big_blind * 3
             || capped * 20 >= max_total * 11;
         return if commits_stack {
-            prefer_all_in_action(legal, chosen_action, max_total)
+            let (act, amt) = prefer_all_in_action(legal, chosen_action, max_total);
+            let gid = (raw_amount < max_total).then_some(GuardId::LiveRaiseCommitAllin);
+            (act, amt, gid)
         } else {
-            (chosen_action, capped)
+            (chosen_action, capped, None)
         };
     }
 
@@ -116,16 +123,22 @@ fn apply_raise_commit_guard(
      * Never risk >= 35% of remaining stack on a postflop bet/raise with pure air,
      * except genuine River nut-flush blocker bluffs when checking is an option. */
     if b_idx < BUCKET_WEAK_DRAW_MIN && bet_add * 20 >= eff_chips * 7 && !river_blocker_bluff {
-        return apply_postflop_air_risk_downgrade(snapshot, legal, eff_chips);
+        let (act, amt) = apply_postflop_air_risk_downgrade(snapshot, legal, eff_chips);
+        return (act, amt, Some(GuardId::LiveAirRiskDowngrade));
     }
 
     /* Include top pair+ and flush/OESD+ draws (19..BUCKET_WEAK_PAIR_MIN), excluding weak gutshots (15..=18)
-     * and bare one-pair hands without redraws on 3-flush/4-flush boards. */
+     * and vulnerable non-flush hands on 3-flush/4-flush/4-straight boards. */
     let board_summary = compute_board_summary(&snapshot.board);
-    let bare_one_pair_on_flush_board = (board_summary.is_three_fl() || board_summary.is_four_fl())
-        && (BUCKET_WEAK_PAIR_MIN..BUCKET_TWO_PAIR_MIN).contains(&b_idx)
-        && !PostflopBucket::from_usize(b_idx).has_one_pair_redraw();
-    let strong_postflop = !bare_one_pair_on_flush_board
+    let pb = PostflopBucket::from_usize(b_idx);
+    let vulnerable_on_flush_board = (board_summary.is_three_fl() || board_summary.is_four_fl())
+        && b_idx < BUCKET_FLUSH_MIN
+        && !pb.has_one_pair_redraw()
+        && !pb.has_trips_flush_redraw()
+        && !(PostflopBucket::FLUSH_OESD_DRAW_MIN as usize..BUCKET_WEAK_PAIR_MIN).contains(&b_idx);
+    let vulnerable_on_four_straight = board_summary.is_four_st() && b_idx < BUCKET_STRAIGHT_MIN;
+    let strong_postflop = !vulnerable_on_flush_board
+        && !vulnerable_on_four_straight
         && (b_idx >= BUCKET_TOP_PAIR_MIN
             || (PostflopBucket::FLUSH_OESD_DRAW_MIN as usize..BUCKET_WEAK_PAIR_MIN)
                 .contains(&b_idx));
@@ -133,9 +146,11 @@ fn apply_raise_commit_guard(
         || remaining_behind <= snapshot.big_blind * 3
         || (strong_postflop && remaining_behind * 2 <= new_pot);
     if commits_stack {
-        prefer_all_in_action(legal, chosen_action, max_total)
+        let (act, amt) = prefer_all_in_action(legal, chosen_action, max_total);
+        let gid = (raw_amount < max_total).then_some(GuardId::LiveRaiseCommitAllin);
+        (act, amt, gid)
     } else {
-        (chosen_action, capped)
+        (chosen_action, capped, None)
     }
 }
 
@@ -145,7 +160,7 @@ fn apply_postflop_call_commit_guard(
     snapshot: &LiveSnapshot,
     legal: LegalActions,
     eff_chips: i32,
-) -> (String, i32) {
+) -> (String, i32, Option<GuardId>) {
     /* Postflop Call Stack-Commit Guard:
      * If calling a Flop/Turn raise with a strong hand (bucket >= 45)
      * leaves <= 3 BB and <= 15% of the new pot behind, push all-in immediately! */
@@ -157,13 +172,18 @@ fn apply_postflop_call_commit_guard(
         && rem_after_call * 6 <= new_pot
     {
         if legal.any_allin() {
-            prefer_all_in_action(legal, chosen_action, raw_amount)
+            let (act, amt) = prefer_all_in_action(legal, chosen_action, raw_amount);
+            (act, amt, Some(GuardId::LiveCallCommitAllin))
         } else if legal.raise {
-            ("raise".to_string(), eff_chips + snapshot.my_bet)
+            (
+                "raise".to_string(),
+                eff_chips + snapshot.my_bet,
+                Some(GuardId::LiveCallCommitAllin),
+            )
         } else {
-            (chosen_action, raw_amount)
+            (chosen_action, raw_amount, None)
         }
     } else {
-        (chosen_action, raw_amount)
+        (chosen_action, raw_amount, None)
     }
 }

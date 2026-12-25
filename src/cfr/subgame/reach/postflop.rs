@@ -22,14 +22,39 @@ fn effective_category_from_score(
     score: u64,
     board_paired: bool,
 ) -> u64 {
-    let cand_hits = cand[0].rank == cand[1].rank
-        || street_board
-            .iter()
-            .any(|b| b.rank == cand[0].rank || b.rank == cand[1].rank);
-    if board_paired && !cand_hits {
-        0
-    } else {
-        score >> 32
+    let raw_cat = score >> 32;
+    if !board_paired {
+        return raw_cat;
+    }
+    let mut b1 = 0u16;
+    let mut b2 = 0u16;
+    let mut b3 = 0u16;
+    for c in street_board {
+        let bit = 1u16 << (c.rank as usize);
+        b3 |= b2 & bit;
+        b2 |= b1 & bit;
+        b1 |= bit;
+    }
+    let c0 = 1u16 << (cand[0].rank as usize);
+    let c1 = 1u16 << (cand[1].rank as usize);
+    match raw_cat {
+        1 => 0,
+        2 => {
+            if b2.count_ones() >= 2 && cand[0].rank != cand[1].rank && ((c0 | c1) & (b1 & !b2)) == 0
+            {
+                0
+            } else {
+                1
+            }
+        }
+        3 => {
+            if b3 != 0 {
+                0
+            } else {
+                3
+            }
+        }
+        _ => raw_cat,
     }
 }
 
@@ -81,7 +106,27 @@ fn apply_active_bet_ratio_refinement(
     if !is_active_street {
         return weight;
     }
-    if ratio >= 1.45 {
+    if ratio >= 4.0 {
+        if cat >= 3 {
+            (weight * 1.35).min(1.50)
+        } else if cat == 2 {
+            weight * 0.45
+        } else if cat == 1 {
+            weight * 0.15
+        } else {
+            weight * 0.70
+        }
+    } else if ratio >= 2.5 {
+        if cat >= 3 {
+            (weight * 1.25).min(1.45)
+        } else if cat == 2 {
+            (weight * 0.85).min(1.15)
+        } else if cat == 1 {
+            weight * 0.35
+        } else {
+            weight * 0.85
+        }
+    } else if ratio >= 1.45 {
         if cat >= 2 {
             (weight * 1.12).min(1.35)
         } else if cat == 1 && discrete_sizing != ALL_IN {
@@ -157,12 +202,16 @@ fn blend_bp_likelihood(
     let has_strong_read_deviation = (cfg.ctx.bluff_mult - 1.0).abs() > 0.50
         || cfg.ctx.overbet_value_rate.is_some()
         || cfg.ctx.small_bet_bluff_rate.is_some();
-    let bp_alpha = if has_strong_read_deviation {
+    let extreme_overbet =
+        cfg.opp_raised_street && cfg.ctx.facing_bet_pot_ratio.is_some_and(|r| r >= 2.5);
+    let bp_alpha = if extreme_overbet {
+        0.20
+    } else if has_strong_read_deviation {
         0.45
     } else {
         0.65
     };
-    (bp_alpha * bp_w + (1.0 - bp_alpha) * heur_w).max(0.02)
+    (bp_alpha * bp_w + (1.0 - bp_alpha) * heur_w).max(0.005)
 }
 
 /** 2. Flop Bayesian Likelihood Update (active on Flop once opponent acts, and on Turn/River) */
