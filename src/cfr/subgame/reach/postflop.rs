@@ -4,7 +4,7 @@ use super::ReachContext;
 use super::blueprint_probe::StreetBpLikelihood;
 use crate::{
     cfr::abstraction::{
-        FastBoardSummary, detect_draws, postflop_equity_bucket_with_summary,
+        EmdAbstraction, FastBoardSummary, detect_draws, postflop_equity_bucket_with_summary,
         postflop_extended_bucket_from_base_with_summary,
     },
     game::{
@@ -115,17 +115,41 @@ fn blend_bp_likelihood(
     let Some(bp) = bp_table else {
         return heur_w;
     };
-    let b_base =
-        postflop_equity_bucket_with_summary(cfg.cand, cfg.street_board, cfg.score, cfg.summary);
-    let b_ext = postflop_extended_bucket_from_base_with_summary(
-        b_base,
-        cfg.cand,
-        cfg.street_board,
-        cfg.score,
-        cfg.summary,
-    );
-    let Some(mut bp_w) = bp.lookup(b_ext, b_base) else {
-        return heur_w;
+    let mut bp_w = if bp.is_emd() {
+        let Some(emd) = EmdAbstraction::global() else {
+            return heur_w;
+        };
+        let street_round = match cfg.street_board.len() {
+            3 => ROUND_FLOP,
+            4 => ROUND_TURN,
+            5 => ROUND_RIVER,
+            _ => return heur_w,
+        };
+        let b_emd = usize::from(emd.bucket_with_summary(
+            street_round,
+            cfg.cand,
+            cfg.street_board,
+            cfg.score,
+            cfg.summary,
+        ));
+        let Some(w) = bp.lookup(b_emd, b_emd) else {
+            return heur_w;
+        };
+        w
+    } else {
+        let b_base =
+            postflop_equity_bucket_with_summary(cfg.cand, cfg.street_board, cfg.score, cfg.summary);
+        let b_ext = postflop_extended_bucket_from_base_with_summary(
+            b_base,
+            cfg.cand,
+            cfg.street_board,
+            cfg.score,
+            cfg.summary,
+        );
+        let Some(w) = bp.lookup(b_ext, b_base) else {
+            return heur_w;
+        };
+        w
     };
     if cfg.opp_raised_street && cfg.is_pure_air && (cfg.ctx.bluff_mult - 1.0).abs() > 0.05 {
         bp_w = (bp_w * cfg.ctx.bluff_mult.sqrt().clamp(0.55, 2.0)).clamp(0.02, 1.0);

@@ -137,11 +137,23 @@ pub fn action_to_char(a: u8) -> char {
 #[inline(always)]
 pub fn infoset_key_street(key: &str) -> u8 {
     let key = strip_stack_prefix(key).1;
-    if key.starts_with("R:B") || key.contains("|R:B") {
+    if key.starts_with("R:B")
+        || key.contains("|R:B")
+        || key.starts_with("R:E")
+        || key.contains("|R:E")
+    {
         ROUND_RIVER
-    } else if key.starts_with("T:B") || key.contains("|T:B") {
+    } else if key.starts_with("T:B")
+        || key.contains("|T:B")
+        || key.starts_with("T:E")
+        || key.contains("|T:E")
+    {
         ROUND_TURN
-    } else if key.starts_with("F:B") || key.contains("|F:B") {
+    } else if key.starts_with("F:B")
+        || key.contains("|F:B")
+        || key.starts_with("F:E")
+        || key.contains("|F:E")
+    {
         ROUND_FLOP
     } else {
         ROUND_PREFLOP
@@ -166,6 +178,63 @@ fn push_bucket_head(out: &mut String, prefix: &str, bucket: u8) {
     }
     let _ = write!(out, "{bucket}");
     out.push('/');
+}
+
+#[inline(always)]
+pub(crate) fn push_emd_bucket_head(out: &mut String, round: u8, bucket: u8) {
+    let prefix = match round {
+        ROUND_FLOP => "F:E",
+        ROUND_TURN => "T:E",
+        ROUND_RIVER => "R:E",
+        _ => "X:E",
+    };
+    out.push_str(prefix);
+    if bucket < 10 {
+        out.push_str("00");
+    } else if bucket < 100 {
+        out.push('0');
+    }
+    let _ = write!(out, "{bucket}");
+}
+
+/** Generates compact K-Means + EMD (`:E000`..`:E199`) infoset key for a precomputed EMD bucket. */
+#[inline]
+pub fn get_holdem_infoset_key_emd_with_bucket<H: HistoryActions + ?Sized>(
+    bucket: u8,
+    round: u8,
+    history: &H,
+) -> String {
+    let mut out = String::with_capacity(18);
+    push_emd_bucket_head(&mut out, round, bucket);
+    out.push('/');
+    let r_idx = (round.saturating_sub(1)) as usize;
+    for &a in history.actions_in_round(r_idx) {
+        out.push(action_to_char(a));
+    }
+    out
+}
+
+/** Generates rich K-Means + EMD (`:E000`..`:E199`) infoset key retaining coarse prior-street history. */
+#[inline]
+pub fn get_holdem_infoset_key_rich_emd_with_bucket<H: HistoryActions + ?Sized>(
+    bucket: u8,
+    round: u8,
+    history: &H,
+) -> String {
+    let mut out = String::with_capacity(38);
+    if round != ROUND_RIVER {
+        push_coarse_prefix(&mut out, "P:", history.actions_in_round(0));
+        if round >= ROUND_TURN {
+            push_coarse_prefix(&mut out, "F:", history.actions_in_round(1));
+        }
+    }
+    push_emd_bucket_head(&mut out, round, bucket);
+    out.push('/');
+    let r_idx = (round.saturating_sub(1)) as usize;
+    for &a in history.actions_in_round(r_idx) {
+        out.push(action_to_char(a));
+    }
+    out
 }
 
 #[inline(always)]
@@ -597,20 +666,26 @@ pub fn hash_from_infoset_key_str(key: &str) -> u64 {
             0u8
         };
         h = fnv1a_combine(h, round);
-        h = fnv1a_combine(h, b':');
-        let b_raw = head.split(":B").nth(1).unwrap_or("0");
-        let b_str = if let Some(last_c) = b_raw.chars().last() {
-            if matches!(last_c, 'd' | 'w' | 'p' | 'm' | 'c' | 'x') {
-                tex_char = Some(last_c);
-                &b_raw[..b_raw.len() - 1]
+        if let Some(e_raw) = head.split(":E").nth(1) {
+            h = fnv1a_combine(h, b'E');
+            let bucket = e_raw.parse::<u8>().unwrap_or(0);
+            h = fnv1a_combine(h, bucket);
+        } else {
+            h = fnv1a_combine(h, b':');
+            let b_raw = head.split(":B").nth(1).unwrap_or("0");
+            let b_str = if let Some(last_c) = b_raw.chars().last() {
+                if matches!(last_c, 'd' | 'w' | 'p' | 'm' | 'c' | 'x') {
+                    tex_char = Some(last_c);
+                    &b_raw[..b_raw.len() - 1]
+                } else {
+                    b_raw
+                }
             } else {
                 b_raw
-            }
-        } else {
-            b_raw
-        };
-        let bucket = b_str.parse::<u8>().unwrap_or(0);
-        h = fnv1a_combine(h, bucket);
+            };
+            let bucket = b_str.parse::<u8>().unwrap_or(0);
+            h = fnv1a_combine(h, bucket);
+        }
     }
 
     h = fnv1a_combine(h, b'/');

@@ -64,8 +64,8 @@ mod runtime {
     use crate::{
         PokerResult,
         cfr::{
-            GuardTuning, Preflop6MaxModel, PreflopHuModel, SubgameSolver,
-            opponent_model::DEFAULT_PROFILES_PATH,
+            DEFAULT_EMD_PATH, EmdAbstraction, GuardTuning, Preflop6MaxModel, PreflopHuModel,
+            SubgameSolver, opponent_model::DEFAULT_PROFILES_PATH,
         },
     };
 
@@ -80,6 +80,7 @@ mod runtime {
         pub icm_payouts: Option<Vec<f64>>,
         pub preflop_6max_path: Option<String>,
         pub preflop_hu_path: Option<String>,
+        pub emd_path: Option<String>,
     }
 
     impl Default for LiveBotOptions {
@@ -91,6 +92,7 @@ mod runtime {
                 icm_payouts: None,
                 preflop_6max_path: None,
                 preflop_hu_path: None,
+                emd_path: None,
             }
         }
     }
@@ -117,6 +119,7 @@ mod runtime {
                 icm_payouts: None,
                 preflop_6max_path: None,
                 preflop_hu_path: None,
+                emd_path: None,
             },
             shutdown,
         )
@@ -214,6 +217,7 @@ mod runtime {
             icm_payouts,
             preflop_6max_path,
             preflop_hu_path,
+            emd_path,
         } = opts;
         tracing::info!(
             url = %url,
@@ -224,6 +228,24 @@ mod runtime {
         );
 
         let (compact_strategy, strategy_index) = load_live_compact_strategy(strategy_path);
+        if compact_strategy.is_emd() {
+            if let Some(emd) = compact_strategy.emd_table() {
+                tracing::info!(
+                    clusters = emd.num_buckets(),
+                    ram_mb = format_args!("{:.2}", emd.ram_bytes() as f64 / (1024.0 * 1024.0)),
+                    "Embedded K-Means + EMD abstraction loaded from blueprint"
+                );
+            } else {
+                let path = emd_path.as_deref().unwrap_or(DEFAULT_EMD_PATH);
+                let emd = EmdAbstraction::init_global_from_path(path)?;
+                tracing::info!(
+                    path = %path,
+                    clusters = emd.num_buckets(),
+                    ram_mb = format_args!("{:.2}", emd.ram_bytes() as f64 / (1024.0 * 1024.0)),
+                    "K-Means + EMD abstraction loaded"
+                );
+            }
+        }
         let ram_mb = compact_strategy.ram_mb();
         tracing::info!(
             infosets = compact_strategy.len(),

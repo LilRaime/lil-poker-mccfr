@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::{
     cfr::{
+        abstraction::EmdAbstraction,
         batch_buffer::{HotBatchBuffer, HotBatchGuard, prefetch_read_t0},
         flat_table::{FLAT_REGRET_SCALE, FlatInfosetTable, NodeRef},
         train_state::{EpisodeCtx, deal_9_cards},
@@ -43,6 +44,7 @@ pub struct HoldemMCCFRSolver {
     pub short_stacks_only: bool,
     pub board_texture: bool,
     pub extended_abstraction: bool,
+    pub emd_abstraction: Option<Arc<EmdAbstraction>>,
     pub global_iterations: AtomicU64,
 }
 
@@ -110,6 +112,7 @@ impl HoldemMCCFRSolver {
             short_stacks_only: false,
             board_texture: false,
             extended_abstraction: false,
+            emd_abstraction: None,
             global_iterations: AtomicU64::new(0),
         }
     }
@@ -170,7 +173,17 @@ impl HoldemMCCFRSolver {
         if extended_abstraction {
             self.multi_stack = true;
             self.board_texture = true;
+            self.emd_abstraction = None;
         }
+        self
+    }
+
+    /** Enables K-Means + EMD card abstraction (`200` clusters/street, 4-tier stacks). */
+    pub fn with_emd_abstraction(mut self, emd: Arc<EmdAbstraction>) -> Self {
+        self.emd_abstraction = Some(emd);
+        self.multi_stack = true;
+        self.board_texture = false;
+        self.extended_abstraction = false;
         self
     }
 
@@ -254,11 +267,12 @@ impl HoldemMCCFRSolver {
                         let deal_pair_idx = g_idx / 2;
                         let ep_stack = self.select_episode_stack(deal_pair_idx, repair_short_only);
                         let (hole, runout) = deal_9_cards(&mut rng);
-                        let ep = EpisodeCtx::new_with_mode(
+                        let ep = EpisodeCtx::new_with_emd(
                             hole,
                             runout,
                             ep_stack,
                             self.extended_abstraction,
+                            self.emd_abstraction.as_deref(),
                         );
                         let root = TrainState::new_hand(ep.stack_size);
                         let accum_strat = Self::should_accumulate_strategy(
@@ -334,7 +348,7 @@ impl HoldemMCCFRSolver {
 
     #[inline(always)]
     fn select_episode_stack(&self, deal_pair_idx: u64, repair_short_only: bool) -> i32 {
-        if self.extended_abstraction {
+        if self.extended_abstraction || self.emd_abstraction.is_some() {
             let block_idx = deal_pair_idx >> 6;
             if repair_short_only {
                 match block_idx % 3 {
@@ -518,8 +532,11 @@ impl HoldemMCCFRSolver {
         }
 
         let curr_player = state.current_player as usize;
+        let use_emd = self.emd_abstraction.is_some();
         let bucket = ep.get_bucket(state.round, curr_player);
-        let tex_char = if self.board_texture && state.round == ROUND_FLOP {
+        let tex_char = if use_emd {
+            None
+        } else if self.board_texture && state.round == ROUND_FLOP {
             Some(ep.get_flop_texture())
         } else if self.extended_abstraction && state.round == ROUND_TURN {
             Some(ep.get_turn_texture())
@@ -531,26 +548,28 @@ impl HoldemMCCFRSolver {
         let node = if let Some(pf_cache_idx) = state.preflop_cache_idx(bucket, ep.stack_tag) {
             self.table.get_or_insert_preflop(
                 pf_cache_idx,
-                || state.infoset_hash_tagged(bucket, None, ep.stack_tag),
+                || state.infoset_hash_tagged_mode(bucket, None, ep.stack_tag, use_emd),
                 || {
-                    state.format_infoset_key_tagged(
+                    state.format_infoset_key_tagged_mode(
                         ep.pf_name(curr_player),
                         bucket,
                         None,
                         ep.stack_tag,
                         rich_hist,
+                        use_emd,
                     )
                 },
             )
         } else {
-            let hash = state.infoset_hash_tagged(bucket, tex_char, ep.stack_tag);
+            let hash = state.infoset_hash_tagged_mode(bucket, tex_char, ep.stack_tag, use_emd);
             self.table.get_or_insert(hash, || {
-                state.format_infoset_key_tagged(
+                state.format_infoset_key_tagged_mode(
                     ep.pf_name(curr_player),
                     bucket,
                     tex_char,
                     ep.stack_tag,
                     rich_hist,
+                    use_emd,
                 )
             })
         };
@@ -613,12 +632,14 @@ impl HoldemMCCFRSolver {
                 {
                     let c_player = child.current_player as usize;
                     let c_bucket = ep.get_bucket(child.round, c_player);
-                    let c_tex = if self.extended_abstraction && child.round == ROUND_TURN {
-                        Some(ep.get_turn_texture())
-                    } else {
-                        None
-                    };
-                    let c_hash = child.infoset_hash_tagged(c_bucket, c_tex, ep.stack_tag);
+                    let c_tex =
+                        if !use_emd && self.extended_abstraction && child.round == ROUND_TURN {
+                            Some(ep.get_turn_texture())
+                        } else {
+                            None
+                        };
+                    let c_hash =
+                        child.infoset_hash_tagged_mode(c_bucket, c_tex, ep.stack_tag, use_emd);
                     prefetch_read_t0(self.table.slot_ptr_for_hash(c_hash));
                 }
                 steps[i] = Some(sr);

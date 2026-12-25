@@ -22,7 +22,11 @@ use crate::{
 };
 
 const CHECKPOINT_BIN_MAGIC_V1: &[u8; 8] = b"LPCK0001";
-const CHECKPOINT_BIN_MAGIC: &[u8; 8] = b"LPCK0002";
+const CHECKPOINT_BIN_MAGIC_V2: &[u8; 8] = b"LPCK0002";
+const CHECKPOINT_BIN_MAGIC_V3: &[u8; 8] = b"LPCK0003";
+const CKPT_MODE_LEGACY_88: u8 = 0;
+const CKPT_MODE_EXTENDED_112: u8 = 1;
+const CKPT_MODE_EMD: u8 = 2;
 const MAX_CHECKPOINT_ENTRIES: u64 = 100_000_000;
 const MAX_CKPT_KEY_LEN: usize = 4096;
 
@@ -60,7 +64,7 @@ impl HoldemMCCFRSolver {
             ROUND_PREFLOP | ROUND_FLOP => true,
             ROUND_TURN => {
                 if max_turn_actions > 0
-                    && let Some(pos) = key.find("T:B")
+                    && let Some(pos) = key.find("T:B").or_else(|| key.find("T:E"))
                 {
                     let after = &key[pos..];
                     if let Some(slash) = after.find('/') {
@@ -98,15 +102,20 @@ impl HoldemMCCFRSolver {
         out
     }
 
-    /** Streams retained infosets directly into compact `.cbin` (`LPCM0002`) + embedded fallback index without intermediate `HashMap`. */
+    /** Streams retained infosets directly into compact `.cbin` (`LPCM0003` or self-contained `LPCM0005` embedding `LPEM0001`) + embedded fallback index without intermediate `HashMap`. */
     pub fn save_compact_strategy_to_file(
         &self,
         path: &str,
         prune_river: bool,
         max_turn_actions: usize,
     ) -> PokerResult<usize> {
+        let is_emd = self.emd_abstraction.is_some();
         let mut entries = Vec::with_capacity(self.table.len());
-        let mut idx_builder = StrategyIndexBuilder::new();
+        let mut idx_builder = if is_emd {
+            StrategyIndexBuilder::new_emd()
+        } else {
+            StrategyIndexBuilder::new()
+        };
         self.table.for_each_average_with_hash(|hash, key, avg| {
             if !Self::should_retain_exported_key(key, prune_river, max_turn_actions) {
                 return;
@@ -120,6 +129,10 @@ impl HoldemMCCFRSolver {
                 "Compact strategy export '{path}' merged {collisions} duplicate 64-bit infoset hash(es)"
             );
         }
+        let compact = match &self.emd_abstraction {
+            Some(emd) => compact.with_emd_table(Arc::clone(emd)),
+            None => compact.with_emd(false),
+        };
         let index = idx_builder.build();
         compact.save_cbin_with_index(path, Some(&index))
     }
@@ -256,13 +269,21 @@ impl HoldemMCCFRSolver {
         Ok(strat)
     }
 
-    /** Atomically saves full raw checkpoint (`LPCK0002` streaming `hashes`, `keys`, `i32 regret_sum`, `i64 strategy_sum`, `global_iterations`) for lossless resume. */
+    /** Atomically saves full raw checkpoint (`LPCK0003` streaming `abstraction_mode`, `hashes`, `keys`, `i32 regret_sum`, `i64 strategy_sum`, `global_iterations`) for lossless resume. */
     pub fn save_raw_checkpoint(&self, path: &str) -> PokerResult<usize> {
+        let mode = if self.emd_abstraction.is_some() {
+            CKPT_MODE_EMD
+        } else if self.extended_abstraction {
+            CKPT_MODE_EXTENDED_112
+        } else {
+            CKPT_MODE_LEGACY_88
+        };
         Self::write_atomic(path, |writer| {
             let global_iters = self.global_iterations.load(AtomicOrdering::Relaxed);
-            writer.write_all(CHECKPOINT_BIN_MAGIC)?;
+            writer.write_all(CHECKPOINT_BIN_MAGIC_V3)?;
             writer.write_all(&global_iters.to_le_bytes())?;
             writer.write_all(&0u64.to_le_bytes())?;
+            writer.write_all(&[mode])?;
 
             let count = self.table.try_for_each_raw_entry(|hash, key, r, s| {
                 let key_bytes = key.as_bytes();
@@ -294,8 +315,9 @@ impl HoldemMCCFRSolver {
         })
     }
 
-    /** Warm-start solver nodes from a native `LPCK0002`/`LPCK0001` checkpoint or strategy file (for resuming/extending training) */
+    /** Warm-start solver nodes from a native `LPCK0003`/`LPCK0002`/`LPCK0001` checkpoint or strategy file (for resuming/extending training) */
     pub fn warm_start_from_file(&mut self, path: &str) -> PokerResult<usize> {
+        let solver_is_emd = self.emd_abstraction.is_some();
         let raw_ckpt_path = format!("{path}.ckpt");
         let is_explicit_ckpt = has_ext_ignore_case(path, "ckpt");
         let try_raw_path = if std::path::Path::new(&raw_ckpt_path).exists() {
@@ -318,9 +340,10 @@ impl HoldemMCCFRSolver {
             let mut reader = std::io::BufReader::new(file);
             let mut magic = [0u8; 8];
             let read_magic = reader.read_exact(&mut magic).is_ok();
-            let is_v2 = read_magic && &magic == CHECKPOINT_BIN_MAGIC;
+            let is_v3 = read_magic && &magic == CHECKPOINT_BIN_MAGIC_V3;
+            let is_v2 = read_magic && &magic == CHECKPOINT_BIN_MAGIC_V2;
             let is_v1 = read_magic && &magic == CHECKPOINT_BIN_MAGIC_V1;
-            if is_v2 || is_v1 {
+            if is_v3 || is_v2 || is_v1 {
                 let mut header = [0u8; 16];
                 reader.read_exact(&mut header)?;
                 let saved_iters = u64::from_le_bytes([
@@ -336,6 +359,22 @@ impl HoldemMCCFRSolver {
                         path: rp.to_string(),
                         detail: format!(
                             "checkpoint entry count {count} exceeds limit {MAX_CHECKPOINT_ENTRIES}"
+                        ),
+                    });
+                }
+                let ckpt_mode = if is_v3 {
+                    let mut m_buf = [0u8; 1];
+                    reader.read_exact(&mut m_buf)?;
+                    m_buf[0]
+                } else {
+                    CKPT_MODE_EXTENDED_112
+                };
+                let ckpt_is_emd = ckpt_mode == CKPT_MODE_EMD;
+                if solver_is_emd != ckpt_is_emd {
+                    return Err(PokerError::InvalidFormat {
+                        path: rp.to_string(),
+                        detail: format!(
+                            "abstraction mismatch: checkpoint mode={ckpt_mode} is incompatible with solver emd={solver_is_emd}"
                         ),
                     });
                 }
@@ -372,7 +411,7 @@ impl HoldemMCCFRSolver {
                         }
                     })?;
 
-                    if is_v2 {
+                    if is_v3 || is_v2 {
                         let mut r = [0i32; HOLDEM_NUM_ACTIONS];
                         reader.read_exact(&mut r_bytes_v2)?;
                         for (a, &chunk) in r_bytes_v2.as_chunks::<4>().0.iter().enumerate() {
@@ -419,7 +458,7 @@ impl HoldemMCCFRSolver {
             } else if is_explicit_ckpt {
                 return Err(PokerError::InvalidFormat {
                     path: rp.to_string(),
-                    detail: "missing LPCK0001/LPCK0002 checkpoint magic header".into(),
+                    detail: "missing LPCK0001/LPCK0002/LPCK0003 checkpoint magic header".into(),
                 });
             }
         }

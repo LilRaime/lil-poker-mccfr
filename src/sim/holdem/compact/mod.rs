@@ -11,19 +11,23 @@ mod mmap;
 
 #[cfg(all(unix, target_endian = "little"))]
 use mmap::MappedCompactBuf;
-#[cfg(all(unix, target_endian = "little"))]
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use std::collections::HashMap;
-
 use crate::{
-    cfr::{StrategySource, abstraction::hash_from_infoset_key_str},
+    cfr::{
+        StrategySource,
+        abstraction::{EmdAbstraction, hash_from_infoset_key_str},
+    },
     game::config::HOLDEM_NUM_ACTIONS,
 };
 
 pub const COMPACT_MAGIC: &[u8; 8] = b"LPCM0001";
 pub const COMPACT_MAGIC_V2: &[u8; 8] = b"LPCM0002";
 pub const COMPACT_MAGIC_V3: &[u8; 8] = b"LPCM0003";
+pub const COMPACT_MAGIC_V4: &[u8; 8] = b"LPCM0004";
+/** Self-contained 8-action EMD compact blueprint header embedding `LPEM0001` (`LPCM0005`). */
+pub const COMPACT_MAGIC_V5: &[u8; 8] = b"LPCM0005";
 pub const QUANT_MAX: u16 = u16::MAX;
 pub(super) const MAX_COMPACT_ENTRIES: usize = 100_000_000;
 
@@ -96,6 +100,8 @@ enum CompactStorage {
 #[derive(Clone, Debug)]
 pub struct CompactStrategy {
     storage: CompactStorage,
+    emd: bool,
+    emd_table: Option<Arc<EmdAbstraction>>,
 }
 
 impl Default for CompactStrategy {
@@ -111,7 +117,39 @@ impl CompactStrategy {
                 hashes: Box::default(),
                 probs: Box::default(),
             },
+            emd: false,
+            emd_table: None,
         }
+    }
+
+    /** Marks whether this compact table uses K-Means + EMD (`LPCM0004`/`LPCM0005` / `:E000..:E199`) keys. */
+    #[inline]
+    pub fn with_emd(mut self, emd: bool) -> Self {
+        self.emd = emd;
+        if !emd {
+            self.emd_table = None;
+        }
+        self
+    }
+
+    /** Attaches an embedded `LPEM0001` abstraction table so serialization writes self-contained `LPCM0005`. */
+    #[inline]
+    pub fn with_emd_table(mut self, emd: Arc<EmdAbstraction>) -> Self {
+        self.emd = true;
+        self.emd_table = Some(emd);
+        self
+    }
+
+    /** Returns the embedded K-Means + EMD abstraction table when loaded from `LPCM0005`. */
+    #[inline]
+    pub fn emd_table(&self) -> Option<&Arc<EmdAbstraction>> {
+        self.emd_table.as_ref()
+    }
+
+    /** Returns `true` when this strategy uses K-Means + EMD buckets (`LPCM0004` / `LPCM0005`). */
+    #[inline]
+    pub fn is_emd(&self) -> bool {
+        self.emd
     }
 
     #[inline]
@@ -193,6 +231,8 @@ impl CompactStrategy {
                     hashes: hashes.into_boxed_slice(),
                     probs: probs.into_boxed_slice(),
                 },
+                emd: false,
+                emd_table: None,
             },
             collisions,
         )
@@ -255,5 +295,15 @@ impl StrategySource for CompactStrategy {
     #[inline]
     fn is_empty(&self) -> bool {
         self.is_empty()
+    }
+
+    #[inline]
+    fn is_emd(&self) -> bool {
+        self.emd
+    }
+
+    #[inline]
+    fn emd_abstraction(&self) -> Option<&EmdAbstraction> {
+        self.emd_table.as_deref()
     }
 }

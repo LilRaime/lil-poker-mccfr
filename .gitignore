@@ -3,6 +3,7 @@
 *.log
 *.json.bak
 models/*
+models-old/
 !models/.gitkeep
 *.md
 !README.md

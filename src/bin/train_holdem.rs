@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use clap::Parser;
 use lil_poker_mccfr::{
-    cfr::HoldemMCCFRSolver,
+    cfr::{DEFAULT_EMD_PATH, EmdAbstraction, HoldemMCCFRSolver},
     game::config::BIG_BLIND,
     logging::{LogFormat, init_logging},
 };
@@ -79,6 +81,14 @@ struct Args {
     /** Enable extended abstraction (112 O(1) blocker/potential buckets, Flop+Turn texture, 15/25/45/100 BB) */
     #[arg(long, default_value_t = false)]
     extended: bool,
+
+    /** Enable K-Means + EMD abstraction (200 clusters/street, 15/25/45/100 BB, LPCM0004) */
+    #[arg(long, default_value_t = false)]
+    emd: bool,
+
+    /** Path to the `LPEM0001` abstraction table used when `--emd` is set */
+    #[arg(long, default_value = DEFAULT_EMD_PATH)]
+    emd_path: String,
 
     /** Save directly in compact quantized `LPCM0002` `.cbin` format (auto-enabled for `.cbin` output paths) */
     #[arg(long, default_value_t = false)]
@@ -168,7 +178,7 @@ struct ResolvedTrainConfig {
 }
 
 fn resolve_train_config(args: &Args) -> ResolvedTrainConfig {
-    let default_capacity = if args.extended || args.iterations >= 100_000_000 {
+    let default_capacity = if args.extended || args.emd || args.iterations >= 100_000_000 {
         16_777_216
     } else {
         2_097_152
@@ -198,8 +208,8 @@ fn resolve_train_config(args: &Args) -> ResolvedTrainConfig {
         effective_strat_interval,
         effective_log_every,
         stack_chips: (args.stack_bb.max(2) as i32) * BIG_BLIND,
-        effective_multi_stack: args.multi_stack || args.extended,
-        effective_board_texture: args.board_texture || args.extended,
+        effective_multi_stack: args.multi_stack || args.extended || args.emd,
+        effective_board_texture: !args.emd && (args.board_texture || args.extended),
     }
 }
 
@@ -228,7 +238,12 @@ fn print_training_banner(args: &Args, cfg: &ResolvedTrainConfig) {
         cfg.effective_strat_interval
     );
     println!("Log every:        {} iters", cfg.effective_log_every);
-    if args.extended {
+    if args.emd {
+        println!(
+            "EMD mode:         true [200 K-Means+EMD buckets/street, 15/25/45/100 BB, {} slots, path={}]",
+            cfg.capacity, args.emd_path
+        );
+    } else if args.extended {
         println!(
             "Extended mode:    true [112 buckets, Flop+Turn texture, 15/25/45/100 BB, {} slots]",
             cfg.capacity
@@ -309,10 +324,27 @@ fn main() {
     .with_multi_stack(cfg.effective_multi_stack)
     .with_short_stacks_only(args.short_stacks_only)
     .with_board_texture(cfg.effective_board_texture)
-    .with_extended_abstraction(args.extended)
+    .with_extended_abstraction(args.extended && !args.emd)
     .with_dcfr_neg_floor(args.dcfr_neg_floor)
     .with_strategy_delay_frac(args.strategy_delay_frac)
     .with_strat_interval(cfg.effective_strat_interval);
+    if args.emd {
+        match EmdAbstraction::load_from_file(&args.emd_path) {
+            Ok(emd) => {
+                let ram_mb = emd.ram_bytes() as f64 / (1024.0 * 1024.0);
+                println!(
+                    "Loaded EMD abstraction from {} ({ram_mb:.2} MiB, {} clusters/street).",
+                    args.emd_path,
+                    emd.num_buckets()
+                );
+                solver = solver.with_emd_abstraction(Arc::new(emd));
+            }
+            Err(e) => {
+                eprintln!("Error: Failed to load EMD table '{}': {e}", args.emd_path);
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(ref resume_path) = args.resume {
         match solver.warm_start_from_file(resume_path) {
             Ok(loaded) => println!("Warm-started solver from {resume_path} ({loaded} infosets)."),

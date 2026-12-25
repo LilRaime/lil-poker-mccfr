@@ -11,7 +11,7 @@ use crate::{
         },
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
-            lookup_strategy_hierarchical_owned_with_stack,
+            lookup_strategy_source_hierarchical_with_stack,
         },
     },
     game::{
@@ -541,8 +541,8 @@ fn sample_model_action(
 ) -> u8 {
     if let Some(strat) = opp_strategy {
         let eff_stack_bb = (stack_size / BIG_BLIND.max(1)).max(1);
-        if let Some(probs) = lookup_strategy_hierarchical_owned_with_stack(
-            |k| strat.lookup_key(k),
+        if let Some(probs) = lookup_strategy_source_hierarchical_with_stack(
+            strat,
             c.hole,
             c.board,
             c.round,

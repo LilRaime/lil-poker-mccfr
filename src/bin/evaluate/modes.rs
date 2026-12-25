@@ -2,7 +2,7 @@
 
 use super::{Args, EvalTarget, eval_stacks};
 use lil_poker_mccfr::{
-    cfr::{GuardSet, GuardTuning, parse_icm_payouts},
+    cfr::{GuardSet, GuardTuning, StrategyLookupIndex, parse_icm_payouts},
     game::config::BIG_BLIND,
     sim::{
         BlindScheduleConfig, CompactStrategy, GauntletConfig, HoldemBenchmarkConfig,
@@ -59,13 +59,33 @@ pub(crate) fn print_holdem_banner(
     println!("============================================================\n");
 }
 
+fn load_strategy_checked(
+    flag: &str,
+    path: &str,
+    explicit: bool,
+) -> Option<(CompactStrategy, StrategyLookupIndex)> {
+    if let Some(pair) = CompactStrategy::load_any_if_exists(path) {
+        return Some(pair);
+    }
+    if explicit {
+        eprintln!(
+            "[evaluate] Error: Failed to load {flag} model '{path}' (missing or invalid format)."
+        );
+        std::process::exit(1);
+    }
+    eprintln!(
+        "[evaluate] Warning: Default strategy '{path}' not found — using fallback heuristics."
+    );
+    None
+}
+
 pub(crate) fn run_blind_schedule_mode(
     args: &Args,
     strategy_path: &str,
     hands: u64,
     disabled_guards: GuardSet,
 ) {
-    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let loaded = load_strategy_checked("--strategy", strategy_path, args.strategy.is_some());
     let strategy = loaded.as_ref().map(|(s, _)| s);
     let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
     if args.opponent != EvalTarget::Gauntlet {
@@ -76,7 +96,7 @@ pub(crate) fn run_blind_schedule_mode(
         let loaded_opp = args
             .opp_strategy
             .as_deref()
-            .and_then(CompactStrategy::load_any_if_exists)
+            .and_then(|p| load_strategy_checked("--opp-strategy", p, true))
             .map(|(s, _)| s);
         let opp_ref = loaded_opp
             .as_ref()
@@ -92,6 +112,8 @@ pub(crate) fn run_blind_schedule_mode(
                 exploit_factor: args.exploit_factor,
                 seed: args.seed,
                 disabled_guards,
+                preflop_hu_path: args.preflop_hu.as_deref(),
+                disable_preflop_hu: args.no_preflop_hu,
                 quiet: false,
             },
             strategy,
@@ -123,6 +145,8 @@ pub(crate) fn run_blind_schedule_mode(
                 exploit_factor: args.exploit_factor,
                 seed: s,
                 disabled_guards,
+                preflop_hu_path: args.preflop_hu.as_deref(),
+                disable_preflop_hu: args.no_preflop_hu,
                 quiet: true,
                 ..Default::default()
             },
@@ -196,7 +220,7 @@ pub(crate) fn run_gauntlet_mode(
     disabled_guards: GuardSet,
     guard_tuning: GuardTuning,
 ) {
-    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let loaded = load_strategy_checked("--strategy", strategy_path, args.strategy.is_some());
     let strategy = loaded.as_ref().map(|(s, _)| s);
     let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
     let stacks = eval_stacks(args);
@@ -257,13 +281,13 @@ pub(crate) fn run_standard_holdem_mode(
     } else {
         opp_archetype
     };
-    let loaded = CompactStrategy::load_any_if_exists(strategy_path);
+    let loaded = load_strategy_checked("--strategy", strategy_path, args.strategy.is_some());
     let strategy = loaded.as_ref().map(|(s, _)| s);
     let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
     let loaded_opp = args
         .opp_strategy
         .as_deref()
-        .and_then(CompactStrategy::load_any_if_exists)
+        .and_then(|p| load_strategy_checked("--opp-strategy", p, true))
         .map(|(s, _)| s);
     let opp_ref = loaded_opp
         .as_ref()

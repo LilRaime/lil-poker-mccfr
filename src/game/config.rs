@@ -30,6 +30,9 @@ pub const NUM_EQUITY_BUCKETS: usize = 88;
 /** Extended number of postflop buckets (`0..=111`, blocker/potential-aware abstraction). */
 pub const NUM_EXTENDED_EQUITY_BUCKETS: usize = 112;
 
+/** Number of K-Means + EMD postflop clusters per street (`0..=199`). */
+pub const NUM_EMD_BUCKETS: usize = 200;
+
 /** Number of canonical preflop starting hand combinations (`13` pairs + `78` suited + `78` offsuited). */
 pub const NUM_PREFLOP_BUCKETS: usize = 169;
 

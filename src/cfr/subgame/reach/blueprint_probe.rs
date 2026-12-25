@@ -13,8 +13,8 @@ use crate::{
     },
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, RAISE_MIN,
-            ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
+            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_EMD_BUCKETS,
+            NUM_EXTENDED_EQUITY_BUCKETS, RAISE_MIN, ROUND_FLOP, ROUND_RIVER, ROUND_TURN,
         },
         holdem::Card,
     },
@@ -23,12 +23,18 @@ use crate::{
 const PREFLOP_RAISE_CALL_SEQ: [u8; 2] = [RAISE_MIN, CALL_CHECK];
 const PREFLOP_LIMP_CHECK_SEQ: [u8; 2] = [CALL_CHECK, CALL_CHECK];
 
-/** Precomputed relative postflop blueprint likelihoods (`0..=111`) for one street. */
+/** Precomputed relative postflop blueprint likelihoods (`0..=111` rule-based or `0..=199` K-Means + EMD) for one street. */
 pub(super) struct StreetBpLikelihood {
-    weights: [Option<f64>; NUM_EXTENDED_EQUITY_BUCKETS],
+    weights: Vec<Option<f64>>,
+    emd: bool,
 }
 
 impl StreetBpLikelihood {
+    #[inline(always)]
+    pub(super) fn is_emd(&self) -> bool {
+        self.emd
+    }
+
     #[inline(always)]
     pub(super) fn lookup(&self, b_ext: usize, b_base: usize) -> Option<f64> {
         self.weights
@@ -72,18 +78,21 @@ struct PostflopKeySpec<'a> {
     tex_opt: Option<char>,
     stack_prefix: &'a str,
     street_prefix: &'a [u8],
+    emd: bool,
 }
 
 #[inline(always)]
 fn hash_postflop_bucket_key(spec: &PostflopKeySpec<'_>) -> u64 {
     let mut h = fnv1a_combine(spec.prefix_hash, spec.street);
-    h = fnv1a_combine(h, b':');
+    h = fnv1a_combine(h, if spec.emd { b'E' } else { b':' });
     h = fnv1a_combine(h, spec.bucket);
     h = fnv1a_combine(h, b'/');
     for &a in spec.street_prefix {
         h = fnv1a_combine(h, a);
     }
-    if let Some(tc) = spec.tex_opt {
+    if !spec.emd
+        && let Some(tc) = spec.tex_opt
+    {
         h = mix_texture_hash(h, tc);
     }
     mix_stack_prefix_hash(h, spec.stack_prefix)
@@ -111,19 +120,35 @@ fn format_postflop_bucket_key(out: &mut String, spec: &PostflopKeySpec<'_>) {
             out.push('|');
         }
     }
-    let head = match spec.street {
-        ROUND_FLOP => "F:B",
-        ROUND_TURN => "T:B",
-        ROUND_RIVER => "R:B",
-        _ => "X:B",
-    };
-    out.push_str(head);
-    if spec.bucket < 10 {
-        out.push('0');
-    }
-    let _ = write!(out, "{}", spec.bucket);
-    if let Some(tc) = spec.tex_opt {
-        out.push(tc);
+    if spec.emd {
+        let head = match spec.street {
+            ROUND_FLOP => "F:E",
+            ROUND_TURN => "T:E",
+            ROUND_RIVER => "R:E",
+            _ => "X:E",
+        };
+        out.push_str(head);
+        if spec.bucket < 10 {
+            out.push_str("00");
+        } else if spec.bucket < 100 {
+            out.push('0');
+        }
+        let _ = write!(out, "{}", spec.bucket);
+    } else {
+        let head = match spec.street {
+            ROUND_FLOP => "F:B",
+            ROUND_TURN => "T:B",
+            ROUND_RIVER => "R:B",
+            _ => "X:B",
+        };
+        out.push_str(head);
+        if spec.bucket < 10 {
+            out.push('0');
+        }
+        let _ = write!(out, "{}", spec.bucket);
+        if let Some(tc) = spec.tex_opt {
+            out.push(tc);
+        }
     }
     out.push('/');
     for &a in spec.street_prefix {
@@ -167,6 +192,7 @@ struct StreetKeyQuery<'a> {
     tex_opt: Option<char>,
     stack_cands: &'a [&'a str],
     hash_mode: bool,
+    emd: bool,
 }
 
 fn lookup_street_bucket_probs<S: StrategySource + ?Sized>(
@@ -183,6 +209,7 @@ fn lookup_street_bucket_probs<S: StrategySource + ?Sized>(
         tex_opt,
         stack_prefix,
         street_prefix: q.street_prefix,
+        emd: q.emd,
     };
 
     if q.street >= ROUND_RIVER {
@@ -331,7 +358,15 @@ pub(super) fn precompute_street_bp_table<H: HistoryActions + ?Sized, S: Strategy
     let street_acts = history.actions_in_round((street - 1) as usize);
     let pf_acts = history.actions_in_round(0);
     let flop_acts = history.actions_in_round(1);
-    let tex_opt = if street == ROUND_FLOP {
+    let emd = src.is_emd();
+    let num_buckets = if emd {
+        NUM_EMD_BUCKETS
+    } else {
+        NUM_EXTENDED_EQUITY_BUCKETS
+    };
+    let tex_opt = if emd {
+        None
+    } else if street == ROUND_FLOP {
         Some(compact_board_texture_char(&board[..3]))
     } else if street == ROUND_TURN {
         Some(compact_turn_texture_char(&board[..4]))
@@ -360,15 +395,15 @@ pub(super) fn precompute_street_bp_table<H: HistoryActions + ?Sized, S: Strategy
     } else {
         String::with_capacity(48)
     };
-    let mut raw = [1.0f64; NUM_EXTENDED_EQUITY_BUCKETS];
-    let mut any_matched = [false; NUM_EXTENDED_EQUITY_BUCKETS];
+    let mut raw = vec![1.0f64; num_buckets];
+    let mut any_matched = vec![false; num_buckets];
 
     for &(act_idx, act) in target_actions {
         if act == FOLD || act_idx > street_acts.len() {
             continue;
         }
         let street_prefix = &street_acts[..act_idx];
-        for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+        for b in 0..num_buckets {
             let query = StreetKeyQuery {
                 street,
                 bucket: b as u8,
@@ -381,6 +416,7 @@ pub(super) fn precompute_street_bp_table<H: HistoryActions + ?Sized, S: Strategy
                 tex_opt,
                 stack_cands,
                 hash_mode,
+                emd,
             };
             if let Some(probs) = lookup_street_bucket_probs(src, &query, &mut key_buf) {
                 raw[b] *= action_likelihood_from_probs(&probs, act);
@@ -391,7 +427,7 @@ pub(super) fn precompute_street_bp_table<H: HistoryActions + ?Sized, S: Strategy
 
     let mut matched_count = 0usize;
     let mut max_bp = 0.0f64;
-    for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+    for b in 0..num_buckets {
         if any_matched[b] {
             matched_count += 1;
             if raw[b] > max_bp {
@@ -403,14 +439,14 @@ pub(super) fn precompute_street_bp_table<H: HistoryActions + ?Sized, S: Strategy
         return None;
     }
 
-    let mut weights = [None; NUM_EXTENDED_EQUITY_BUCKETS];
+    let mut weights = vec![None; num_buckets];
     let inv_max = 1.0 / max_bp;
-    for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+    for b in 0..num_buckets {
         if any_matched[b] {
             weights[b] = Some((raw[b] * inv_max).clamp(0.03, 1.0));
         }
     }
-    Some(StreetBpLikelihood { weights })
+    Some(StreetBpLikelihood { weights, emd })
 }
 
 #[cfg(test)]
@@ -441,6 +477,7 @@ mod tests {
             tex_opt: Some('w'),
             stack_prefix: "S45|",
             street_prefix: &[CALL_CHECK, RAISE_HALF_POT],
+            emd: false,
         };
         format_postflop_bucket_key(&mut buf, &flop_spec);
         assert_eq!(buf, "S45|P:rc|F:B45w/ch");
@@ -458,6 +495,7 @@ mod tests {
             tex_opt: Some('x'),
             stack_prefix: "S25|",
             street_prefix: &[RAISE_POT],
+            emd: false,
         };
         format_postflop_bucket_key(&mut buf, &turn_spec);
         assert_eq!(buf, "S25|P:rc|F:crc|T:B09x/p");
@@ -475,11 +513,67 @@ mod tests {
             tex_opt: None,
             stack_prefix: "S15|",
             street_prefix: &[CALL_CHECK, RAISE_POT],
+            emd: false,
         };
         format_postflop_bucket_key(&mut buf, &river_spec);
         assert_eq!(buf, "S15|R:B88/cp");
         assert_eq!(
             hash_postflop_bucket_key(&river_spec),
+            hash_from_infoset_key_str(&buf)
+        );
+
+        /* Verify K-Means + EMD (`:E000..:E199`, separator byte `b'E'`) hash parity across streets. */
+        let emd_flop = PostflopKeySpec {
+            prefix_hash: build_rich_prefix_hash(ROUND_FLOP, &pf, &flop),
+            pf_acts: &pf,
+            flop_acts: &[],
+            street: ROUND_FLOP,
+            bucket: 7,
+            tex_opt: None,
+            stack_prefix: "S45|",
+            street_prefix: &[CALL_CHECK, RAISE_HALF_POT],
+            emd: true,
+        };
+        format_postflop_bucket_key(&mut buf, &emd_flop);
+        assert_eq!(buf, "S45|P:rc|F:E007/ch");
+        assert_eq!(
+            hash_postflop_bucket_key(&emd_flop),
+            hash_from_infoset_key_str(&buf)
+        );
+
+        let emd_turn = PostflopKeySpec {
+            prefix_hash: build_rich_prefix_hash(ROUND_TURN, &pf, &flop),
+            pf_acts: &pf,
+            flop_acts: &flop,
+            street: ROUND_TURN,
+            bucket: 42,
+            tex_opt: None,
+            stack_prefix: "S25|",
+            street_prefix: &[RAISE_POT],
+            emd: true,
+        };
+        format_postflop_bucket_key(&mut buf, &emd_turn);
+        assert_eq!(buf, "S25|P:rc|F:crc|T:E042/p");
+        assert_eq!(
+            hash_postflop_bucket_key(&emd_turn),
+            hash_from_infoset_key_str(&buf)
+        );
+
+        let emd_river = PostflopKeySpec {
+            prefix_hash: build_rich_prefix_hash(ROUND_RIVER, &pf, &flop),
+            pf_acts: &[],
+            flop_acts: &[],
+            street: ROUND_RIVER,
+            bucket: 199,
+            tex_opt: None,
+            stack_prefix: "S15|",
+            street_prefix: &[CALL_CHECK, RAISE_POT],
+            emd: true,
+        };
+        format_postflop_bucket_key(&mut buf, &emd_river);
+        assert_eq!(buf, "S15|R:E199/cp");
+        assert_eq!(
+            hash_postflop_bucket_key(&emd_river),
             hash_from_infoset_key_str(&buf)
         );
     }

@@ -5,18 +5,20 @@
 use super::heuristic::{FallbackRequest, get_holdem_fallback_strategy};
 use crate::{
     cfr::abstraction::{
-        char_to_action, postflop_equity_bucket_with_score, postflop_extended_bucket_from_base,
-        preflop_bucket, preflop_bucket_from_name, strip_stack_prefix,
+        EmdAbstraction, char_to_action, postflop_equity_bucket_with_score,
+        postflop_extended_bucket_from_base, preflop_bucket, preflop_bucket_from_name,
+        strip_stack_prefix,
     },
     game::{
         config::{
-            HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS, RAISE_MIN,
-            ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
+            HOLDEM_NUM_ACTIONS, NUM_EMD_BUCKETS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS,
+            RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
         },
         holdem::{Card, evaluate_7cards},
     },
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 struct StreetBucketTable {
@@ -24,12 +26,18 @@ struct StreetBucketTable {
     bet: Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]>,
 }
 
+impl StreetBucketTable {
+    fn with_bucket_count(bucket_count: usize) -> Self {
+        Self {
+            check: vec![None; bucket_count].into_boxed_slice(),
+            bet: vec![None; bucket_count].into_boxed_slice(),
+        }
+    }
+}
+
 impl Default for StreetBucketTable {
     fn default() -> Self {
-        Self {
-            check: vec![None; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
-            bet: vec![None; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
-        }
+        Self::with_bucket_count(NUM_EXTENDED_EQUITY_BUCKETS)
     }
 }
 
@@ -37,6 +45,9 @@ impl Default for StreetBucketTable {
 pub struct StrategyLookupIndex {
     preflop_avg: Box<[Option<[f64; HOLDEM_NUM_ACTIONS]>]>,
     streets: Box<[StreetBucketTable]>,
+    bucket_count: usize,
+    emd: bool,
+    emd_table: Option<Arc<EmdAbstraction>>,
 }
 
 impl Default for StrategyLookupIndex {
@@ -47,15 +58,47 @@ impl Default for StrategyLookupIndex {
 
 impl StrategyLookupIndex {
     pub fn new() -> Self {
+        Self::with_bucket_mode(NUM_EXTENDED_EQUITY_BUCKETS, false)
+    }
+
+    /** Creates an empty 200-bucket lookup index for K-Means + EMD models (`LPCM0004`). */
+    pub fn new_emd() -> Self {
+        Self::with_bucket_mode(NUM_EMD_BUCKETS, true)
+    }
+
+    fn with_bucket_mode(bucket_count: usize, emd: bool) -> Self {
         StrategyLookupIndex {
             preflop_avg: vec![None; NUM_PREFLOP_BUCKETS].into_boxed_slice(),
             streets: vec![
-                StreetBucketTable::default(),
-                StreetBucketTable::default(),
-                StreetBucketTable::default(),
+                StreetBucketTable::with_bucket_count(bucket_count),
+                StreetBucketTable::with_bucket_count(bucket_count),
+                StreetBucketTable::with_bucket_count(bucket_count),
             ]
             .into_boxed_slice(),
+            bucket_count,
+            emd,
+            emd_table: None,
         }
+    }
+
+    /** Attaches an embedded `EmdAbstraction` table for self-contained `LPCM0005` fallback queries. */
+    #[inline]
+    pub fn with_emd_table(mut self, emd: Arc<EmdAbstraction>) -> Self {
+        self.emd = true;
+        self.emd_table = Some(emd);
+        self
+    }
+
+    /** Number of postflop buckets per street (`112` for rule-based extended, `200` for K-Means + EMD). */
+    #[inline]
+    pub fn bucket_count(&self) -> usize {
+        self.bucket_count
+    }
+
+    /** Returns `true` when this index stores K-Means + EMD buckets. */
+    #[inline]
+    pub fn is_emd(&self) -> bool {
+        self.emd
     }
 
     pub fn build_from_slice_map<'a, K, V, I>(iter: I) -> Self
@@ -141,6 +184,14 @@ impl StrategyLookupIndex {
         if round == ROUND_PREFLOP {
             let (idx, _) = preflop_bucket(hole[0], hole[1]);
             self.preflop_avg[idx]
+        } else if self.emd {
+            let facing_bet = to_call > 0;
+            let emd = self
+                .emd_table
+                .as_deref()
+                .or_else(|| EmdAbstraction::global().map(Arc::as_ref))?;
+            let b_emd = usize::from(emd.bucket(round, *hole, board));
+            self.query_single_bucket(round, b_emd, facing_bet)
         } else {
             let facing_bet = to_call > 0;
             let score = evaluate_7cards(hole, board);
@@ -163,7 +214,7 @@ impl StrategyLookupIndex {
         bucket: usize,
         facing_bet: bool,
     ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
-        if bucket >= NUM_EXTENDED_EQUITY_BUCKETS || !(ROUND_FLOP..=ROUND_RIVER).contains(&round) {
+        if bucket >= self.bucket_count || !(ROUND_FLOP..=ROUND_RIVER).contains(&round) {
             return None;
         }
         let table = &self.streets[(round - ROUND_FLOP) as usize];
@@ -207,6 +258,9 @@ pub struct StrategyIndexBuilder {
     preflop_sums: Box<[[f64; HOLDEM_NUM_ACTIONS]]>,
     preflop_counts: Box<[usize]>,
     street_accums: [StreetBucketAccum; 3],
+    bucket_count: usize,
+    emd: bool,
+    emd_table: Option<Arc<EmdAbstraction>>,
 }
 
 impl Default for StrategyIndexBuilder {
@@ -217,16 +271,36 @@ impl Default for StrategyIndexBuilder {
 
 impl StrategyIndexBuilder {
     pub fn new() -> Self {
+        Self::with_bucket_mode(NUM_EXTENDED_EQUITY_BUCKETS, false)
+    }
+
+    /** Creates a streaming builder for 200-bucket K-Means + EMD models (`:E000..:E199`). */
+    pub fn new_emd() -> Self {
+        Self::with_bucket_mode(NUM_EMD_BUCKETS, true)
+    }
+
+    fn with_bucket_mode(bucket_count: usize, emd: bool) -> Self {
         Self {
             preflop_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_PREFLOP_BUCKETS]
                 .into_boxed_slice(),
             preflop_counts: vec![0usize; NUM_PREFLOP_BUCKETS].into_boxed_slice(),
             street_accums: [
-                StreetBucketAccum::new(),
-                StreetBucketAccum::new(),
-                StreetBucketAccum::new(),
+                StreetBucketAccum::with_bucket_count(bucket_count),
+                StreetBucketAccum::with_bucket_count(bucket_count),
+                StreetBucketAccum::with_bucket_count(bucket_count),
             ],
+            bucket_count,
+            emd,
+            emd_table: None,
         }
+    }
+
+    /** Attaches an embedded `EmdAbstraction` table for self-contained `LPCM0005` fallback queries. */
+    #[inline]
+    pub fn with_emd_table(mut self, emd: Arc<EmdAbstraction>) -> Self {
+        self.emd = true;
+        self.emd_table = Some(emd);
+        self
     }
 
     pub fn observe(&mut self, key: &str, vals: &[f64; HOLDEM_NUM_ACTIONS]) {
@@ -235,11 +309,17 @@ impl StrategyIndexBuilder {
             .bytes()
             .any(|b| char_to_action(b).is_some_and(|a| a >= RAISE_MIN));
 
-        if let Some(b) = parse_street_bucket(key, "F:B") {
+        let (f_tag, t_tag, r_tag) = if self.emd {
+            ("F:E", "T:E", "R:E")
+        } else {
+            ("F:B", "T:B", "R:B")
+        };
+
+        if let Some(b) = parse_street_bucket(key, f_tag, self.bucket_count) {
             self.street_accums[0].add(b, facing_bet, vals);
-        } else if let Some(b) = parse_street_bucket(key, "T:B") {
+        } else if let Some(b) = parse_street_bucket(key, t_tag, self.bucket_count) {
             self.street_accums[1].add(b, facing_bet, vals);
-        } else if let Some(b) = parse_street_bucket(key, "R:B") {
+        } else if let Some(b) = parse_street_bucket(key, r_tag, self.bucket_count) {
             self.street_accums[2].add(b, facing_bet, vals);
         } else {
             accumulate_preflop_key(key, vals, &mut self.preflop_sums, &mut self.preflop_counts);
@@ -250,11 +330,14 @@ impl StrategyIndexBuilder {
         StrategyLookupIndex {
             preflop_avg: finalize_preflop_avg(&self.preflop_sums, &self.preflop_counts),
             streets: vec![
-                self.street_accums[0].finalize(),
-                self.street_accums[1].finalize(),
-                self.street_accums[2].finalize(),
+                self.street_accums[0].finalize(self.bucket_count),
+                self.street_accums[1].finalize(self.bucket_count),
+                self.street_accums[2].finalize(self.bucket_count),
             ]
             .into_boxed_slice(),
+            bucket_count: self.bucket_count,
+            emd: self.emd,
+            emd_table: None,
         }
     }
 }
@@ -267,14 +350,12 @@ struct StreetBucketAccum {
 }
 
 impl StreetBucketAccum {
-    fn new() -> Self {
+    fn with_bucket_count(bucket_count: usize) -> Self {
         Self {
-            check_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS]
-                .into_boxed_slice(),
-            check_counts: vec![0usize; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
-            bet_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; NUM_EXTENDED_EQUITY_BUCKETS]
-                .into_boxed_slice(),
-            bet_counts: vec![0usize; NUM_EXTENDED_EQUITY_BUCKETS].into_boxed_slice(),
+            check_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; bucket_count].into_boxed_slice(),
+            check_counts: vec![0usize; bucket_count].into_boxed_slice(),
+            bet_sums: vec![[0.0f64; HOLDEM_NUM_ACTIONS]; bucket_count].into_boxed_slice(),
+            bet_counts: vec![0usize; bucket_count].into_boxed_slice(),
         }
     }
 
@@ -292,9 +373,9 @@ impl StreetBucketAccum {
         }
     }
 
-    fn finalize(&self) -> StreetBucketTable {
-        let mut table = StreetBucketTable::default();
-        for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+    fn finalize(&self, bucket_count: usize) -> StreetBucketTable {
+        let mut table = StreetBucketTable::with_bucket_count(bucket_count);
+        for b in 0..bucket_count {
             if self.check_counts[b] > 0 {
                 let n = self.check_counts[b] as f64;
                 let mut avg = [0.0; HOLDEM_NUM_ACTIONS];
@@ -316,7 +397,7 @@ impl StreetBucketAccum {
     }
 }
 
-fn parse_street_bucket(key: &str, tag: &str) -> Option<usize> {
+fn parse_street_bucket(key: &str, tag: &str, max_buckets: usize) -> Option<usize> {
     let pos = key.find(tag)?;
     let rest = key.get(pos + tag.len()..)?;
     let num_len = rest.bytes().take_while(u8::is_ascii_digit).count().min(3);
@@ -324,7 +405,7 @@ fn parse_street_bucket(key: &str, tag: &str) -> Option<usize> {
         return None;
     }
     let b = rest.get(..num_len)?.parse::<usize>().ok()?;
-    (b < NUM_EXTENDED_EQUITY_BUCKETS).then_some(b)
+    (b < max_buckets).then_some(b)
 }
 
 fn accumulate_preflop_key(

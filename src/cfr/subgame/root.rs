@@ -176,8 +176,8 @@ pub(super) fn lookup_blueprint_root<H: HistoryActions + ?Sized, S: StrategySourc
     eff_stack_bb: i32,
 ) -> Option<[f64; HOLDEM_NUM_ACTIONS]> {
     let src = strategy_source?;
-    crate::cfr::fallback::lookup_strategy_hierarchical_owned_with_stack(
-        |k| src.lookup_key(k),
+    crate::cfr::fallback::lookup_strategy_source_hierarchical_with_stack(
+        src,
         &hole,
         board,
         round,
@@ -247,7 +247,7 @@ where
     let to_call = (req.contributions[opp] - req.contributions[req.my_player]).max(0);
     let pot = req.contributions[0] + req.contributions[1];
     let pre_pot = (pot - to_call).max(1);
-    let facing_bet_pot_ratio = (to_call > 0).then(|| to_call as f64 / pre_pot as f64);
+    let facing_bet_pot_ratio = (to_call > 0).then_some(to_call as f64 / pre_pot as f64);
 
     let opp_req = ReachRequest {
         remaining_deck,

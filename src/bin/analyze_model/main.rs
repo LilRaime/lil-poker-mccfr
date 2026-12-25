@@ -75,6 +75,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("File:         {strategy_path}");
     println!("File Size:    {}", format_bytes(file_size));
 
+    if compact::has_emd_header(path) {
+        return compact::analyze_emd_abstraction_model(&strategy_path, args.pattern.as_deref());
+    }
     if compact::has_pf6_header(path) {
         return compact::analyze_preflop_6max_model(&strategy_path, args.pattern.as_deref());
     }

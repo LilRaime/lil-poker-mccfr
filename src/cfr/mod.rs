@@ -13,6 +13,10 @@ pub mod subgame;
 pub mod train_state;
 pub mod vanilla;
 
+pub use abstraction::{
+    DEFAULT_EMD_PATH, EMD_MAGIC, EMD_NUM_BUCKETS, EmdAbstraction, EmdTrainConfig, EmdTrainReport,
+    train_emd_abstraction,
+};
 pub use fallback::{StrategyIndexBuilder, StrategyLookupIndex, StrategySource};
 pub use flat_table::FlatInfosetTable;
 pub use holdem_mccfr::{HoldemMCCFRSolver, StepResult, TrainState};

@@ -16,8 +16,8 @@ pub use benchmark::{
     run_holdem_lbr_benchmark, run_holdem_lbr_benchmark_preloaded, run_holdem_multiway_benchmark,
 };
 pub use compact::{
-    COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStrategy, QUANT_MAX,
-    dequantize_probs, quantize_probs,
+    COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, COMPACT_MAGIC_V4, COMPACT_MAGIC_V5,
+    CompactStrategy, QUANT_MAX, dequantize_probs, quantize_probs,
 };
 pub use engine::{SimHandConfig, simulate_holdem_hand, simulate_holdem_hand_traced};
 pub use replay::{

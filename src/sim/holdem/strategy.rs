@@ -9,7 +9,7 @@ use crate::{
         abstraction::{get_holdem_infoset_key_with_bucket, postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
-            lookup_strategy_hierarchical_owned_with_stack,
+            lookup_strategy_source_hierarchical_with_stack,
         },
     },
     game::{
@@ -344,8 +344,8 @@ pub fn find_strategy_or_fallback_source<S: StrategySource + ?Sized>(
         (hits > 0).then(|| sum_probs.map(|v| v / hits as f64))
     } else {
         let empty_hist = [RoundHistory::new(); 4];
-        lookup_strategy_hierarchical_owned_with_stack(
-            |k| strategy.lookup_key(k),
+        lookup_strategy_source_hierarchical_with_stack(
+            strategy,
             hole,
             board,
             round,
@@ -353,9 +353,22 @@ pub fn find_strategy_or_fallback_source<S: StrategySource + ?Sized>(
             100,
         )
         .or_else(|| {
-            let bucket = postflop_equity_bucket(hole, board) as u8;
-            let k = get_holdem_infoset_key_with_bucket(hole, bucket, round, &empty_hist);
-            strategy.lookup_key(&k)
+            if strategy.is_emd() {
+                let emd = strategy.emd_abstraction().or_else(|| {
+                    crate::cfr::abstraction::EmdAbstraction::global().map(std::sync::Arc::as_ref)
+                })?;
+                let bucket = emd.bucket(round, *hole, board);
+                let k = crate::cfr::abstraction::get_holdem_infoset_key_emd_with_bucket(
+                    bucket,
+                    round,
+                    &empty_hist,
+                );
+                strategy.lookup_key(&k)
+            } else {
+                let bucket = postflop_equity_bucket(hole, board) as u8;
+                let k = get_holdem_infoset_key_with_bucket(hole, bucket, round, &empty_hist);
+                strategy.lookup_key(&k)
+            }
         })
     };
 

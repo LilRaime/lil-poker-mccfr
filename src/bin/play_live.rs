@@ -101,6 +101,10 @@ struct Args {
     /** Optional path to standalone Heads-Up preflop equilibrium model (`.cbin`) */
     #[arg(long)]
     preflop_hu: Option<String>,
+
+    /** Optional path to `LPEM0001` K-Means + EMD abstraction table */
+    #[arg(long)]
+    emd_path: Option<String>,
 }
 
 #[tokio::main]
@@ -168,6 +172,7 @@ async fn main() -> PokerResult<()> {
             icm_payouts,
             preflop_6max_path: args.preflop_6max,
             preflop_hu_path: args.preflop_hu,
+            emd_path: args.emd_path,
         },
         shutdown,
     )

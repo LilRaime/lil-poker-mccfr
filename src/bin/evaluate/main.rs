@@ -204,6 +204,10 @@ pub(crate) struct Args {
     /** Disable standalone HU preflop model (force HU blueprint + preflop guards for A/B) */
     #[arg(long, default_value_t = false)]
     pub(crate) no_preflop_hu: bool,
+
+    /** Optional path to `LPEM0001` K-Means + EMD abstraction table */
+    #[arg(long)]
+    pub(crate) emd_path: Option<String>,
 }
 
 pub(crate) fn eval_stacks(args: &Args) -> Vec<u32> {
@@ -240,8 +244,46 @@ fn parse_guard_tuning(raw: Option<&str>) -> GuardTuning {
     }
 }
 
+fn maybe_init_emd_for_strategy(strategy_path: &str, emd_path: Option<&str>) {
+    use std::io::Read;
+    let is_v4 = std::fs::File::open(strategy_path)
+        .ok()
+        .is_some_and(|mut f| {
+            let mut magic = [0u8; 8];
+            f.read_exact(&mut magic).is_ok() && &magic == lil_poker_mccfr::sim::COMPACT_MAGIC_V4
+        });
+    if is_v4 || emd_path.is_some() {
+        let target = emd_path.unwrap_or(lil_poker_mccfr::cfr::DEFAULT_EMD_PATH);
+        if let Err(e) = lil_poker_mccfr::cfr::EmdAbstraction::init_global_from_path(target) {
+            eprintln!("[evaluate] Error: Failed to load EMD abstraction '{target}': {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn validate_explicit_strategy_path(flag: &str, path: &str) {
+    if !std::path::Path::new(path).is_file() {
+        eprintln!("[evaluate] Error: {flag} file '{path}' not found.");
+        std::process::exit(1);
+    }
+}
+
 fn run_holdem_evaluation(args: Args) {
+    if let Some(ref p) = args.strategy
+        && !p.is_empty()
+    {
+        validate_explicit_strategy_path("--strategy", p);
+    }
+    if let Some(ref opp_p) = args.opp_strategy
+        && !opp_p.is_empty()
+    {
+        validate_explicit_strategy_path("--opp-strategy", opp_p);
+    }
     let strategy_path = resolve_holdem_strategy_path(args.strategy.as_deref());
+    maybe_init_emd_for_strategy(&strategy_path, args.emd_path.as_deref());
+    if let Some(ref opp_p) = args.opp_strategy {
+        maybe_init_emd_for_strategy(opp_p, args.emd_path.as_deref());
+    }
     let hands = args.hands.unwrap_or(5000);
     let disabled_guards = parse_disabled_guards(args.disable_guard.as_deref());
     let guard_tuning = parse_guard_tuning(args.guard_config.as_deref());
@@ -298,6 +340,9 @@ fn run_holdem_evaluation(args: Args) {
         match args.opponent {
             EvalTarget::Elo => {
                 let model_paths = discover_elo_models(&args.elo_dir, args.elo_models.as_deref());
+                for p in &model_paths {
+                    maybe_init_emd_for_strategy(p, args.emd_path.as_deref());
+                }
                 let chips = (args.stack_bb.max(2) as i32) * BIG_BLIND;
                 let _ = run_holdem_elo_tournament(&EloTournamentConfig {
                     model_paths: &model_paths,

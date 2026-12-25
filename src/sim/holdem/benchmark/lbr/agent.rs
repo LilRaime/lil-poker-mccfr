@@ -1,142 +1,38 @@
-/*!
- * Local Best Response (LBR, Lisý & Bowling 2017) Exploitability Benchmark.
- *
- * Measures a lower bound on full-agent exploitability (blueprint + optional real-time
- * SubgameSolver + tactical guard pipeline) in milli-big-blinds per hand (`mbb/hand`)
- * against an adaptive 1-step Bayesian opponent that maintains an exact 1326-combo posterior.
- */
+/*! Adaptive 1-Step Bayesian LBR Opponent and Bot Policy Driver. */
 
 use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
-use rayon::prelude::*;
 
-use super::super::compact::CompactStrategy;
-use super::super::strategy::find_strategy_or_fallback_source;
-use super::deal_cards_prefix;
+use super::super::super::strategy::find_strategy_or_fallback_source;
+use super::equity::compute_win_prob;
+use super::{ComboEntry, LbrConfig, NUM_POSTFLOP_EXTENDED_BUCKETS, NUM_PREFLOP_BUCKETS, card_bit};
 use crate::{
     cfr::{
-        GuardSet, GuardTuning, OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest,
-        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
-        SubgameContext, SubgameRequest, SubgameSolver,
+        OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest, PreflopHuLine,
+        PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource, SubgameContext,
+        SubgameRequest, SubgameSolver,
         abstraction::{postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
-            lookup_strategy_hierarchical_owned_with_stack,
+            lookup_strategy_source_hierarchical_with_stack,
         },
-        subgame::{NUM_HOLE_COMBOS, combo_index},
+        subgame::NUM_HOLE_COMBOS,
     },
     game::{
         config::{
-            BIG_BLIND, BIG_BLIND_F64, CALL_CHECK, DEFAULT_SUBGAME_ITERATIONS, HOLDEM_NUM_ACTIONS,
-            NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS, ROUND_FLOP, ROUND_PREFLOP,
-            ROUND_RIVER, ROUND_TURN, SMALL_BLIND, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT,
+            BIG_BLIND, CALL_CHECK, HOLDEM_NUM_ACTIONS, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER,
+            ROUND_TURN, SMALL_BLIND, STACK_SIZE,
         },
-        holdem::{ALL_52_CARDS, Card, FOLD as H_FOLD, TexasHoldemGame, evaluate_7cards},
+        holdem::{Card, FOLD as H_FOLD, TexasHoldemGame},
     },
-    sim::SimStats,
 };
 
-const CARDS_PER_DEAL: usize = NUM_PLAYERS * NUM_HOLE_CARDS + NUM_COMMUNITY_CARDS;
-const NUM_POSTFLOP_EXTENDED_BUCKETS: usize = 112;
-const NUM_PREFLOP_BUCKETS: usize = 169;
-
-/** Configuration for the Local Best Response (`LBR`) exploitability lower-bound evaluator. */
-#[derive(Debug, Clone, Copy)]
-pub struct LbrConfig<'a> {
-    pub strategy_path: &'a str,
-    pub deals: u64,
-    pub mc_rollouts: usize,
-    pub enable_subgame_search: bool,
-    pub exploit_factor: f64,
-    pub stack_size: i32,
-    pub seed: Option<u64>,
-    pub disabled_guards: GuardSet,
-    pub guard_tuning: GuardTuning,
-    pub subgame_iterations: usize,
-    pub subgame_flop_trigger_pot: i32,
-    pub preflop_hu_path: Option<&'a str>,
-    pub disable_preflop_hu: bool,
-    pub quiet: bool,
-}
-
-impl Default for LbrConfig<'_> {
-    fn default() -> Self {
-        Self {
-            strategy_path: "",
-            deals: 200,
-            mc_rollouts: 48,
-            enable_subgame_search: false,
-            exploit_factor: 0.70,
-            stack_size: STACK_SIZE,
-            seed: Some(2026),
-            disabled_guards: GuardSet::EMPTY,
-            guard_tuning: GuardTuning::default(),
-            subgame_iterations: DEFAULT_SUBGAME_ITERATIONS,
-            subgame_flop_trigger_pot: SUBGAME_FLOP_TRIGGER_POT,
-            preflop_hu_path: None,
-            disable_preflop_hu: false,
-            quiet: false,
-        }
-    }
-}
-
-/** Exploitability lower bound and breakdown produced by [`run_holdem_lbr_benchmark`]. */
-#[derive(Debug, Clone, Copy, Default)]
-pub struct LbrResult {
-    pub total_deals: u64,
-    pub total_hands: u64,
-    pub exploitability_mbb: f64,
-    pub se_mbb: f64,
-    pub exploitability_bb100: f64,
-    pub ci_95_mbb: (f64, f64),
-    pub lbr_sb_mbb: f64,
-    pub lbr_bb_mbb: f64,
-    pub per_street_ev_chips: [f64; 4],
-}
-
-#[derive(Clone, Copy)]
-struct ComboEntry {
-    c0: Card,
-    c1: Card,
-    mask: u64,
-    idx: usize,
-}
-
-#[inline(always)]
-fn card_bit(c: Card) -> u64 {
-    1u64 << ((c.suit as u32) * 13 + (c.rank as u32))
-}
-
-fn build_combo_table() -> [ComboEntry; NUM_HOLE_COMBOS] {
-    let mut table = [ComboEntry {
-        c0: ALL_52_CARDS[0],
-        c1: ALL_52_CARDS[1],
-        mask: 0,
-        idx: 0,
-    }; NUM_HOLE_COMBOS];
-    let mut k = 0usize;
-    for (i, &c0) in ALL_52_CARDS.iter().enumerate() {
-        for &c1 in &ALL_52_CARDS[(i + 1)..] {
-            let idx = combo_index(c0, c1);
-            table[k] = ComboEntry {
-                c0,
-                c1,
-                mask: card_bit(c0) | card_bit(c1),
-                idx,
-            };
-            k += 1;
-        }
-    }
-    table
-}
-
-struct LbrContext<'a, S: StrategySource + ?Sized> {
-    combos: &'a [ComboEntry; NUM_HOLE_COMBOS],
-    cfg: &'a LbrConfig<'a>,
-    strategy: Option<&'a S>,
-    strategy_index: Option<&'a StrategyLookupIndex>,
-    solver: Option<&'a SubgameSolver>,
-    preflop_hu: Option<&'a PreflopHuModel>,
+pub(super) struct LbrContext<'a, S: StrategySource + ?Sized> {
+    pub(super) combos: &'a [ComboEntry; NUM_HOLE_COMBOS],
+    pub(super) cfg: &'a LbrConfig<'a>,
+    pub(super) strategy: Option<&'a S>,
+    pub(super) strategy_index: Option<&'a StrategyLookupIndex>,
+    pub(super) solver: Option<&'a SubgameSolver>,
+    pub(super) preflop_hu: Option<&'a PreflopHuModel>,
 }
 
 impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
@@ -179,6 +75,7 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
             },
         ))
     }
+
     fn bot_raw_probs_fast(
         &self,
         game: &TexasHoldemGame,
@@ -189,8 +86,8 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
     ) -> [f64; HOLDEM_NUM_ACTIONS] {
         let eff_stack_bb = (game.stack_size / BIG_BLIND.max(1)).max(1);
         if let Some(strat) = self.strategy {
-            if let Some(arr) = lookup_strategy_hierarchical_owned_with_stack(
-                |k| strat.lookup_key(k),
+            if let Some(arr) = lookup_strategy_source_hierarchical_with_stack(
+                strat,
                 &hole,
                 &game.board,
                 game.round,
@@ -570,7 +467,7 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
         )
     }
 
-    fn play_single_lbr_hand(
+    pub(super) fn play_single_lbr_hand(
         &self,
         mut game: TexasHoldemGame,
         bot_player: usize,
@@ -626,256 +523,5 @@ impl<S: StrategySource + ?Sized> LbrContext<'_, S> {
         let lbr_ret = game.get_returns()[lbr_player];
         let max_round = (game.round.clamp(ROUND_PREFLOP, ROUND_RIVER) - 1) as usize;
         (lbr_ret, max_round)
-    }
-}
-
-fn compute_win_prob(
-    game: &TexasHoldemGame,
-    lbr_player: usize,
-    combos: &[ComboEntry; NUM_HOLE_COMBOS],
-    weights: &[f64; NUM_HOLE_COMBOS],
-    mc_rollouts: usize,
-    rng: &mut SmallRng,
-) -> f64 {
-    let lbr_hole = game.hole[lbr_player];
-    let mut blocked = card_bit(lbr_hole[0]) | card_bit(lbr_hole[1]);
-    for &bc in &game.board {
-        blocked |= card_bit(bc);
-    }
-
-    if game.round == ROUND_RIVER && game.board.len() >= 5 {
-        let hero_score = evaluate_7cards(&lbr_hole, &game.board[..5]);
-        let mut win_w = 0.0f64;
-        let mut total_w = 0.0f64;
-        for c in combos {
-            let w = weights[c.idx];
-            if w <= 0.0 || (c.mask & blocked) != 0 {
-                continue;
-            }
-            let opp_score = evaluate_7cards(&[c.c0, c.c1], &game.board[..5]);
-            total_w += w;
-            match hero_score.cmp(&opp_score) {
-                std::cmp::Ordering::Greater => win_w += w,
-                std::cmp::Ordering::Equal => win_w += 0.5 * w,
-                std::cmp::Ordering::Less => {}
-            }
-        }
-        return if total_w > 1e-12 {
-            (win_w / total_w).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-    }
-
-    let mut active_indices = Vec::with_capacity(256);
-    let mut cdf = Vec::with_capacity(256);
-    let mut total_w = 0.0f64;
-    for (pos, c) in combos.iter().enumerate() {
-        let w = weights[c.idx];
-        if w > 0.0 && (c.mask & blocked) == 0 {
-            total_w += w;
-            active_indices.push(pos);
-            cdf.push(total_w);
-        }
-    }
-    if active_indices.is_empty() || total_w <= 1e-12 {
-        return 0.5;
-    }
-
-    let need_board = 5usize.saturating_sub(game.board.len());
-    let mut rem_cards = [ALL_52_CARDS[0]; 52];
-    let mut rem_len = 0usize;
-    for &c in &ALL_52_CARDS {
-        if (card_bit(c) & blocked) == 0 {
-            rem_cards[rem_len] = c;
-            rem_len += 1;
-        }
-    }
-    if rem_len < need_board + 2 {
-        return 0.5;
-    }
-
-    let mut board_5 = [ALL_52_CARDS[0]; 5];
-    let cur_b_len = game.board.len().min(5);
-    board_5[..cur_b_len].copy_from_slice(&game.board[..cur_b_len]);
-
-    let trials = mc_rollouts.max(16);
-    let mut win_sum = 0.0f64;
-    for _ in 0..trials {
-        let r = rng.random::<f64>() * total_w;
-        let pick_pos = cdf
-            .partition_point(|&v| v < r)
-            .min(active_indices.len() - 1);
-        let opp_c = combos[active_indices[pick_pos]];
-        let opp_hole = [opp_c.c0, opp_c.c1];
-
-        let mut filled = 0usize;
-        let mut attempts = 0usize;
-        while filled < need_board && attempts < 64 {
-            attempts += 1;
-            let card = rem_cards[rng.random_range(0..rem_len)];
-            let dup_hole = card == opp_hole[0] || card == opp_hole[1];
-            let dup_board = board_5[cur_b_len..cur_b_len + filled].contains(&card);
-            if !dup_hole && !dup_board {
-                board_5[cur_b_len + filled] = card;
-                filled += 1;
-            }
-        }
-        if filled < need_board {
-            win_sum += 0.5;
-            continue;
-        }
-        let hero_score = evaluate_7cards(&lbr_hole, &board_5);
-        let opp_score = evaluate_7cards(&opp_hole, &board_5);
-        match hero_score.cmp(&opp_score) {
-            std::cmp::Ordering::Greater => win_sum += 1.0,
-            std::cmp::Ordering::Equal => win_sum += 0.5,
-            std::cmp::Ordering::Less => {}
-        }
-    }
-    (win_sum / trials as f64).clamp(0.0, 1.0)
-}
-
-/** Runs parallel deterministic Local Best Response exploitability evaluation from disk strategy path. */
-pub fn run_holdem_lbr_benchmark(cfg: &LbrConfig<'_>) -> LbrResult {
-    let loaded = CompactStrategy::load_any_if_exists(cfg.strategy_path);
-    let strategy = loaded.as_ref().map(|(s, _)| s);
-    let strategy_index = loaded.as_ref().map(|(_, idx)| idx);
-    run_holdem_lbr_benchmark_preloaded(cfg, strategy, strategy_index)
-}
-
-/** Runs parallel deterministic Local Best Response exploitability evaluation with a preloaded model. */
-pub fn run_holdem_lbr_benchmark_preloaded<S: StrategySource>(
-    cfg: &LbrConfig<'_>,
-    strategy: Option<&S>,
-    strategy_index: Option<&StrategyLookupIndex>,
-) -> LbrResult {
-    let deals = cfg.deals.max(1);
-    let stack_size = cfg.stack_size.max(BIG_BLIND * 2);
-    let base_seed = cfg.seed.unwrap_or(2026);
-    let combos = build_combo_table();
-    let solver = cfg.enable_subgame_search.then(|| {
-        SubgameSolver::new(cfg.subgame_iterations)
-            .with_stack_size(stack_size)
-            .with_threads(1)
-    });
-    let preflop_hu = if cfg.disable_preflop_hu {
-        None
-    } else if let Some(p) = cfg.preflop_hu_path {
-        PreflopHuModel::load_if_exists(p)
-    } else {
-        PreflopHuModel::load_default()
-    };
-
-    let ctx = LbrContext {
-        combos: &combos,
-        cfg,
-        strategy,
-        strategy_index,
-        solver: solver.as_ref(),
-        preflop_hu: preflop_hu.as_ref(),
-    };
-
-    let deal_outcomes: Vec<(f64, f64, [f64; 4])> = (0..deals)
-        .into_par_iter()
-        .map(|deal_idx| {
-            let mut rng = SmallRng::seed_from_u64(
-                base_seed.wrapping_add((deal_idx + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-            );
-            let deck = deal_cards_prefix(&mut rng, CARDS_PER_DEAL);
-            let hole_a = [deck[0], deck[1]];
-            let hole_b = [deck[2], deck[3]];
-            let runout = &deck[4..CARDS_PER_DEAL];
-
-            let mut street_ev = [0.0f64; 4];
-            let g0 = TexasHoldemGame::new_dealt_with_stack(hole_a, hole_b, runout, stack_size);
-            let (lbr_as_bb, st0) = ctx.play_single_lbr_hand(g0, 0, &mut rng);
-            street_ev[st0] += lbr_as_bb;
-
-            let g1 = TexasHoldemGame::new_dealt_with_stack(hole_a, hole_b, runout, stack_size);
-            let (lbr_as_sb, st1) = ctx.play_single_lbr_hand(g1, 1, &mut rng);
-            street_ev[st1] += lbr_as_sb;
-            (lbr_as_bb, lbr_as_sb, street_ev)
-        })
-        .collect();
-
-    let mut dup_stats = SimStats::default();
-    let mut sb_stats = SimStats::default();
-    let mut bb_stats = SimStats::default();
-    let mut street_ev_sum = [0.0f64; 4];
-    for (lbr_bb, lbr_sb, st_ev) in deal_outcomes {
-        dup_stats.record((lbr_bb + lbr_sb) * 0.5);
-        bb_stats.record(lbr_bb);
-        sb_stats.record(lbr_sb);
-        for (dst, &s) in street_ev_sum.iter_mut().zip(st_ev.iter()) {
-            *dst += s;
-        }
-    }
-
-    let exploitability_bb100 = dup_stats.bb_per_100(BIG_BLIND_F64);
-    let se_bb100 = dup_stats.se_bb_per_100(BIG_BLIND_F64);
-    let exploitability_mbb = exploitability_bb100 * 10.0;
-    let se_mbb = se_bb100 * 10.0;
-    let ci_95_mbb = (
-        exploitability_mbb - 1.96 * se_mbb,
-        exploitability_mbb + 1.96 * se_mbb,
-    );
-    let lbr_sb_mbb = sb_stats.bb_per_100(BIG_BLIND_F64) * 10.0;
-    let lbr_bb_mbb = bb_stats.bb_per_100(BIG_BLIND_F64) * 10.0;
-    let total_hands = deals * 2;
-    let mut per_street_ev_chips = [0.0f64; 4];
-    for (dst, &s) in per_street_ev_chips.iter_mut().zip(street_ev_sum.iter()) {
-        *dst = s / total_hands as f64;
-    }
-
-    if !cfg.quiet {
-        let mode_label = if cfg.enable_subgame_search {
-            "Enabled"
-        } else {
-            "Blueprint+Guards"
-        };
-        let rollouts = cfg.mc_rollouts;
-        let (ci_lo, ci_hi) = ci_95_mbb;
-        let (pf_ev, f_ev, t_ev, r_ev) = (
-            per_street_ev_chips[0],
-            per_street_ev_chips[1],
-            per_street_ev_chips[2],
-            per_street_ev_chips[3],
-        );
-        println!("============================================================");
-        println!("   🎯  Local Best Response (LBR) Exploitability Bound       ");
-        println!("============================================================");
-        println!("Deals / Hands       : {deals} duplicate deals ({total_hands} hands)");
-        println!("Subgame Search      : {mode_label} | MC Rollouts: {rollouts}");
-        if let Some(ref pf_hu) = preflop_hu {
-            println!(
-                "HU Preflop CFR      : Active ({} infosets, stacks={:?})",
-                pf_hu.len(),
-                pf_hu.stacks_bb()
-            );
-        } else {
-            println!("HU Preflop CFR      : Disabled (Blueprint + Guards)");
-        }
-        println!(
-            "LBR Exploitability  : {exploitability_mbb:+.1} mbb/hand (±{se_mbb:.1}) [{exploitability_bb100:+.2} bb/100]"
-        );
-        println!("95% Confidence Int. : [{ci_lo:+.1}, {ci_hi:+.1}] mbb/hand");
-        println!("Positional LBR Gain : SB {lbr_sb_mbb:+.1} mbb/h | BB {lbr_bb_mbb:+.1} mbb/h");
-        println!(
-            "Street Attribution  : PF {pf_ev:+.2} | F {f_ev:+.2} | T {t_ev:+.2} | R {r_ev:+.2} chips/hand"
-        );
-        println!("============================================================\n");
-    }
-
-    LbrResult {
-        total_deals: deals,
-        total_hands,
-        exploitability_mbb,
-        se_mbb,
-        exploitability_bb100,
-        ci_95_mbb,
-        lbr_sb_mbb,
-        lbr_bb_mbb,
-        per_street_ev_chips,
     }
 }

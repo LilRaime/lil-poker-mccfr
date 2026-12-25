@@ -15,9 +15,10 @@ pub use heuristic::{
 };
 pub use index::{StrategyIndexBuilder, StrategyLookupIndex};
 pub use lookup::{
-    lookup_strategy_hierarchical, lookup_strategy_hierarchical_owned,
-    lookup_strategy_hierarchical_owned_with_stack, lookup_strategy_hierarchical_with_stack,
-    lookup_strategy_stack_interpolated,
+    lookup_strategy_hierarchical, lookup_strategy_hierarchical_emd_owned,
+    lookup_strategy_hierarchical_owned, lookup_strategy_hierarchical_owned_with_stack,
+    lookup_strategy_hierarchical_with_stack, lookup_strategy_source_hierarchical_with_stack,
+    lookup_strategy_source_stack_interpolated, lookup_strategy_stack_interpolated,
 };
 
 /** Action-probability slice conversion for strategy storage values (`[f64; 8]`, `[f32; 8]`, `Vec<f64>`). */
@@ -65,6 +66,14 @@ pub trait StrategySource: Sync {
 
     fn prefers_hash_lookup(&self) -> bool {
         false
+    }
+
+    fn is_emd(&self) -> bool {
+        false
+    }
+
+    fn emd_abstraction(&self) -> Option<&crate::cfr::abstraction::EmdAbstraction> {
+        None
     }
 
     fn is_empty(&self) -> bool;
@@ -121,6 +130,15 @@ impl<S: StrategySource + Send + Sync + ?Sized> StrategySource for std::sync::Arc
     #[inline]
     fn prefers_hash_lookup(&self) -> bool {
         (**self).prefers_hash_lookup()
+    }
+
+    #[inline]
+    fn is_emd(&self) -> bool {
+        (**self).is_emd()
+    }
+
+    fn emd_abstraction(&self) -> Option<&crate::cfr::abstraction::EmdAbstraction> {
+        (**self).emd_abstraction()
     }
 
     #[inline]

@@ -8,16 +8,28 @@ use std::time::Instant;
 use super::{action_name, format_bytes};
 use lil_poker_mccfr::{
     cfr::{
-        PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE, PFHU_ALL_IN, PFHU_CALL,
-        PFHU_FOLD, PFHU_NUM_ACTIONS, PFHU_RAISE_LARGE, PFHU_RAISE_SMALL, Preflop6MaxLine,
-        Preflop6MaxModel, PreflopHuLine, PreflopHuModel,
+        EMD_MAGIC, EmdAbstraction, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE,
+        PFHU_ALL_IN, PFHU_CALL, PFHU_FOLD, PFHU_NUM_ACTIONS, PFHU_RAISE_LARGE, PFHU_RAISE_SMALL,
+        Preflop6MaxLine, Preflop6MaxModel, PreflopHuLine, PreflopHuModel,
         abstraction::preflop_bucket_from_name,
         preflop_6max::{PF6_SEAT_NAMES, PREFLOP_6MAX_MAGIC},
         preflop_hu::PREFLOP_HU_MAGIC,
     },
-    game::config::{HOLDEM_NUM_ACTIONS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS},
-    sim::{COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, CompactStrategy, dequantize_probs},
+    game::config::{HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},
+    live::parse_card_str,
+    sim::{
+        COMPACT_MAGIC, COMPACT_MAGIC_V2, COMPACT_MAGIC_V3, COMPACT_MAGIC_V4, COMPACT_MAGIC_V5,
+        CompactStrategy, dequantize_probs,
+    },
 };
+
+pub(crate) fn has_emd_header(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 8];
+    f.read_exact(&mut magic).is_ok() && &magic == EMD_MAGIC
+}
 
 pub(crate) fn has_pf6_header(path: &Path) -> bool {
     let Ok(mut f) = File::open(path) else {
@@ -41,7 +53,75 @@ pub(crate) fn has_cbin_header(path: &Path) -> bool {
     };
     let mut magic = [0u8; 8];
     f.read_exact(&mut magic).is_ok()
-        && (&magic == COMPACT_MAGIC || &magic == COMPACT_MAGIC_V2 || &magic == COMPACT_MAGIC_V3)
+        && (&magic == COMPACT_MAGIC
+            || &magic == COMPACT_MAGIC_V2
+            || &magic == COMPACT_MAGIC_V3
+            || &magic == COMPACT_MAGIC_V4
+            || &magic == COMPACT_MAGIC_V5)
+}
+
+pub(crate) fn analyze_emd_abstraction_model(
+    path: &str,
+    pattern: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let emd = EmdAbstraction::load_from_file(path)?;
+    let load_time = start.elapsed();
+
+    println!("Format:       K-Means + EMD Abstraction (LPEM0001)");
+    println!("Load Time:    {load_time:.2?}");
+    println!("Clusters/St:  {}", emd.num_buckets());
+    println!("Flop Orbits:  {}", emd.flop_lut.len());
+    println!(
+        "Flop LUT RAM: {}",
+        format_bytes(emd.flop_lut.ram_bytes() as u64)
+    );
+    println!("Total RAM:    {}", format_bytes(emd.ram_bytes() as u64));
+
+    for (label, means) in [
+        ("Turn EHS", emd.turn_means()),
+        ("River OCHS", emd.river_means()),
+    ] {
+        if !means.is_empty() {
+            let n = means.len();
+            println!(
+                "{label:<13}: min={:.3} | p25={:.3} | p50={:.3} | p75={:.3} | max={:.3}",
+                means[0],
+                means[n / 4],
+                means[n / 2],
+                means[(n * 3) / 4],
+                means[n - 1]
+            );
+        }
+    }
+    println!();
+
+    if let Some(spec) = pattern
+        && let Some((h_str, b_str)) = spec.split_once('|')
+        && let (Some(h0), Some(h1)) = (
+            h_str.get(0..2).and_then(parse_card_str),
+            h_str.get(2..4).and_then(parse_card_str),
+        )
+    {
+        let mut board = Vec::with_capacity(5);
+        for i in (0..b_str.len()).step_by(2) {
+            if let Some(c) = b_str.get(i..i + 2).and_then(parse_card_str) {
+                board.push(c);
+            }
+        }
+        let round = match board.len() {
+            3 => ROUND_FLOP,
+            4 => ROUND_TURN,
+            5 => ROUND_RIVER,
+            _ => 0,
+        };
+        if round >= ROUND_FLOP {
+            let b = emd.bucket(round, [h0, h1], &board);
+            println!("Hand Lookup '{spec}' => E{b:03}\n");
+        }
+    }
+
+    Ok(())
 }
 
 fn pf6_action_name(idx: usize) -> &'static str {
@@ -272,7 +352,21 @@ pub(crate) fn analyze_compact_model(
     let load_time = start.elapsed();
     let total_infosets = compact.len();
 
-    println!("Format:       Compact Quantized `.cbin` (hash-indexed)");
+    if let Some(emd) = compact.emd_table() {
+        println!(
+            "Format:       Compact Quantized `.cbin` EMD (LPCM0005, self-contained, hash-indexed)"
+        );
+        println!(
+            "Embedded EMD: {} clusters/st, {} flop orbits ({})",
+            emd.num_buckets(),
+            emd.flop_lut.len(),
+            format_bytes(emd.ram_bytes() as u64)
+        );
+    } else if compact.is_emd() {
+        println!("Format:       Compact Quantized `.cbin` EMD (LPCM0004, hash-indexed)");
+    } else {
+        println!("Format:       Compact Quantized `.cbin` (hash-indexed)");
+    }
     println!("Load Time:    {load_time:.2?}");
     println!("Zero-Copy:    {}", compact.is_mmap());
     println!("Total Nodes:  {total_infosets} infosets");
@@ -308,12 +402,13 @@ pub(crate) fn analyze_compact_model(
 
     if let Some(ref idx) = idx_opt {
         let pf_filled = idx.preflop_slots().iter().filter(|s| s.is_some()).count();
+        let b_count = idx.bucket_count();
         println!("Embedded Fallback Index:");
         println!("  • Preflop     : {pf_filled}/{NUM_PREFLOP_BUCKETS} hands");
         for (street_idx, label) in [(0, "Flop"), (1, "Turn"), (2, "River")] {
             let mut check_cnt = 0usize;
             let mut bet_cnt = 0usize;
-            for b in 0..NUM_EXTENDED_EQUITY_BUCKETS {
+            for b in 0..b_count {
                 if idx.street_slot(street_idx, false, b).is_some() {
                     check_cnt += 1;
                 }
@@ -321,9 +416,7 @@ pub(crate) fn analyze_compact_model(
                     bet_cnt += 1;
                 }
             }
-            println!(
-                "  • {label:<11} : check={check_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}, bet={bet_cnt}/{NUM_EXTENDED_EQUITY_BUCKETS}"
-            );
+            println!("  • {label:<11} : check={check_cnt}/{b_count}, bet={bet_cnt}/{b_count}");
         }
         println!();
     }

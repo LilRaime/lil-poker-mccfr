@@ -144,16 +144,16 @@ fn lookup_blueprint_interpolated<S: StrategySource + ?Sized>(
             h_low[r_idx] = RoundHistory::from_slice(&slice_low);
             h_high[r_idx] = RoundHistory::from_slice(&slice_high);
 
-            let p_low = crate::cfr::fallback::lookup_strategy_stack_interpolated(
-                |k| strategy_map.lookup_key(k),
+            let p_low = crate::cfr::fallback::lookup_strategy_source_stack_interpolated(
+                strategy_map,
                 s.hole,
                 s.board,
                 s.round,
                 &h_low,
                 eff_stack_bb,
             );
-            let p_high = crate::cfr::fallback::lookup_strategy_stack_interpolated(
-                |k| strategy_map.lookup_key(k),
+            let p_high = crate::cfr::fallback::lookup_strategy_source_stack_interpolated(
+                strategy_map,
                 s.hole,
                 s.board,
                 s.round,
@@ -187,15 +187,14 @@ fn lookup_blueprint_interpolated<S: StrategySource + ?Sized>(
         }
     }
 
-    crate::cfr::fallback::lookup_strategy_stack_interpolated(
-        |k| strategy_map.lookup_key(k),
+    crate::cfr::fallback::lookup_strategy_source_stack_interpolated(
+        strategy_map,
         s.hole,
         s.board,
         s.round,
         s.history,
         eff_stack_bb,
     )
-    .map(|v| slice_to_action_array(&v))
 }
 
 fn try_lookup_preflop_6max<S: StrategySource + ?Sized>(

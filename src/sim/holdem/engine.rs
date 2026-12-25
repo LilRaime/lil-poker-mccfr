@@ -13,7 +13,7 @@ use crate::{
         abstraction::{postflop_equity_bucket, preflop_bucket},
         fallback::{
             FallbackRequest, get_holdem_fallback_strategy,
-            lookup_strategy_hierarchical_owned_with_stack,
+            lookup_strategy_source_hierarchical_with_stack,
         },
     },
     game::{
@@ -361,8 +361,8 @@ fn compute_bot_raw_probs(
             .solve_with_source_arr(&req, &game.history, cfg.strategy, Some(subgame_ctx))
             .to_vec()
     } else if let Some(strat) = cfg.strategy {
-        if let Some(s) = lookup_strategy_hierarchical_owned_with_stack(
-            |k| strat.lookup_key(k),
+        if let Some(s) = lookup_strategy_source_hierarchical_with_stack(
+            strat,
             &game.hole[cfg.my_player],
             &game.board,
             game.round,

@@ -11,10 +11,10 @@ use std::fmt::Write as FmtWrite;
 use crate::{
     cfr::{
         abstraction::{
-            FNV_OFFSET_BASIS, FastBoardSummary, PREFLOP_NAMES, action_to_char,
+            EmdAbstraction, FNV_OFFSET_BASIS, FastBoardSummary, PREFLOP_NAMES, action_to_char,
             compute_board_summary, fnv1a_combine, mix_texture_hash,
             postflop_equity_bucket_with_summary, postflop_extended_bucket_with_summary,
-            preflop_bucket, stack_depth_prefix, stack_depth_prefix_four_tier,
+            preflop_bucket, push_emd_bucket_head, stack_depth_prefix, stack_depth_prefix_four_tier,
         },
         flat_table::{FLAT_REGRET_SCALE, PF_SEQ_CACHE_STRIDE},
     },
@@ -141,7 +141,7 @@ pub(crate) fn deal_9_cards(rng: &mut SmallRng) -> ([[Card; 2]; 2], [Card; 5]) {
     )
 }
 
-pub(crate) struct EpisodeCtx {
+pub(crate) struct EpisodeCtx<'a> {
     pub(crate) hole: [[Card; 2]; 2],
     pub(crate) runout: [Card; 5],
     pub(crate) pf_bucket: [u8; 2],
@@ -156,15 +156,17 @@ pub(crate) struct EpisodeCtx {
     pub(crate) stack_tag: StackTag,
     pub(crate) is_wet_flop: bool,
     pub(crate) extended_buckets: bool,
+    pub(crate) emd: Option<&'a EmdAbstraction>,
 }
 
-impl EpisodeCtx {
+impl<'a> EpisodeCtx<'a> {
     #[inline(always)]
-    pub(crate) fn new_with_mode(
+    pub(crate) fn new_with_emd(
         hole: [[Card; 2]; 2],
         runout: [Card; 5],
         stack_size: i32,
         extended_abstraction: bool,
+        emd: Option<&'a EmdAbstraction>,
     ) -> Self {
         let eff_stack = stack_size.max(BIG_BLIND * 2);
         let stack_floor = (eff_stack as f64 * 0.06).max(90.0);
@@ -173,7 +175,7 @@ impl EpisodeCtx {
         let is_wet_flop = runout[0].suit == runout[1].suit
             || runout[0].suit == runout[2].suit
             || runout[1].suit == runout[2].suit;
-        let stack_tag = if extended_abstraction {
+        let stack_tag = if extended_abstraction || emd.is_some() {
             StackTag::from_stack_chips_four_tier(eff_stack)
         } else {
             StackTag::from_stack_chips(eff_stack)
@@ -201,6 +203,7 @@ impl EpisodeCtx {
             stack_tag,
             is_wet_flop,
             extended_buckets: extended_abstraction,
+            emd,
         }
     }
 
@@ -243,8 +246,30 @@ impl EpisodeCtx {
         if cached != u8::MAX {
             return cached;
         }
+        if round == ROUND_FLOP
+            && let Some(emd) = self.emd
+        {
+            let b = emd.flop_lut.lookup(
+                self.hole[player],
+                [self.runout[0], self.runout[1], self.runout[2]],
+            );
+            self.postflop[s_idx][player].set(b);
+            return b;
+        }
         let summary = self.get_board_summary(round);
-        let b = if round == ROUND_RIVER {
+        let b = if let Some(emd) = self.emd {
+            if round == ROUND_FLOP {
+                emd.bucket_with_summary(round, self.hole[player], &self.runout[..3], 0, summary)
+            } else if round == ROUND_RIVER {
+                let r_score = self.get_river_score(player);
+                emd.bucket_with_summary(round, self.hole[player], &self.runout, r_score, summary)
+            } else {
+                let board_len = (round as usize) + 1;
+                let board = &self.runout[..board_len];
+                let score = evaluate_7cards(&self.hole[player], board);
+                emd.bucket_with_summary(round, self.hole[player], board, score, summary)
+            }
+        } else if round == ROUND_RIVER {
             let r_score = self.get_river_score(player);
             if self.extended_buckets {
                 postflop_extended_bucket_with_summary(
@@ -464,9 +489,25 @@ impl TrainState {
         tex_char: Option<char>,
         stack_tag: StackTag,
     ) -> u64 {
+        self.infoset_hash_tagged_mode(bucket, tex_char, stack_tag, false)
+    }
+
+    #[inline(always)]
+    pub(crate) fn infoset_hash_tagged_mode(
+        &self,
+        bucket: u8,
+        tex_char: Option<char>,
+        stack_tag: StackTag,
+        emd: bool,
+    ) -> u64 {
         let mut h = self.prefix_hash;
         h = fnv1a_combine(h, self.round);
-        h = fnv1a_combine(h, b':');
+        let sep = if emd && self.round >= ROUND_FLOP {
+            b'E'
+        } else {
+            b':'
+        };
+        h = fnv1a_combine(h, sep);
         h = fnv1a_combine(h, bucket);
         if self.round == ROUND_PREFLOP {
             h = fnv1a_combine(h, 0);
@@ -475,7 +516,7 @@ impl TrainState {
         for &a in &self.cur_acts[..self.cur_len as usize] {
             h = fnv1a_combine(h, a);
         }
-        if let Some(tc) = tex_char {
+        if !emd && let Some(tc) = tex_char {
             h = mix_texture_hash(h, tc);
         }
         stack_tag.mix_hash(h)
@@ -490,42 +531,48 @@ impl TrainState {
         stack_chips: i32,
         rich_history: bool,
     ) -> String {
-        self.format_infoset_key_tagged(
+        self.format_infoset_key_tagged_mode(
             pf_name,
             bucket,
             tex_char,
             StackTag::from_stack_chips(stack_chips),
             rich_history,
+            false,
         )
     }
 
     #[cold]
-    pub(crate) fn format_infoset_key_tagged(
+    pub(crate) fn format_infoset_key_tagged_mode(
         &self,
         pf_name: &str,
         bucket: u8,
         tex_char: Option<char>,
         stack_tag: StackTag,
         rich_history: bool,
+        emd: bool,
     ) -> String {
         let stack_prefix = stack_tag.prefix_str();
-        let mut out = String::with_capacity(40);
+        let mut out = String::with_capacity(42);
         out.push_str(stack_prefix);
         if self.round == ROUND_PREFLOP {
             out.push_str("P:");
             out.push_str(pf_name);
         } else if !rich_history || self.round == ROUND_RIVER {
-            let round_code = match self.round {
-                ROUND_FLOP => "F:B",
-                ROUND_TURN => "T:B",
-                ROUND_RIVER => "R:B",
-                _ => "X:B",
-            };
-            out.push_str(round_code);
-            if bucket < 10 {
-                out.push('0');
+            if emd {
+                push_emd_bucket_head(&mut out, self.round, bucket);
+            } else {
+                let round_code = match self.round {
+                    ROUND_FLOP => "F:B",
+                    ROUND_TURN => "T:B",
+                    ROUND_RIVER => "R:B",
+                    _ => "X:B",
+                };
+                out.push_str(round_code);
+                if bucket < 10 {
+                    out.push('0');
+                }
+                let _ = write!(out, "{bucket}");
             }
-            let _ = write!(out, "{bucket}");
         } else {
             if self.pf_len > 0 {
                 out.push_str("P:");
@@ -537,18 +584,22 @@ impl TrainState {
                 push_unpacked_coarse(&mut out, self.f_packed, self.f_len);
                 out.push('|');
             }
-            let round_code = if self.round == ROUND_FLOP {
-                "F:B"
+            if emd {
+                push_emd_bucket_head(&mut out, self.round, bucket);
             } else {
-                "T:B"
-            };
-            out.push_str(round_code);
-            if bucket < 10 {
-                out.push('0');
+                let round_code = if self.round == ROUND_FLOP {
+                    "F:B"
+                } else {
+                    "T:B"
+                };
+                out.push_str(round_code);
+                if bucket < 10 {
+                    out.push('0');
+                }
+                let _ = write!(out, "{bucket}");
             }
-            let _ = write!(out, "{bucket}");
         }
-        if let Some(tc) = tex_char {
+        if !emd && let Some(tc) = tex_char {
             out.push(tc);
         }
         out.push('/');

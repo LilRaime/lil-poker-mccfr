@@ -13,6 +13,7 @@ tests/
 *.tar
 *.tar.gz
 
+models-old/
 models/*.bin
 models/*.bin.ckpt
 models/*.cbin

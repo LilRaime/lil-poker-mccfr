@@ -7,7 +7,10 @@ use super::super::compact::CompactStrategy;
 use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
 use super::{HoldemBenchmarkResult, deal_cards_prefix};
 use crate::{
-    cfr::{GuardSet, OpponentTracker, StrategyLookupIndex, StrategySource, SubgameSolver},
+    cfr::{
+        GuardSet, OpponentTracker, PreflopHuModel, StrategyLookupIndex, StrategySource,
+        SubgameSolver,
+    },
     game::{
         config::{BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS},
         holdem::TexasHoldemGame,
@@ -28,6 +31,8 @@ pub struct BlindScheduleConfig<'a> {
     pub exploit_factor: f64,
     pub seed: Option<u64>,
     pub disabled_guards: GuardSet,
+    pub preflop_hu_path: Option<&'a str>,
+    pub disable_preflop_hu: bool,
     pub quiet: bool,
 }
 
@@ -43,6 +48,8 @@ impl Default for BlindScheduleConfig<'_> {
             exploit_factor: 0.70,
             seed: None,
             disabled_guards: GuardSet::EMPTY,
+            preflop_hu_path: None,
+            disable_preflop_hu: false,
             quiet: false,
         }
     }
@@ -121,6 +128,22 @@ pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
         None => rand::make_rng(),
     };
     let subgame_solver = SubgameSolver::default();
+    let preflop_hu = if cfg.disable_preflop_hu {
+        None
+    } else if let Some(p) = cfg.preflop_hu_path {
+        PreflopHuModel::load_if_exists(p)
+    } else {
+        PreflopHuModel::load_default()
+    };
+    if !cfg.quiet
+        && let Some(ref pf_hu) = preflop_hu
+    {
+        println!(
+            "[preflop_hu] Loaded HU preflop equilibrium ({} infosets, stacks={:?})",
+            pf_hu.len(),
+            pf_hu.stacks_bb()
+        );
+    }
     let dyn_strategy = strategy.map(|s| s as &dyn StrategySource);
     let dyn_opp = opp_strategy.map(|s| s as &dyn StrategySource);
     let base_hand_cfg = SimHandConfig {
@@ -130,6 +153,7 @@ pub fn run_holdem_blind_schedule_benchmark_preloaded<S: StrategySource>(
         opp_archetype: cfg.opp_archetype,
         opp_strategy: dyn_opp,
         subgame_solver: Some(&subgame_solver),
+        preflop_hu: preflop_hu.as_ref(),
         enable_subgame_search: cfg.enable_subgame_search,
         ..Default::default()
     };
