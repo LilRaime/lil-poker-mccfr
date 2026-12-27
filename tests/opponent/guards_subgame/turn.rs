@@ -707,4 +707,42 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
         !r_10out.contains(GuardId::PostAirGutshotGuard) && c_10out[CALL_CHECK as usize] >= 45,
         "Turn 10-out gutshot + 2 overcards at 22.6% pot odds must preserve subgame CALL (counts={c_10out:?}, reasons={r_10out:?})"
     );
+
+    /* 7. Turn 1-card J-high flush draw + gutshot facing priced all-in with 100% subgame call
+     * must NOT fold to ShoveDefenseFold. */
+    let turn_one_card_fd = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    let (act_1c_fd, tr_1c_fd) = Spot::post("Js Ad", "Ks Ts 2s Kc")
+        .pot(4_882, 14_014)
+        .stacks(100, 4_882)
+        .opp(Some(0))
+        .subgame()
+        .once(&neutral, &turn_one_card_fd, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_1c_fd == CALL_CHECK && !tr_1c_fd.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Priced Turn 1-card J-high flush draw + gutshot must preserve 100% subgame CALL (act={act_1c_fd}, reasons={:?})",
+        tr_1c_fd.guard_reasons
+    );
+
+    /* 8. Paired 3-flush Turn weak-kicker trips with 90% subgame fold must NOT be overridden by
+     * OverbetBluffCatch (neither unconfirmed early 2-bet burst nor confirmed overbet bluffer). */
+    let turn_fold_90 = probs6([0.90, 0.10, 0.0, 0.0, 0.0, 0.0]);
+    let mut early_ob = OpponentTracker::new();
+    early_ob.record_action_street_detailed(RAISE_HALF_POT, 2, false, 1_500, 1_000);
+    early_ob.record_action_street_detailed(RAISE_HALF_POT, 3, false, 2_700, 1_800);
+    let confirmed_ob = make_overbet_bluffer();
+    let trips_turn_spot = Spot::post("Qh 2s", "Qs 6c Kc Qc")
+        .pot(2_700, 5_100)
+        .stacks(100, 8_000)
+        .subgame();
+    for (label, trk) in [
+        ("early 2-bet burst", &early_ob),
+        ("confirmed overbettor", &confirmed_ob),
+    ] {
+        let (act_t, tr_t) = trips_turn_spot.once(trk, &turn_fold_90, &LEGAL_FULL, &mut rng);
+        assert!(
+            act_t == FOLD && !tr_t.guard_reasons.contains(GuardId::OverbetBluffCatch),
+            "Paired 3-flush Turn weak-kicker trips with 90% subgame fold vs {label} must not trigger OverbetBluffCatch (act={act_t}, reasons={:?})",
+            tr_t.guard_reasons
+        );
+    }
 }

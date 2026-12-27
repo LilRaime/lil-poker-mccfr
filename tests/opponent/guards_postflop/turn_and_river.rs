@@ -257,7 +257,7 @@ fn test_postflop_barrel_folds_and_turn_pot_commit() {
 fn test_priority_tier_ordering_and_decision_trace_reasons() {
     let station = make_passive_station();
     let mut rng = SmallRng::seed_from_u64(999);
-    let spot = board_spot(4, 76, "5h 9s 7d 9h 8h")
+    let spot = board_spot(4, 76, "2h 9s 7d 9h 8h")
         .pot(0, 2000)
         .stacks(200, 0);
     let (act, trace) = spot.once(

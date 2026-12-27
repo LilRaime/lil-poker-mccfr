@@ -21,9 +21,11 @@ impl OpponentTracker {
         ctx: &GuardContext<'_>,
         reasons: &mut GuardSet,
     ) {
-        if ctx.profile.is_passive_station && self.is_guard_enabled(GuardId::PassiveStationBoost) {
+        if ctx.profile.is_passive_station
+            && self.is_guard_enabled(GuardId::PassiveStationBoost)
+            && Self::apply_passive_station_boost(probs, ctx)
+        {
             reasons.insert(GuardId::PassiveStationBoost);
-            Self::apply_passive_station_boost(probs, ctx);
         }
 
         apply_pot_commit_rescue(self, probs, ctx, reasons, GuardId::PotCommitEarly, true);

@@ -53,9 +53,9 @@ impl OpponentTracker {
                 && ctx.to_call <= ctx.bb
                 && ctx.profile.is_passive_station
                 && self.is_guard_enabled(GuardId::PassiveStationBoost)
+                && Self::apply_passive_station_boost(probs, &ctx)
             {
                 reasons.insert(GuardId::PassiveStationBoost);
-                Self::apply_passive_station_boost(probs, &ctx);
             }
             let pf_tier = preflop_strength_tier(ctx.bucket);
             let facing_deep_jam = ctx.to_call >= ctx.bb * 15
@@ -74,8 +74,13 @@ impl OpponentTracker {
                 }
             }
             let trash_jam_bb = if ctx.from_preflop_6max { 12 } else { 15 };
-            if ctx.to_call >= ctx.bb * trash_jam_bb
-                && pf_tier >= 7
+            let off_tree_deep_jam_fold = facing_deep_jam
+                && ctx.to_call >= ctx.bb * 28
+                && ctx.pot_odds >= 0.34
+                && !ctx.profile.is_extreme_shove_bot
+                && !ctx.profile.is_known_maniac
+                && pf_tier >= 4;
+            if ((ctx.to_call >= ctx.bb * trash_jam_bb && pf_tier >= 7) || off_tree_deep_jam_fold)
                 && !ctx.allow_pot_commit_rescue
                 && self.is_guard_enabled(GuardId::ShoveDefenseFold)
                 && force_action(probs, ctx.legal_actions, FOLD)

@@ -572,4 +572,32 @@ fn test_subgame_river_dead_stack_check_and_station_air_caps() {
             && c_tp4[CALL_CHECK as usize] <= 10,
         "Subgame river two-pair on 4-straight board must downsize into compact value bet without leaking check mass (counts={c_tp4:?}, reasons={r_tp4:?})"
     );
+
+    /* 15. Paired 3-flush river weak-kicker trips (b=65) with 96% subgame check must NOT trigger PostNutValueFloor */
+    let paired_3f_weak_trips = Spot::post("Qh 2s", "Qs 6c Kc Qc As")
+        .pot(0, 7_200)
+        .stacks(100, 8_000)
+        .subgame();
+    assert_eq!(paired_3f_weak_trips.bucket, 65);
+    let check_96: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.96, 0.0, 0.0, 0.0, 0.04]);
+    let (act_wt_r, tr_wt_r) = paired_3f_weak_trips.once(&neutral, &check_96, &LEGAL_OPEN, &mut rng);
+    assert!(
+        act_wt_r == CALL_CHECK && !tr_wt_r.guard_reasons.contains(GuardId::PostNutValueFloor),
+        "Paired 3-flush river weak-kicker trips with 96% subgame check must not trigger PostNutValueFloor (act={act_wt_r}, reasons={:?})",
+        tr_wt_r.guard_reasons
+    );
+
+    /* 16. Micro-SPR (SPR <= 0.25) paired river subgame 95% all-in jam must NOT be capped to check */
+    let micro_spr_river = Spot::post("6d 6h", "3d Jh 9h 3s Qc")
+        .pot(0, 11_390)
+        .stacks(150, 1_232)
+        .subgame();
+    let jam_95: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.0, 0.0, 0.95]);
+    let (c_mspr, r_mspr) = micro_spr_river.sample(&neutral, &jam_95, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        c_mspr[ALL_IN as usize] >= 35
+            && !r_mspr.contains(GuardId::PostRiverBluffCap)
+            && !r_mspr.contains(GuardId::PostPotControlCap),
+        "Micro-SPR paired river subgame 95% jam must not be forced to check (counts={c_mspr:?}, reasons={r_mspr:?})"
+    );
 }

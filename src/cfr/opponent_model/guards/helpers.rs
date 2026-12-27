@@ -366,6 +366,13 @@ pub(super) fn apply_river_bluff_cap(
             reasons.insert(GuardId::PostRiverBluffCap);
         }
     } else {
+        if ctx.from_subgame
+            && ctx.my_chips > 0
+            && ctx.my_chips * 4 <= ctx.pot
+            && !ctx.is_four_board_danger
+        {
+            return;
+        }
         let is_low_spr_value_exempt = ctx.my_chips > 0
             && !ctx.is_four_board_danger
             && ((ctx.bucket >= BUCKET_TWO_PAIR_MIN && ctx.my_chips * 4 <= ctx.pot * 3)

@@ -23,7 +23,8 @@ impl OpponentTracker {
         if !self.exploit_enabled {
             return false;
         }
-        let overall_station = self.total_actions() >= 8
+        let overall_station = self.total_hands >= 6
+            && self.total_actions() >= 8
             && self.vpip_ratio() >= 0.45
             && self.raise_ratio() < 0.12
             && (self.call_ratio() > 0.50 || self.fold_ratio() < 0.22)
@@ -40,11 +41,14 @@ impl OpponentTracker {
 
     /** Shift passive check/min-bet weight directly into geometric value sizing (`RAISE_HALF_POT` / `RAISE_THIRD_POT`)
      * so the bot extracts full stacks in 15-25 hands instead of checking down Top Pair / Overpair / Two Pair! */
-    pub(super) fn apply_passive_station_boost(probs: &mut [f64], ctx: &GuardContext<'_>) {
+    pub(super) fn apply_passive_station_boost(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
         if ctx.is_preflop && ctx.to_call <= ctx.bb {
             Self::boost_station_preflop(probs, ctx);
+            true
         } else if !ctx.is_preflop && ctx.to_call == 0 && !ctx.is_four_board_danger {
-            Self::boost_station_postflop(probs, ctx);
+            Self::boost_station_postflop(probs, ctx)
+        } else {
+            false
         }
     }
 
@@ -83,7 +87,15 @@ impl OpponentTracker {
         }
     }
 
-    fn boost_station_postflop(probs: &mut [f64], ctx: &GuardContext<'_>) {
+    fn boost_station_postflop(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
+        if ctx.from_subgame
+            && ctx.round == ROUND_RIVER
+            && (ctx.is_paired_board || ctx.is_dangerous_board)
+            && ctx.bucket < BUCKET_TRIPS_MIN
+            && action_idx(ctx.legal_actions, CALL_CHECK).is_some_and(|i| probs[i] >= 0.85)
+        {
+            return false;
+        }
         let is_dangerous_river = ctx.round == ROUND_RIVER
             && (ctx.is_dangerous_board || ctx.is_three_flush || ctx.is_three_straight_board);
 
@@ -116,6 +128,7 @@ impl OpponentTracker {
         {
             Self::boost_station_thin_value(probs, ctx);
         }
+        true
     }
 
     fn boost_station_monsters(probs: &mut [f64], ctx: &GuardContext<'_>) {

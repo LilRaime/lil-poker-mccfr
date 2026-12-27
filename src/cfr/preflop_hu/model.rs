@@ -343,10 +343,12 @@ impl PreflopHuModel {
                 {
                     return Some(p);
                 }
-                let mut single_sm = PreflopHuLine::new();
-                single_sm.push(PFHU_RAISE_SMALL);
-                if let Some(p) = self.lookup_exact(stack_bb, player, hand_169, &single_sm) {
-                    return Some(p);
+                if last_act != PFHU_ALL_IN {
+                    let mut single_sm = PreflopHuLine::new();
+                    single_sm.push(PFHU_RAISE_SMALL);
+                    if let Some(p) = self.lookup_exact(stack_bb, player, hand_169, &single_sm) {
+                        return Some(p);
+                    }
                 }
             } else {
                 let mut pair = PreflopHuLine::new();
@@ -357,11 +359,13 @@ impl PreflopHuModel {
                 {
                     return Some(p);
                 }
-                let mut pair_sm = PreflopHuLine::new();
-                pair_sm.push(PFHU_RAISE_SMALL);
-                pair_sm.push(PFHU_RAISE_SMALL);
-                if let Some(p) = self.lookup_exact(stack_bb, player, hand_169, &pair_sm) {
-                    return Some(p);
+                if last_act != PFHU_ALL_IN {
+                    let mut pair_sm = PreflopHuLine::new();
+                    pair_sm.push(PFHU_RAISE_SMALL);
+                    pair_sm.push(PFHU_RAISE_SMALL);
+                    if let Some(p) = self.lookup_exact(stack_bb, player, hand_169, &pair_sm) {
+                        return Some(p);
+                    }
                 }
             }
         }
@@ -411,7 +415,13 @@ impl PreflopHuModel {
                     a[4] * w_lo + b[4] * w_hi,
                 ])
             }
-            (Some(a), None) => Some(a),
+            (Some(a), None) => {
+                if line.last_action() == Some(PFHU_ALL_IN) && target > lo_s + 3 {
+                    None
+                } else {
+                    Some(a)
+                }
+            }
             (None, Some(b)) => Some(b),
             (None, None) => None,
         }
@@ -439,7 +449,7 @@ impl PreflopHuModel {
         out[large_slot as usize] = req.probs5[PFHU_RAISE_LARGE as usize].max(0.0);
 
         /* Smoothly tighten defense against oversized off-tree live raises. */
-        if req.to_call > 0 && req.eff_chips > req.to_call && req.bb > 0 {
+        if req.to_call > 0 && req.bb > 0 && req.line.last_action() != Some(PFHU_ALL_IN) {
             let actual_bet_bb = f64::from(req.current_bet.max(req.to_call)) / f64::from(req.bb);
             let expected_bet_bb = match raise_level {
                 1 => 2.6,

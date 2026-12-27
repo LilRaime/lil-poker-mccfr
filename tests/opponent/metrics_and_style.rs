@@ -780,4 +780,21 @@ fn test_classifier_low_pfr_and_hu_gto_boundaries() {
         !hu_gto.tactical_profile().is_known_maniac,
         "Standard HU GTO frequencies must not set is_known_maniac"
     );
+
+    /* 4. Small sample (< 6 hands) with >= 8 passive actions must NOT trigger is_passive_station() */
+    let mut early_passive = OpponentTracker::new();
+    for _ in 0..3 {
+        early_passive.record_action_street_detailed(CALL_CHECK, 1, false, 100, 200);
+        early_passive.record_action_street_detailed(CALL_CHECK, 2, false, 0, 300);
+        early_passive.record_action_street_detailed(CALL_CHECK, 3, false, 0, 300);
+        early_passive.end_hand();
+    }
+    assert!(
+        early_passive.total_actions() >= 8 && early_passive.total_hands < 6,
+        "Test setup expects >= 8 actions across < 6 hands"
+    );
+    assert!(
+        !early_passive.is_passive_station(),
+        "Fewer than 6 hands must never trigger is_passive_station()"
+    );
 }

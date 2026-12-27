@@ -298,6 +298,14 @@ fn cap_free_turn_draw_overbets(probs: &mut [f64], ctx: &GuardContext<'_>) -> boo
 }
 
 fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> bool {
+    if ctx.from_subgame
+        && ctx.round == ROUND_RIVER
+        && ctx.my_chips > 0
+        && ctx.my_chips * 4 <= ctx.pot
+        && !ctx.is_four_board_danger
+    {
+        return false;
+    }
     let pb = ctx.post_bucket;
     let mut changed = false;
     if !ctx.profile.is_passive_station {

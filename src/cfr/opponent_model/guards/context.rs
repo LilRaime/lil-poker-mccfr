@@ -6,9 +6,9 @@ use super::tuning::GuardTuning;
 use crate::{
     cfr::abstraction::{
         BUCKET_FULL_HOUSE_MIN, BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX,
-        BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
-        PreflopHand, compute_board_summary, detect_river_nut_blocker, nash_call_shove_max_bb,
-        preflop_strength_tier,
+        BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
+        PostflopBucket, PreflopHand, compute_board_summary, detect_river_nut_blocker,
+        nash_call_shove_max_bb, preflop_strength_tier,
     },
     game::{
         config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
@@ -246,7 +246,12 @@ impl<'a> GuardContext<'a> {
                 .is_some_and(|(h, b)| detect_river_nut_blocker(h, b));
 
         let has_priced_turn_one_card_fd = has_turn_one_card_flush_draw(&input, is_four_flush)
-            && (input.pot_odds <= 0.28 || (profile.is_overbet_bluffer && input.pot_odds <= 0.34));
+            && (input.pot_odds <= 0.28
+                || (input.from_subgame
+                    && input.bucket >= BUCKET_WEAK_DRAW_MIN
+                    && input.pot_odds <= 0.31
+                    && input.raw_fold_prob <= 0.10)
+                || (profile.is_overbet_bluffer && input.pot_odds <= 0.34));
         let effective_nash_call_bb = compute_effective_nash_call_bb(&input, &profile);
         let is_preflop_commit_call =
             compute_is_preflop_commit_call(&input, is_allin_call, eff_stack_bb, rem_after_call);

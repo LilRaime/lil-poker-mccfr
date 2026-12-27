@@ -212,7 +212,7 @@ impl OpponentTracker {
             && !ctx.is_four_board_danger
             && ctx.bucket >= BUCKET_TWO_PAIR_MIN
             && ctx.bucket < BUCKET_FLUSH_MIN
-            && !(ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN);
+            && !(ctx.is_paired_board && pb.as_u8() < PostflopBucket::TRIPS_TOP_KICKER_MIN);
         let is_paired_river_trips_value = ctx.round == ROUND_RIVER
             && pb.is_trips_or_set()
             && ctx.is_paired_board
@@ -226,7 +226,9 @@ impl OpponentTracker {
             return;
         };
         if is_three_flush_two_pair_plus {
-            if probs[c_i] <= 0.45 {
+            if probs[c_i] <= 0.45
+                || (ctx.round == ROUND_RIVER && ctx.is_paired_board && probs[c_i] >= 0.90)
+            {
                 return;
             }
             if let Some(t_i) = first_action_idx(ctx.legal_actions, &[RAISE_THIRD_POT, RAISE_MIN]) {

@@ -260,4 +260,168 @@ fn test_preflop_hu_exact_pcfr_convergence_roundtrip_and_priors() {
         "Standalone HU preflop CFR decision must bypass PF_DISCIPLINE_GUARD: {:?}",
         tr.guard_reasons
     );
+
+    /* Off-tree deep all-in lines must NOT silently fall back to small raise or shallow stack jams */
+    let mut raise_jam_line = PreflopHuLine::new();
+    raise_jam_line.push(PFHU_RAISE_SMALL);
+    raise_jam_line.push(PFHU_ALL_IN);
+    let mut limp_jam_line = PreflopHuLine::new();
+    limp_jam_line.push(PFHU_CALL);
+    limp_jam_line.push(PFHU_ALL_IN);
+    let nine_eight_s = preflop_bucket_from_name("98s").expect("98s");
+    let king_nine_o = preflop_bucket_from_name("K9o").expect("K9o");
+    assert!(
+        loaded
+            .lookup_interpolated(35, 0, nine_eight_s, &raise_jam_line)
+            .is_none(),
+        "Off-tree 3-bet all-in at 35 BB must not fall back to small 3-bet line"
+    );
+    assert!(
+        loaded
+            .lookup_interpolated(31, 0, king_nine_o, &limp_jam_line)
+            .is_none(),
+        "Off-tree limp all-in at 31 BB must not interpolate from shallow 10 BB jam"
+    );
+
+    /* Oversized non-all-in raise protection still applies when eff_chips == to_call */
+    let mapped_eq = PreflopHuModel::map_probs_to_holdem_actions(&PfHuActionMapRequest {
+        probs5: [0.2, 0.5, 0.1, 0.1, 0.1],
+        line: &open_line,
+        to_call: BIG_BLIND * 12,
+        current_bet: BIG_BLIND * 14,
+        bb: BIG_BLIND,
+        eff_chips: BIG_BLIND * 12,
+        hand_169: junk,
+    });
+    assert!(
+        mapped_eq[FOLD as usize] > 0.2,
+        "Oversized non-all-in raise with eff_chips == to_call must still tighten defense: {mapped_eq:?}"
+    );
+
+    /* Live HU deep off-tree shoves: fold 98s vs 34.5 BB 3-bet jam and K9o vs 31 BB limp-jam, call AA */
+    let mut hist_3b_jam = [RoundHistory::new(); 4];
+    hist_3b_jam[0].push(RAISE_MIN);
+    hist_3b_jam[0].push(ALL_IN);
+    let hole_98s = [
+        Card::new(Rank::Nine, Suit::Spades),
+        Card::new(Rank::Eight, Suit::Spades),
+    ];
+    let hole_aa = [
+        Card::new(Rank::Ace, Suit::Spades),
+        Card::new(Rank::Ace, Suit::Hearts),
+    ];
+    let (act_98s, _, _) = decide_action_traced_with_rng(
+        &LiveDecisionRequest {
+            hole: hole_98s,
+            board: &[],
+            legal: &["fold".to_string(), "call".to_string()],
+            to_call: 6_900,
+            pot: 7_800,
+            history: hist_3b_jam,
+            my_player: 0,
+            contributions: [450, 7_350],
+            raises_this_round: 2,
+            active_opponents: 1,
+            table_players: 2,
+            big_blind: 200,
+            my_chips: 12_200,
+            opp_chips: Some(0),
+            current_bet: 7_350,
+            preflop_hu: Some(&loaded),
+            ..Default::default()
+        },
+        &strat_map,
+        &tracker,
+        None,
+        &mut rng,
+    );
+    assert_eq!(act_98s, "fold", "98s must fold vs 34.5 BB 3-bet shove");
+
+    let (act_aa_3b, _, _) = decide_action_traced_with_rng(
+        &LiveDecisionRequest {
+            hole: hole_aa,
+            board: &[],
+            legal: &["fold".to_string(), "call".to_string()],
+            to_call: 6_900,
+            pot: 7_800,
+            history: hist_3b_jam,
+            my_player: 0,
+            contributions: [450, 7_350],
+            raises_this_round: 2,
+            active_opponents: 1,
+            table_players: 2,
+            big_blind: 200,
+            my_chips: 12_200,
+            opp_chips: Some(0),
+            current_bet: 7_350,
+            preflop_hu: Some(&loaded),
+            ..Default::default()
+        },
+        &strat_map,
+        &tracker,
+        None,
+        &mut rng,
+    );
+    assert_eq!(act_aa_3b, "call", "AA must call vs 34.5 BB 3-bet shove");
+
+    let mut hist_limp_jam = [RoundHistory::new(); 4];
+    hist_limp_jam[0].push(CALL_CHECK);
+    hist_limp_jam[0].push(ALL_IN);
+    let hole_k9o = [
+        Card::new(Rank::King, Suit::Diamonds),
+        Card::new(Rank::Nine, Suit::Clubs),
+    ];
+    let (act_k9o, _, _) = decide_action_traced_with_rng(
+        &LiveDecisionRequest {
+            hole: hole_k9o,
+            board: &[],
+            legal: &["fold".to_string(), "call".to_string()],
+            to_call: 9_225,
+            pot: 9_825,
+            history: hist_limp_jam,
+            my_player: 0,
+            contributions: [300, 9_525],
+            raises_this_round: 1,
+            active_opponents: 1,
+            table_players: 2,
+            big_blind: 300,
+            my_chips: 9_225,
+            opp_chips: Some(0),
+            current_bet: 9_525,
+            preflop_hu: Some(&loaded),
+            ..Default::default()
+        },
+        &strat_map,
+        &tracker,
+        None,
+        &mut rng,
+    );
+    assert_eq!(act_k9o, "fold", "K9o must fold vs 31 BB limp-shove");
+
+    let (act_aa_limp, _, _) = decide_action_traced_with_rng(
+        &LiveDecisionRequest {
+            hole: hole_aa,
+            board: &[],
+            legal: &["fold".to_string(), "call".to_string()],
+            to_call: 9_225,
+            pot: 9_825,
+            history: hist_limp_jam,
+            my_player: 0,
+            contributions: [300, 9_525],
+            raises_this_round: 1,
+            active_opponents: 1,
+            table_players: 2,
+            big_blind: 300,
+            my_chips: 9_225,
+            opp_chips: Some(0),
+            current_bet: 9_525,
+            preflop_hu: Some(&loaded),
+            ..Default::default()
+        },
+        &strat_map,
+        &tracker,
+        None,
+        &mut rng,
+    );
+    assert_eq!(act_aa_limp, "call", "AA must call vs 31 BB limp-shove");
 }

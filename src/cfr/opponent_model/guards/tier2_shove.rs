@@ -308,7 +308,7 @@ impl OpponentTracker {
                         && ctx.pot_odds <= 0.35)
             };
 
-        if draw_can_call_shove {
+        if draw_can_call_shove || ctx.has_priced_turn_one_card_fd {
             false
         } else if ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer {
             if ctx.is_three_flush {

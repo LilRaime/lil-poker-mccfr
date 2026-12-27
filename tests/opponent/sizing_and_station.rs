@@ -246,6 +246,23 @@ fn test_passive_station_value_extraction_boost() {
         pf_act, RAISE_HALF_POT,
         "Against passive station preflop with Tier 1-3 hand, bot must size up to RAISE_HALF_POT"
     );
+
+    /* 3. High-conviction SubgameSolver river check (>= 85%) on a paired river with < trips
+     * must NOT be overridden into a donk-bet by passive-station boost. */
+    let pure_check_98 = probs6([0.0, 0.98, 0.01, 0.01, 0.0, 0.0]);
+    let paired_river_tp = Spot::post("Tc Ah", "2c Td 3c 3h 6d")
+        .pot(0, 3_600)
+        .stacks(200, 10_000)
+        .subgame();
+    let (act_chk, tr_chk) = paired_river_tp.once(&tracker, &pure_check_98, &LEGAL_OPEN, &mut rng);
+    assert!(
+        act_chk == CALL_CHECK
+            && !tr_chk
+                .guard_reasons
+                .contains(lil_poker_mccfr::cfr::GuardId::PassiveStationBoost),
+        "Confirmed station must not override 98% subgame check on paired river (act={act_chk}, reasons={:?})",
+        tr_chk.guard_reasons
+    );
 }
 
 #[test]

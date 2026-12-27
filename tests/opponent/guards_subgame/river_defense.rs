@@ -531,4 +531,35 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
     );
     assert_eq!(tr_tt.decision_maker, DecisionMaker::Source);
     assert_eq!(tr_tt.decision_maker_str(), "subgame");
+
+    /* 17. Counterfeited two pair on paired river vs confirmed maniac at priced 28.1% odds with
+     * 100% subgame call must preserve CALL. */
+    let maniac = crate::opponent::make_aggro_maniac();
+    let counterfeited_2p = Spot::post("6d 8d", "7s 6h 2s 8s 7d")
+        .pot(5_064, 12_924)
+        .stacks(150, 5_064)
+        .opp(Some(0))
+        .subgame();
+    let (act_cf, tr_cf) = counterfeited_2p.once(&maniac, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_cf == CALL_CHECK && !tr_cf.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Counterfeited two pair vs maniac at priced odds with 100% subgame call must preserve CALL (act={act_cf}, reasons={:?})",
+        tr_cf.guard_reasons
+    );
+
+    /* 18. 3-flush river crushed pair (b=28) vs maniac facing half-pot (25% odds) with 94% subgame
+     * call must preserve CALL without PostAirGutshotGuard or PostBarrelFold overrides. */
+    let call_94: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.04, 0.94, 0.0, 0.0, 0.0, 0.02]);
+    let three_flush_crushed = Spot::post("Ts Kc", "3d 7c Tc 8c Jd")
+        .pot(1_200, 3_600)
+        .stacks(100, 7_950)
+        .subgame();
+    let (act_tc, tr_tc) = three_flush_crushed.once(&maniac, &call_94, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_tc == CALL_CHECK
+            && !tr_tc.guard_reasons.contains(GuardId::PostAirGutshotGuard)
+            && !tr_tc.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river crushed pair vs maniac at <=26% odds with >=90% subgame call must preserve CALL (act={act_tc}, reasons={:?})",
+        tr_tc.guard_reasons
+    );
 }
