@@ -376,6 +376,8 @@ impl OpponentTracker {
             return;
         }
         let pre_pot = (ctx.pot - ctx.to_call).max(1);
+        let is_high_conv_small_four_flush_call =
+            ctx.to_call < ctx.bb * 12 && ctx.pot_odds <= 0.285 && ctx.raw_fold_prob <= 0.02;
         let is_strong_subgame_four_flush_call = ctx.round == ROUND_RIVER
             && ctx.bucket == BUCKET_FLUSH_MIN
             && !ctx.is_allin_call
@@ -383,8 +385,9 @@ impl OpponentTracker {
             && ctx.pot_odds <= 0.34
             && ctx.to_call < ctx.bb * 20
             && ctx.raw_fold_prob < 0.15
-            && count_higher_unseen_four_flush_cards(ctx.hole, ctx.board)
-                .is_some_and(|higher| higher <= 3);
+            && (is_high_conv_small_four_flush_call
+                || count_higher_unseen_four_flush_cards(ctx.hole, ctx.board)
+                    .is_some_and(|higher| higher <= 3));
         let fold_four_flush = ctx.is_four_flush_board
             && ((ctx.bucket <= BUCKET_STRAIGHT_MAX
                 && ((ctx.round == ROUND_RIVER && ctx.to_call >= ctx.bb && ctx.pot_odds >= 0.20)
@@ -439,13 +442,22 @@ impl OpponentTracker {
             && !ctx.is_four_flush_board
             && !ctx.is_allin_call
             && ctx.to_call <= pre_pot
-            && ctx.pot_odds <= 0.28
+            && ctx.pot_odds <= 0.30
             && ctx.raw_fold_prob < 0.10;
+        let is_clean_river_maniac_bottom_pair_catch = ctx.is_clean_board()
+            && ctx.profile.is_known_maniac
+            && !ctx.is_allin_call
+            && pb.as_u8() >= PostflopBucket::THREE_FLUSH_BOTTOM_PAIR
+            && ctx.to_call <= pre_pot
+            && ctx.to_call < ctx.bb * 15
+            && ctx.pot_odds <= 0.31
+            && ctx.raw_fold_prob <= 0.25;
         let fold_river_barrel = ctx.round == ROUND_RIVER
             && ctx.to_call >= ctx.bb * 4
             && ctx.pot_odds >= 0.24
             && ((pb.as_u8() <= PostflopBucket::DRY_WEAK_BOTTOM_PAIR_MAX
                 && !is_clean_river_subgame_call
+                && !is_clean_river_maniac_bottom_pair_catch
                 && !is_river_subgame_showdown_catch(ctx)
                 && !is_river_subgame_maniac_crushed_pair_catch(ctx)
                 && !allow_sub_tp_river_overbet_catch(self, ctx))
@@ -576,7 +588,9 @@ impl OpponentTracker {
         }
         if ctx.raw_fold_prob >= 0.90
             && (ctx.bucket < BUCKET_TOP_PAIR_MIN
-                || (ctx.is_paired_board && ctx.is_three_flush && ctx.bucket < BUCKET_FLUSH_MIN))
+                || (ctx.is_paired_board && ctx.bucket < BUCKET_TRIPS_MIN)
+                || (ctx.is_paired_board && ctx.is_three_flush && ctx.bucket < BUCKET_FLUSH_MIN)
+                || ctx.raw_fold_prob >= 0.95)
             && !is_priced_in_river_catch
             && !is_short_allin_river_catch
         {

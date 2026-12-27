@@ -732,3 +732,79 @@ fn test_extreme_pot_commit_rescue_preserves_deep_stack_value_raise() {
         tr.guard_reasons
     );
 }
+
+#[test]
+fn test_live_air_risk_downgrade_clean_river_subgame_pot_bluff() {
+    let make_river_snap = |eff_chips: i32| LiveSnapshot {
+        hand_id: 53,
+        phase: "River".to_string(),
+        hole: hole("6d 8d"),
+        board: board("9d 4c 2h 7d 3c"),
+        legal_actions: legal_list(&["check", "bet", "raise", "all_in"]),
+        current_bet: 0,
+        my_bet: 0,
+        opp_bet: 0,
+        my_chips: eff_chips,
+        opp_chips: Some(eff_chips),
+        pot: 2_000,
+        to_call: 0,
+        big_blind: 200,
+        small_blind: 100,
+        my_is_sb: true,
+        opp_is_sb: false,
+        my_player: 0,
+        active_opponents: 1,
+        table_players: 2,
+        seat_position: 3,
+        opp_name: String::new(),
+        action_seq_key: String::new(),
+        table_stacks: vec![eff_chips, eff_chips],
+        hero_stack_idx: Some(0),
+        opp_stack_idx: Some(1),
+    };
+
+    /* Subgame clean-river 1x pot bluff risking 37.3% (< 45%) of stack is preserved. */
+    let mut tr_sg = DecisionTrace {
+        source: DecisionSource::Subgame,
+        ..Default::default()
+    };
+    let res_sg = apply_live_commit_guards(
+        "bet".to_string(),
+        2_000,
+        &make_river_snap(5_360),
+        5_360,
+        &mut tr_sg,
+    );
+    assert_eq!(res_sg, ("bet".to_string(), 2_000));
+    assert!(!tr_sg.guard_reasons.contains(GuardId::LiveAirRiskDowngrade));
+
+    /* Non-subgame source with identical sizing still downgrades to check. */
+    let mut tr_bp = DecisionTrace {
+        source: DecisionSource::Blueprint,
+        ..Default::default()
+    };
+    let res_bp = apply_live_commit_guards(
+        "bet".to_string(),
+        2_000,
+        &make_river_snap(5_360),
+        5_360,
+        &mut tr_bp,
+    );
+    assert_eq!(res_bp, ("check".to_string(), 0));
+    assert!(tr_bp.guard_reasons.contains(GuardId::LiveAirRiskDowngrade));
+
+    /* Clean-river subgame air bet risking >= 45% of remaining stack still downgrades to check. */
+    let mut tr_big = DecisionTrace {
+        source: DecisionSource::Subgame,
+        ..Default::default()
+    };
+    let res_big = apply_live_commit_guards(
+        "bet".to_string(),
+        2_000,
+        &make_river_snap(4_400),
+        4_400,
+        &mut tr_big,
+    );
+    assert_eq!(res_big, ("check".to_string(), 0));
+    assert!(tr_big.guard_reasons.contains(GuardId::LiveAirRiskDowngrade));
+}

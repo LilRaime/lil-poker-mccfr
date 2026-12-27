@@ -99,7 +99,11 @@ impl OpponentTracker {
                     && ctx.round == ROUND_FLOP
                     && ctx.active_opponents == 1
                     && !ctx.is_three_flush
-                    && (!ctx.is_paired_board || ctx.to_call <= ctx.bb * 4)
+                    && (!ctx.is_paired_board
+                        || ctx.to_call <= ctx.bb * 4
+                        || (ctx.pot_odds <= 0.27
+                            && ctx.raw_fold_prob <= 0.15
+                            && pb.as_u8() >= PostflopBucket::STRONG_OVERCARDS_MIN))
                     && !ctx.profile.is_passive_station
                     && (pb.is_air_or_weak_draw() || pb.is_crushed_pair())
                     && ctx.pot_odds <= 0.32

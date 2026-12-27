@@ -1,7 +1,7 @@
 /*! Live Stack-Risk and Stack-Commitment Execution Guards */
 use crate::{
     cfr::{
-        DecisionMaker, DecisionTrace, GuardId,
+        DecisionMaker, DecisionSource, DecisionTrace, GuardId,
         abstraction::{
             BUCKET_FLUSH_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_DRAW_MIN,
             BUCKET_WEAK_PAIR_MIN, PostflopBucket, compute_board_summary, detect_river_nut_blocker,
@@ -22,7 +22,14 @@ pub fn apply_live_commit_guards(
     let legal = LegalActions::parse(&snapshot.legal_actions);
     let (act, amt, override_guard) =
         if (chosen_action == "raise" || chosen_action == "bet") && eff_chips > 0 {
-            apply_raise_commit_guard(chosen_action, raw_amount, snapshot, legal, eff_chips)
+            apply_raise_commit_guard(
+                chosen_action,
+                raw_amount,
+                snapshot,
+                legal,
+                eff_chips,
+                trace.source == DecisionSource::Subgame,
+            )
         } else if chosen_action == "call"
             && eff_chips > snapshot.to_call
             && snapshot.to_call > 0
@@ -87,6 +94,7 @@ fn apply_raise_commit_guard(
     snapshot: &LiveSnapshot,
     legal: LegalActions,
     eff_chips: i32,
+    from_subgame: bool,
 ) -> (String, i32, Option<GuardId>) {
     let max_total = eff_chips + snapshot.my_bet;
     let min_legal_total = if snapshot.current_bet > 0 {
@@ -116,20 +124,33 @@ fn apply_raise_commit_guard(
     }
 
     let b_idx = postflop_equity_bucket(&snapshot.hole, &snapshot.board);
+    let board_summary = compute_board_summary(&snapshot.board);
     let river_blocker_bluff = snapshot.board.len() >= 5
         && snapshot.to_call == 0
         && detect_river_nut_blocker(&snapshot.hole, &snapshot.board);
+    let clean_river_subgame_pot_bluff = from_subgame
+        && snapshot.board.len() >= 5
+        && snapshot.to_call == 0
+        && !board_summary.is_paired()
+        && !board_summary.is_three_fl()
+        && !board_summary.is_four_fl()
+        && !board_summary.is_four_st()
+        && bet_add <= snapshot.pot
+        && bet_add * 20 < eff_chips * 9;
     /* Postflop Air Stack-Risk Guard:
      * Never risk >= 35% of remaining stack on a postflop bet/raise with pure air,
-     * except genuine River nut-flush blocker bluffs when checking is an option. */
-    if b_idx < BUCKET_WEAK_DRAW_MIN && bet_add * 20 >= eff_chips * 7 && !river_blocker_bluff {
+     * except genuine River nut-flush blocker bluffs or clean-river subgame pot bluffs (< 45% stack). */
+    if b_idx < BUCKET_WEAK_DRAW_MIN
+        && bet_add * 20 >= eff_chips * 7
+        && !river_blocker_bluff
+        && !clean_river_subgame_pot_bluff
+    {
         let (act, amt) = apply_postflop_air_risk_downgrade(snapshot, legal, eff_chips);
         return (act, amt, Some(GuardId::LiveAirRiskDowngrade));
     }
 
     /* Include top pair+ and flush/OESD+ draws (19..BUCKET_WEAK_PAIR_MIN), excluding weak gutshots (15..=18)
      * and vulnerable non-flush hands on 3-flush/4-flush/4-straight boards. */
-    let board_summary = compute_board_summary(&snapshot.board);
     let pb = PostflopBucket::from_usize(b_idx);
     let vulnerable_on_flush_board = (board_summary.is_three_fl() || board_summary.is_four_fl())
         && b_idx < BUCKET_FLUSH_MIN

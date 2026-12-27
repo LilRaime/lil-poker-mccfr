@@ -660,4 +660,32 @@ fn test_flop_nut_flush_draw_semi_bluff_check_raise_boost() {
             tr.guard_reasons
         );
     }
+
+    /* Paired 3-bet flop strong-overcard/Ace-high float at 19.9% pot odds with 97% subgame call
+     * preserves CALL, while rag air (b <= 6) on the same paired 3-bet flop still folds. */
+    let call_97 = probs6([0.01, 0.97, 0.0, 0.01, 0.01, 0.0]);
+    let paired_3b_ace = Spot::post("6s Ad", "7d 3d 3c")
+        .pot(1_188, 4_788)
+        .stacks(200, 6_692)
+        .subgame();
+    let (act_p3b_a, tr_p3b_a) = paired_3b_ace.once(&neutral, &call_97, &LEGAL_FULL, &mut rng);
+    assert_eq!(
+        act_p3b_a, CALL_CHECK,
+        "Paired 3-bet flop Ace-high float at 19.9% odds with 97% subgame call must preserve CALL (reasons={:?})",
+        tr_p3b_a.guard_reasons
+    );
+    let paired_3b_rag = Spot::post("8s 2h", "7d 3d 3c")
+        .pot(1_188, 4_788)
+        .stacks(200, 6_692)
+        .subgame();
+    assert!(paired_3b_rag.bucket <= 6);
+    let (act_p3b_r, tr_p3b_r) = paired_3b_rag.once(&neutral, &call_97, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_p3b_r == FOLD
+            && tr_p3b_r
+                .guard_reasons
+                .contains(GuardId::PostAirGutshotGuard),
+        "Paired 3-bet flop rag air must still fold via PostAirGutshotGuard (act={act_p3b_r}, reasons={:?})",
+        tr_p3b_r.guard_reasons
+    );
 }

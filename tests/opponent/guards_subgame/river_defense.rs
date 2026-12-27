@@ -562,4 +562,62 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
         "3-flush river crushed pair vs maniac at <=26% odds with >=90% subgame call must preserve CALL (act={act_tc}, reasons={:?})",
         tr_tc.guard_reasons
     );
+
+    /* 19. Double-paired river b=42 facing 2.23x pot shove with 97% subgame fold vs overbet bluffer
+     * must respect FOLD and never trigger OverbetBluffCatch. */
+    let overbet = make_overbet_bluffer();
+    let fold_97: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.97, 0.03, 0.0, 0.0, 0.0, 0.0]);
+    let double_paired_overbet = Spot::post("8s Td", "6c 6h 9h 9c Ts")
+        .pot(5_026, 7_276)
+        .stacks(150, 5_026)
+        .opp(Some(0))
+        .subgame();
+    assert_eq!(double_paired_overbet.bucket, 42);
+    let (act_dp, tr_dp) = double_paired_overbet.once(&overbet, &fold_97, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_dp == FOLD && !tr_dp.guard_reasons.contains(GuardId::OverbetBluffCatch),
+        "Double-paired river with 97% subgame fold vs overbet bluffer must respect FOLD (act={act_dp}, reasons={:?})",
+        tr_dp.guard_reasons
+    );
+
+    /* 20. 3-flush river mid pair (b=34) facing 66% pot (28.4% odds) with 97% subgame call preserves CALL. */
+    let call_97: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.03, 0.97, 0.0, 0.0, 0.0, 0.0]);
+    let three_flush_66pct = Spot::post("7d 6c", "2h Ah 7s 3d Jh")
+        .pot(1_746, 4_392)
+        .stacks(150, 8_606)
+        .subgame();
+    assert_eq!(three_flush_66pct.bucket, 34);
+    let (act_3f66, tr_3f66) = three_flush_66pct.once(&neutral, &call_97, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3f66 == CALL_CHECK && !tr_3f66.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river mid pair facing 66% pot (28.4% odds) with 97% subgame call must preserve CALL (act={act_3f66}, reasons={:?})",
+        tr_3f66.guard_reasons
+    );
+
+    /* 21. Clean river bottom pair (b=29) vs maniac at 30% pot odds with 75% subgame call preserves CALL. */
+    let call_75: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.24, 0.75, 0.0, 0.0, 0.0, 0.01]);
+    let clean_maniac_bp = Spot::post("4c As", "4d Qs 9d 3s Jh")
+        .pot(938, 2_188)
+        .stacks(100, 8_670)
+        .subgame();
+    assert_eq!(clean_maniac_bp.bucket, 29);
+    let (act_mbp, tr_mbp) = clean_maniac_bp.once(&maniac, &call_75, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_mbp == CALL_CHECK && !tr_mbp.guard_reasons.contains(GuardId::PostBarrelFold),
+        "Clean river bottom pair vs maniac at <=31% odds with 75% subgame call must preserve CALL (act={act_mbp}, reasons={:?})",
+        tr_mbp.guard_reasons
+    );
+
+    /* 22. 4-flush river baby flush (b=79) facing small 60% pot bet (27.3% odds) with 100% subgame call preserves CALL. */
+    let small_4f_call = Spot::post("4d Qh", "Qd As 2d Ad 5d")
+        .pot(1_056, 2_816)
+        .stacks(200, 9_992)
+        .subgame();
+    assert_eq!(small_4f_call.bucket, 79);
+    let (act_4fc, tr_4fc) = small_4f_call.once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_4fc == CALL_CHECK && !tr_4fc.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "4-flush river baby flush facing small <=28.5% odds bet with 100% subgame call must preserve CALL (act={act_4fc}, reasons={:?})",
+        tr_4fc.guard_reasons
+    );
 }
