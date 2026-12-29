@@ -11,15 +11,21 @@ use rand::{RngExt, SeedableRng};
 use std::fmt::Write;
 
 use crate::cfr::abstraction::{
-    BUCKET_FLUSH_MIN, BUCKET_MAX, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN,
+    BUCKET_FLUSH_MIN, BUCKET_MAX, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN,
     BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
 };
 
-pub const LEAF_NET_IN: usize = 16;
-pub const LEAF_NET_H1: usize = 32;
-pub const LEAF_NET_H2: usize = 16;
+pub const LEAF_NET_IN: usize = 20;
+pub const LEAF_NET_H1: usize = 48;
+pub const LEAF_NET_H2: usize = 24;
+const LEAKY_ALPHA: f32 = 0.05;
 
-/** Stack-only 2-layer MLP (`16 -> 32 ReLU -> 16 ReLU -> 1 tanh`, ~4 KB). */
+#[inline(always)]
+fn leaky_relu(x: f32) -> f32 {
+    if x > 0.0 { x } else { LEAKY_ALPHA * x }
+}
+
+/** Stack-only 2-layer MLP (`20 -> 48 LeakyReLU -> 24 LeakyReLU -> 1 tanh`). */
 #[derive(Debug, Clone, Copy)]
 pub struct LeafValueNet {
     pub w1: [[f32; LEAF_NET_IN]; LEAF_NET_H1],
@@ -55,7 +61,7 @@ impl LeafValueNet {
             for j in 0..LEAF_NET_IN {
                 acc += row[j] * x[j];
             }
-            h1[i] = acc.max(0.0);
+            h1[i] = leaky_relu(acc);
         }
         let mut h2 = [0.0f32; LEAF_NET_H2];
         for i in 0..LEAF_NET_H2 {
@@ -64,7 +70,7 @@ impl LeafValueNet {
             for j in 0..LEAF_NET_H1 {
                 acc += row[j] * h1[j];
             }
-            h2[i] = acc.max(0.0);
+            h2[i] = leaky_relu(acc);
         }
         let mut out = self.b3;
         for j in 0..LEAF_NET_H2 {
@@ -91,9 +97,10 @@ pub struct LeafFeatureInputs {
     pub is_river_leaf: bool,
     pub board_paired: bool,
     pub board_flush_danger: f32,
+    pub board_straight_danger: f32,
 }
 
-/** Constructs the normalized 16-feature vector for a P0-vs-P1 continuation leaf cell. */
+/** Constructs the normalized 20-feature vector for a P0-vs-P1 continuation leaf cell. */
 #[inline]
 pub fn build_leaf_features(inp: &LeafFeatureInputs) -> [f32; LEAF_NET_IN] {
     let inv_bmax = 1.0 / (BUCKET_MAX as f32).max(1.0);
@@ -107,12 +114,15 @@ pub fn build_leaf_features(inp: &LeafFeatureInputs) -> [f32; LEAF_NET_IN] {
         f32::from((BUCKET_STRONG_DRAW_MIN..BUCKET_WEAK_PAIR_MIN).contains(&inp.b1_base));
     let b0_tp_plus = f32::from(inp.b0_base >= BUCKET_TOP_PAIR_MIN);
     let b1_tp_plus = f32::from(inp.b1_base >= BUCKET_TOP_PAIR_MIN);
+    let b0_two_pair_plus = f32::from(inp.b0_base >= BUCKET_TWO_PAIR_MIN);
+    let b1_two_pair_plus = f32::from(inp.b1_base >= BUCKET_TWO_PAIR_MIN);
     let b0_nut = f32::from(inp.b0_base >= BUCKET_FLUSH_MIN);
     let b1_nut = f32::from(inp.b1_base >= BUCKET_FLUSH_MIN);
     let spr_clean = inp.spr.max(0.0);
     let spr_norm = spr_clean / (spr_clean + 3.0);
     let is_river = if inp.is_river_leaf { 1.0 } else { 0.0 };
     let paired = if inp.board_paired { 1.0 } else { 0.0 };
+    let bucket_adv = (0.5 + 0.5 * (b0_norm - b1_norm)).clamp(0.0, 1.0);
     [
         inp.win_prob.clamp(0.0, 1.0),
         inp.lose_prob.clamp(0.0, 1.0),
@@ -130,6 +140,10 @@ pub fn build_leaf_features(inp: &LeafFeatureInputs) -> [f32; LEAF_NET_IN] {
         is_river,
         paired,
         inp.board_flush_danger.clamp(0.0, 1.0),
+        inp.board_straight_danger.clamp(0.0, 1.0),
+        b0_two_pair_plus,
+        b1_two_pair_plus,
+        bucket_adv,
     ]
 }
 
@@ -158,11 +172,11 @@ pub struct LeafTrainConfig {
 impl Default for LeafTrainConfig {
     fn default() -> Self {
         Self {
-            epochs: 60,
-            batch_size: 256,
-            lr_init: 2.5e-3,
-            lr_min: 1.0e-4,
-            weight_decay: 1.0e-4,
+            epochs: 75,
+            batch_size: 512,
+            lr_init: 3.0e-3,
+            lr_min: 5.0e-5,
+            weight_decay: 5.0e-5,
             val_fraction: 0.15,
             seed: 42,
         }
@@ -223,12 +237,11 @@ impl AdamState {
         lr_wd: (f32, f32),
         bc: (f32, f32),
     ) {
-        let g = grad + lr_wd.1 * *param;
-        *m = 0.9 * *m + 0.1 * g;
-        *v = 0.999 * *v + 0.001 * g * g;
+        *m = 0.9 * *m + 0.1 * grad;
+        *v = 0.999 * *v + 0.001 * grad * grad;
         let m_hat = *m / bc.0;
         let v_hat = *v / bc.1;
-        *param -= lr_wd.0 * m_hat / (v_hat.sqrt() + 1e-8);
+        *param -= lr_wd.0 * (m_hat / (v_hat.sqrt() + 1e-8) + lr_wd.1 * *param);
     }
 
     fn apply_grads(&mut self, net: &mut LeafValueNet, grads: &LeafGrads, lr: f32, wd: f32) {
@@ -339,9 +352,10 @@ impl LeafGrads {
 
 fn init_he_net(rng: &mut SmallRng) -> LeafValueNet {
     let mut net = LeafValueNet::disabled();
-    let s1 = (2.0f32 / LEAF_NET_IN as f32).sqrt();
-    let s2 = (2.0f32 / LEAF_NET_H1 as f32).sqrt();
-    let s3 = (1.0f32 / LEAF_NET_H2 as f32).sqrt();
+    let gain_sq = 2.0f32 / (1.0 + LEAKY_ALPHA * LEAKY_ALPHA);
+    let s1 = (3.0 * gain_sq / LEAF_NET_IN as f32).sqrt();
+    let s2 = (3.0 * gain_sq / LEAF_NET_H1 as f32).sqrt();
+    let s3 = (3.0f32 / LEAF_NET_H2 as f32).sqrt();
     for row in &mut net.w1 {
         for w in row {
             *w = (rng.random::<f32>() * 2.0 - 1.0) * s1;
@@ -366,7 +380,7 @@ fn accumulate_sample_grad(net: &LeafValueNet, sample: &LeafTrainingSample, grads
         for j in 0..LEAF_NET_IN {
             acc += net.w1[i][j] * x[j];
         }
-        h1[i] = acc.max(0.0);
+        h1[i] = leaky_relu(acc);
     }
     let mut h2 = [0.0f32; LEAF_NET_H2];
     for i in 0..LEAF_NET_H2 {
@@ -374,7 +388,7 @@ fn accumulate_sample_grad(net: &LeafValueNet, sample: &LeafTrainingSample, grads
         for j in 0..LEAF_NET_H1 {
             acc += net.w2[i][j] * h1[j];
         }
-        h2[i] = acc.max(0.0);
+        h2[i] = leaky_relu(acc);
     }
     let mut z3 = net.b3;
     for j in 0..LEAF_NET_H2 {
@@ -392,10 +406,8 @@ fn accumulate_sample_grad(net: &LeafValueNet, sample: &LeafTrainingSample, grads
     }
     let mut d_h1 = [0.0f32; LEAF_NET_H1];
     for i in 0..LEAF_NET_H2 {
-        if h2[i] <= 0.0 {
-            continue;
-        }
-        let g = d_h2[i];
+        let slope = if h2[i] > 0.0 { 1.0 } else { LEAKY_ALPHA };
+        let g = d_h2[i] * slope;
         grads.b2[i] += g;
         for j in 0..LEAF_NET_H1 {
             grads.w2[i][j] += g * h1[j];
@@ -403,10 +415,8 @@ fn accumulate_sample_grad(net: &LeafValueNet, sample: &LeafTrainingSample, grads
         }
     }
     for i in 0..LEAF_NET_H1 {
-        if h1[i] <= 0.0 {
-            continue;
-        }
-        let g = d_h1[i];
+        let slope = if h1[i] > 0.0 { 1.0 } else { LEAKY_ALPHA };
+        let g = d_h1[i] * slope;
         grads.b1[i] += g;
         for j in 0..LEAF_NET_IN {
             grads.w1[i][j] += g * x[j];

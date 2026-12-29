@@ -274,7 +274,7 @@ pub(super) fn evaluate_continuation_leaf_payoff(
             } else {
                 (0.0f32, 0.0f32)
             };
-            let (paired, flush_danger) = board_leaf_texture(game.board.as_slice());
+            let tex = board_leaf_texture(game.board.as_slice());
             let feats = build_leaf_features(&LeafFeatureInputs {
                 win_prob: win_p0,
                 lose_prob: lose_p0,
@@ -282,8 +282,9 @@ pub(super) fn evaluate_continuation_leaf_payoff(
                 b1_base,
                 spr: (eff_rem / pot.max(1.0)) as f32,
                 is_river_leaf: game.round >= ROUND_RIVER,
-                board_paired: paired,
-                board_flush_danger: flush_danger,
+                board_paired: tex.paired,
+                board_flush_danger: tex.flush_danger,
+                board_straight_danger: tex.straight_danger,
             });
             let delta = DEFAULT_LEAF_NET.predict_delta_norm(&feats) as f64;
             let max_swing = leaf_max_future_swing(pot, eff_rem);
@@ -438,6 +439,7 @@ fn turn_leaf_cell_payoff_p0(
             is_river_leaf,
             board_paired: tm.board_paired,
             board_flush_danger: tm.board_flush_danger,
+            board_straight_danger: tm.board_straight_danger,
         });
         let delta = DEFAULT_LEAF_NET.predict_delta_norm(&feats) as f64;
         let max_swing = leaf_max_future_swing(pot, eff_rem);
@@ -504,17 +506,34 @@ pub(super) fn fill_turn_leaf_ev(
 ) {
     let sign = if cfg.player == 0 { 1.0f64 } else { -1.0f64 };
     if cfg.is_hero_sweep {
-        let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
-        for o in 0..o_len {
-            opp_f32[o] = frame.cur_opp_reach[o] as f32;
-        }
-        for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
-            let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
-            let mut acc = 0.0f32;
-            for o in 0..o_len {
-                acc += opp_f32[o] * row[o];
+        if cfg.icm_bf > 1.0 + 1e-9 {
+            for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
+                let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
+                let mut acc = 0.0f64;
+                for o in 0..o_len {
+                    let cell_ev = sign * (row[o] as f64);
+                    let adj = if cell_ev < 0.0 {
+                        cell_ev * cfg.icm_bf
+                    } else {
+                        cell_ev
+                    };
+                    acc += frame.cur_opp_reach[o] * adj;
+                }
+                *slot = acc;
             }
-            *slot = sign * (acc as f64);
+        } else {
+            let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
+            for o in 0..o_len {
+                opp_f32[o] = frame.cur_opp_reach[o] as f32;
+            }
+            for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
+                let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];
+                let mut acc = 0.0f32;
+                for o in 0..o_len {
+                    acc += opp_f32[o] * row[o];
+                }
+                *slot = sign * (acc as f64);
+            }
         }
     } else {
         let hero_r = &frame.cur_hero_reach[..h_len];

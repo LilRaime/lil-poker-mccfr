@@ -12,8 +12,8 @@ mod eval;
 pub(super) use eval::solve_river_leaf_samples;
 
 use super::exact_cfr::{
-    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
-    SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
+    AvgEvalCfg, ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+    ExactTreeArena, SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
     traverse_exact_decision,
 };
 use super::exact_common::{
@@ -142,7 +142,7 @@ fn traverse_river_cfr(
                 &ranges.compat_mat,
                 h_len,
                 o_len,
-                cfg.is_hero_sweep,
+                cfg,
                 payoffs[cfg.player],
             );
             return;
@@ -236,11 +236,12 @@ pub(super) fn solve_exact_river(
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        use_safe_gadget: params.safe_gadget,
+        use_safe_gadget: params.safe_gadget && params.icm_bf <= 1.0 + 1e-9,
         num_iters: (params.effective_iterations / 4).clamp(96, 400),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
+        icm_bf: params.icm_bf,
     };
     run_exact_cfr_driver(
         &mut nodes,
@@ -254,8 +255,11 @@ pub(super) fn solve_exact_river(
                 &ranges,
                 child_idx,
                 &ranges.opp_reach_init,
-                iter_ctx.my_player,
-                has_opp_lock,
+                AvgEvalCfg {
+                    my_player: iter_ctx.my_player,
+                    has_opp_lock,
+                    icm_bf: params.icm_bf,
+                },
             )
         },
     )

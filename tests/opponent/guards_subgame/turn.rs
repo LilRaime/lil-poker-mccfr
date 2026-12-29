@@ -745,4 +745,56 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
             tr_t.guard_reasons
         );
     }
+
+    /* 9. Paired Turn overpair QQ (b=51) facing 0.5x pot all-in (pot_odds=25%, 100% subgame call)
+     * must preserve CALL without ShoveDefenseFold. */
+    let call_100 = probs6([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    let (act_qq, tr_qq) = Spot::post("Qh Qd", "Ts 2s 9c 9s")
+        .pot(4_734, 14_184)
+        .stacks(150, 4_734)
+        .opp(Some(0))
+        .subgame()
+        .once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_qq == CALL_CHECK && !tr_qq.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Paired Turn overpair facing priced 0.5x pot all-in with 100% subgame call must preserve CALL (act={act_qq}, reasons={:?})",
+        tr_qq.guard_reasons
+    );
+
+    /* 10. Top pair + live OESD on 4-straight Turn facing non-all-in priced bet with 90% subgame
+     * call must preserve CALL without ShoveDefenseFold. */
+    let turn_oesd_tp = Spot::post("Ts Js", "6c 8s Tc 9c")
+        .pot(2_380, 5_780)
+        .stacks(100, 8_300)
+        .subgame();
+    assert_eq!(turn_oesd_tp.bucket, 40);
+    let turn_call_90 = probs6([0.10, 0.90, 0.0, 0.0, 0.0, 0.0]);
+    let (c_oesd_tp, r_oesd_tp) =
+        turn_oesd_tp.sample(&neutral, &turn_call_90, &LEGAL_FULL, 60, &mut rng);
+    assert!(
+        !r_oesd_tp.contains(GuardId::ShoveDefenseFold) && c_oesd_tp[CALL_CHECK as usize] >= 45,
+        "4-straight Turn top pair + OESD facing priced bet with 90% subgame call must preserve CALL (counts={c_oesd_tp:?}, reasons={r_oesd_tp:?})"
+    );
+
+    /* 11. Clean dry Turn top pair strong kicker (b>=45) vs confirmed maniac preserves subgame
+     * value raises without PostSubgameReraiseCap; neutral opponent still caps. */
+    let maniac_tp_raise: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.25, 0.30, 0.30, 0.15, 0.0]);
+    let clean_tp_vs_bet = Spot::post("As Qc", "Ad 8h 3s 2c")
+        .pot(1_500, 3_500)
+        .stacks(100, 8_500)
+        .subgame();
+    assert!(clean_tp_vs_bet.bucket >= 45);
+    let (c_man_r, r_man_r) =
+        clean_tp_vs_bet.sample(&maniac, &maniac_tp_raise, &LEGAL_FULL, 60, &mut rng);
+    assert!(
+        !r_man_r.contains(GuardId::PostSubgameReraiseCap)
+            && c_man_r[RAISE_MIN as usize..].iter().sum::<usize>() >= 30,
+        "Clean Turn top pair strong kicker vs maniac must preserve subgame raises (counts={c_man_r:?}, reasons={r_man_r:?})"
+    );
+    let (c_neu_r, r_neu_r) =
+        clean_tp_vs_bet.sample(&neutral, &maniac_tp_raise, &LEGAL_FULL, 60, &mut rng);
+    assert!(
+        r_neu_r.contains(GuardId::PostSubgameReraiseCap) && c_neu_r[CALL_CHECK as usize] == 60,
+        "Neutral Turn top pair facing 15 BB bet must still cap raises (counts={c_neu_r:?}, reasons={r_neu_r:?})"
+    );
 }

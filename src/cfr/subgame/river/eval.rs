@@ -1,8 +1,8 @@
 /*! Average-Strategy EV, CFV Projection, and Leaf-Sample Extraction for Exact River Solver */
 
 use super::super::exact_cfr::{
-    ExactDriverCfg, ExactTreeArena, eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg,
-    eval_fold_avg, eval_showdown_avg, run_exact_cfr_driver,
+    AvgEvalCfg, ExactDriverCfg, ExactTreeArena, eval_decision_pairwise_p0_ev_mat,
+    eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg, run_exact_cfr_driver,
 };
 use super::super::exact_common::build_exact_root_game;
 use super::super::reach::{CachedStreetCfv, combo_index_from_ids};
@@ -17,13 +17,15 @@ pub(super) fn eval_hero_exact_avg(
     ranges: &RiverRanges,
     node_idx: usize,
     opp_reach: &[f64],
-    my_player: usize,
-    has_opp_lock: bool,
+    cfg: AvgEvalCfg,
 ) -> f64 {
     match &nodes[node_idx] {
-        RiverNode::Fold { payoffs } => {
-            eval_fold_avg(opp_reach, &ranges.compat_mat, payoffs[my_player])
-        }
+        RiverNode::Fold { payoffs } => eval_fold_avg(
+            opp_reach,
+            &ranges.compat_mat,
+            payoffs[cfg.my_player],
+            cfg.icm_bf,
+        ),
         RiverNode::Showdown {
             p0_contrib,
             p1_contrib,
@@ -32,25 +34,18 @@ pub(super) fn eval_hero_exact_avg(
             &ranges.win_mat,
             &ranges.lose_mat,
             (*p0_contrib, *p1_contrib),
-            my_player,
+            cfg.my_player,
+            cfg.icm_bf,
         ),
         RiverNode::Decision(data) => eval_exact_decision_avg(
             data,
             arena,
             &ranges.opp_bases,
             opp_reach,
-            my_player,
-            has_opp_lock,
+            cfg.my_player,
+            cfg.has_opp_lock,
             |child_idx, next_opp| {
-                eval_hero_exact_avg(
-                    nodes,
-                    arena,
-                    ranges,
-                    child_idx,
-                    next_opp,
-                    my_player,
-                    has_opp_lock,
-                )
+                eval_hero_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
             },
         ),
     }
@@ -182,6 +177,7 @@ pub(in crate::cfr::subgame) fn solve_river_leaf_samples(
         compute_root_evs: false,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
+        icm_bf: 1.0,
     };
     if run_exact_cfr_driver(
         &mut nodes,

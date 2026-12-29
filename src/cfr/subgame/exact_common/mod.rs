@@ -25,6 +25,7 @@ pub(super) struct ExactSolveParams<'a> {
     pub safe_gadget: bool,
     pub compute_root_evs: bool,
     pub prior_opp_cfv: Option<&'a CachedStreetCfv>,
+    pub icm_bf: f64,
 }
 
 /** Solved deterministic root distribution, per-action EVs, and optional street posterior. */

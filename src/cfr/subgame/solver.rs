@@ -201,6 +201,7 @@ pub struct SubgameRequest<'a> {
     pub opp_profile: Option<OppStreetProfile>,
     pub opp_preflop_priors: Option<[f64; NUM_PREFLOP_BUCKETS]>,
     pub hero_preflop_priors: Option<[f64; NUM_PREFLOP_BUCKETS]>,
+    pub icm_bubble_factor: Option<f64>,
 }
 
 impl Default for SubgameRequest<'_> {
@@ -218,6 +219,7 @@ impl Default for SubgameRequest<'_> {
             opp_profile: None,
             opp_preflop_priors: None,
             hero_preflop_priors: None,
+            icm_bubble_factor: None,
         }
     }
 }
@@ -570,6 +572,7 @@ pub(super) fn try_solve_exact(
         safe_gadget: solver.safe_gadget,
         compute_root_evs,
         prior_opp_cfv: prepared.prior_opp_cfv.as_ref(),
+        icm_bf: req.icm_bubble_factor.unwrap_or(1.0).clamp(1.0, 4.0),
     };
     let iter_ctx = prepared.iter_ctx(req);
     if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {

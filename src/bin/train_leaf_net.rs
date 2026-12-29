@@ -2,8 +2,9 @@
  * Offline Self-Supervised Trainer for the Subgame Continuation-Leaf Value Network.
  *
  * Generates exact Turn/River equilibrium leaf payoffs using the deterministic
- * subgame solvers, trains a compact pure-Rust 2-layer MLP (`16 -> 32 -> 16 -> 1`),
- * and emits verified weights only when held-out RMSE beats the heuristic baseline.
+ * subgame solvers, trains a compact pure-Rust 2-layer MLP (`20 -> 48 -> 24 -> 1`,
+ * `LeakyReLU(0.05)`), and emits verified weights only when held-out RMSE beats the
+ * heuristic baseline.
  */
 
 use clap::Parser;
@@ -21,7 +22,7 @@ struct Cli {
     spots: usize,
 
     /** Number of Adam training epochs. */
-    #[arg(long, default_value_t = 60)]
+    #[arg(long, default_value_t = 75)]
     epochs: usize,
 
     /** Worker threads for dataset generation. */
@@ -83,6 +84,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "MLP vs heuristic RMSE improvement: {vs_heur:+.2}% (enabled={})",
         net.enabled
+    );
+    let dead_h1 = net
+        .w1
+        .iter()
+        .filter(|row| row.iter().all(|w| w.abs() < 1e-4))
+        .count();
+    let dead_h2 = net
+        .w2
+        .iter()
+        .filter(|row| row.iter().all(|w| w.abs() < 1e-4))
+        .count();
+    println!(
+        "Dead neurons (max|w| < 1e-4): h1={dead_h1}/{}, h2={dead_h2}/{}",
+        net.w1.len(),
+        net.w2.len()
     );
 
     let meta = format!(

@@ -349,8 +349,16 @@ impl OpponentTracker {
             && !ctx.is_three_flush
             && !ctx.is_paired_board
             && !ctx.is_four_board_danger;
+        let clean_subgame_flop_maniac_tp = ctx.from_subgame
+            && ctx.profile.is_known_maniac
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && ctx.to_call < ctx.bb * 15
+            && ctx.pot_odds <= 0.38
+            && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN;
         if ctx.round == ROUND_FLOP
             && (((BUCKET_WEAK_PAIR_MIN..=flop_pair_cap_max).contains(&ctx.bucket)
+                && !clean_subgame_flop_maniac_tp
                 && ctx.to_call >= ctx.bb * 2
                 && ctx.pot_odds >= 0.24)
                 || (pb.is_non_nut_draw()
@@ -361,6 +369,7 @@ impl OpponentTracker {
                     && ctx.pot >= ctx.bb * 18
                     && ctx.bucket < BUCKET_TWO_PAIR_MIN
                     && !clean_subgame_flop_overpair
+                    && !clean_subgame_flop_maniac_tp
                     && !keep_sg_draw)
                 || (ctx.to_call > 0
                     && ctx.pot >= ctx.bb * 22

@@ -2,6 +2,7 @@
 *.txt
 *.log
 *.json.bak
+ch/*
 models/*
 models-old/
 !models/.gitkeep

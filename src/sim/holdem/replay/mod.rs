@@ -17,7 +17,10 @@ use rand::rngs::SmallRng;
 
 use super::compact::CompactStrategy;
 use crate::{
-    cfr::{OpponentTracker, StrategyLookupIndex, StrategySource, SubgameContext, SubgameSolver},
+    cfr::{
+        GuardSet, OpponentTracker, StrategyLookupIndex, StrategySource, SubgameContext,
+        SubgameSolver,
+    },
     game::config::{BIG_BLIND, CALL_CHECK, RAISE_MIN, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER},
     live::{
         LiveDecisionRequest, decide_action_traced_with_rng, decision::normalize_uncallable_bet,
@@ -39,6 +42,7 @@ pub struct ReplayConfig<'a> {
     pub exploit_factor: f64,
     pub seed: u64,
     pub verbose: bool,
+    pub disabled_guards: GuardSet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +75,7 @@ pub struct ReplaySummary {
     pub diffs: Vec<ReplaySpotDiff>,
     pub audited_postflop_spots: usize,
     pub total_ev_loss_bb: f64,
+    pub new_total_ev_loss_bb: f64,
     pub ev_leaks: Vec<ReplayEvLeak>,
 }
 
@@ -87,6 +92,7 @@ impl ReplaySummary {
         self.diffs.append(&mut other.diffs);
         self.audited_postflop_spots += other.audited_postflop_spots;
         self.total_ev_loss_bb += other.total_ev_loss_bb;
+        self.new_total_ev_loss_bb += other.new_total_ev_loss_bb;
         self.ev_leaks.append(&mut other.ev_leaks);
     }
 }
@@ -98,6 +104,7 @@ struct ReplayRunner<'a, S: StrategySource + ?Sized> {
     enable_subgame: bool,
     audit_ev_leaks: bool,
     exploit_factor: f64,
+    disabled_guards: GuardSet,
     tracker: OpponentTracker,
     solver: SubgameSolver,
     solver_ctx: SubgameContext,
@@ -131,6 +138,7 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
         }
         self.tracker = OpponentTracker::new();
         self.tracker.set_exploit_factor(self.exploit_factor);
+        self.tracker.set_disabled_guard_set(self.disabled_guards);
         self.solver_ctx.reset_hand();
         self.hand.reset_for_hand(0, self.bb);
     }
@@ -316,6 +324,7 @@ impl<S: StrategySource + ?Sized> ReplayRunner<'_, S> {
                     to_call: eff_to_call,
                     old_act_raw,
                     old_u8,
+                    new_u8: trace.final_action,
                     old_guards,
                     new_guards: &new_g_str,
                 },
@@ -356,6 +365,7 @@ pub fn replay_match_log_str<S: StrategySource + ?Sized>(
             audit_ev_leaks: false,
             exploit_factor,
             seed,
+            disabled_guards: GuardSet::EMPTY,
         },
     )
 }
@@ -373,6 +383,7 @@ pub fn replay_match_log_str_with_ev_audit<S: StrategySource + ?Sized>(
 ) -> ReplaySummary {
     let mut tracker = OpponentTracker::new();
     tracker.set_exploit_factor(opts.exploit_factor);
+    tracker.set_disabled_guard_set(opts.disabled_guards);
     let mut runner = ReplayRunner {
         file_name,
         strategy,
@@ -380,6 +391,7 @@ pub fn replay_match_log_str_with_ev_audit<S: StrategySource + ?Sized>(
         enable_subgame: opts.enable_subgame,
         audit_ev_leaks: opts.audit_ev_leaks,
         exploit_factor: opts.exploit_factor,
+        disabled_guards: opts.disabled_guards,
         tracker,
         solver: SubgameSolver::default(),
         solver_ctx: SubgameContext::new(),
@@ -491,9 +503,11 @@ fn print_replay_summary_report(cfg: &ReplayConfig<'_>, total: &mut ReplaySummary
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         let avg_loss = total.total_ev_loss_bb / total.audited_postflop_spots as f64;
+        let new_avg_loss = total.new_total_ev_loss_bb / total.audited_postflop_spots as f64;
+        let gain = avg_loss - new_avg_loss;
         println!(
-            "\n--- Subgame EV Leak Audit ({} postflop spots | Avg Δ={:.2} BB/spot) ---",
-            total.audited_postflop_spots, avg_loss
+            "\n--- Subgame EV Leak Audit ({} postflop spots | Logged Avg Δ={avg_loss:.3} BB/spot | New Avg Δ={new_avg_loss:.3} BB/spot | Δ={gain:+.3} BB/spot) ---",
+            total.audited_postflop_spots
         );
         let top_n = if cfg.verbose {
             total.ev_leaks.len()
@@ -551,6 +565,7 @@ pub fn run_live_log_replay(cfg: &ReplayConfig<'_>) -> ReplaySummary {
             audit_ev_leaks: cfg.audit_ev_leaks,
             exploit_factor: cfg.exploit_factor,
             seed: file_seed,
+            disabled_guards: cfg.disabled_guards,
         };
         let one = match strategy {
             Some(s) => replay_match_log_str_with_ev_audit(name, &content, s, strategy_index, opts),

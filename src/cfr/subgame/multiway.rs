@@ -14,9 +14,9 @@ use crate::{
     cfr::opponent_model::OpponentTracker,
     game::{
         config::{
-            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS, NUM_ROUNDS,
-            RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_FLOP,
-            ROUND_TURN,
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_PREFLOP_BUCKETS,
+            NUM_ROUNDS, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT,
+            ROUND_FLOP, ROUND_TURN,
         },
         holdem::{ALL_52_CARDS, Card, RoundHistory, evaluate_7cards},
     },
@@ -162,8 +162,9 @@ pub(super) fn build_multiway_opp_dist(
             opp_aggression: agg,
             opp_overbet_value_rate: prof.and_then(|p| p.overbet_value_rate),
             opp_small_bet_bluff_rate: prof.and_then(|p| p.small_bet_bluff_rate),
-            facing_bet_pot_ratio: None,
-            eff_stack_bb: None,
+            facing_bet_pot_ratio: (req.to_call > 0)
+                .then_some(req.to_call as f64 / (req.pot - req.to_call).max(1) as f64),
+            eff_stack_bb: (req.my_chips > 0).then_some((req.my_chips / BIG_BLIND.max(1)).max(1)),
             preflop_prior_override: req.opp_preflop_priors.get(opp_idx).and_then(Option::as_ref),
         },
         req.history,

@@ -3,7 +3,9 @@
 use super::ReplaySummary;
 use super::parser::{ReplayHandState, find_kv};
 use crate::{
-    cfr::{OpponentTracker, StrategySource, SubgameContext, SubgameRequest, SubgameSolver},
+    cfr::{
+        GuardSet, OpponentTracker, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+    },
     game::{
         config::{
             ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET,
@@ -33,12 +35,13 @@ pub struct ReplayEvLeak {
 }
 
 /** Execution options for `replay_match_log_str_with_ev_audit`. */
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ReplayAuditOpts {
     pub enable_subgame: bool,
     pub audit_ev_leaks: bool,
     pub exploit_factor: f64,
     pub seed: u64,
+    pub disabled_guards: GuardSet,
 }
 
 pub(super) struct PostflopAuditSpot<'a> {
@@ -53,6 +56,7 @@ pub(super) struct PostflopAuditSpot<'a> {
     pub to_call: i32,
     pub old_act_raw: &'a str,
     pub old_u8: u8,
+    pub new_u8: u8,
     pub old_guards: &'a str,
     pub new_guards: &'a str,
 }
@@ -145,8 +149,11 @@ pub(super) fn audit_postflop_ev_spot<S: StrategySource + ?Sized>(
     }
     let bb_f = env.bb.max(1) as f64;
     let ev_loss_bb = ((best_ev - logged_ev) / bb_f).max(0.0);
+    let new_ev_loss_bb = find_logged_action_ev(legal, &report.root_action_evs, spot.new_u8)
+        .map_or(ev_loss_bb, |new_ev| ((best_ev - new_ev) / bb_f).max(0.0));
     summary.audited_postflop_spots += 1;
     summary.total_ev_loss_bb += ev_loss_bb;
+    summary.new_total_ev_loss_bb += new_ev_loss_bb;
     if ev_loss_bb >= 0.25 {
         summary.ev_leaks.push(ReplayEvLeak {
             file_name: env.file_name.to_string(),

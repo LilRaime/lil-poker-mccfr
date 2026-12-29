@@ -532,3 +532,63 @@ fn test_paired_river_extreme_overbet_discounts_single_pair_below_trips() {
         "Paired-river extreme overbet must discount single pairs well below genuine trips (trips={w_trips:.5}, tp={w_top_pair:.5}, lp={w_low_pair:.5})"
     );
 }
+
+#[test]
+fn test_river_oop_check_caps_two_pair_and_overbet_tell_calibrates_bp_air() {
+    let b = board("Ah Td 4c 2s 7d");
+    let rem = remaining_deck_excluding(&b);
+    let mut check_hist = [RoundHistory::new(); 4];
+    check_hist[0].push(RAISE_MIN);
+    check_hist[0].push(CALL_CHECK);
+    check_hist[1].push(CALL_CHECK);
+    check_hist[1].push(CALL_CHECK);
+    check_hist[2].push(CALL_CHECK);
+    check_hist[2].push(CALL_CHECK);
+    check_hist[3].push(CALL_CHECK);
+
+    let check_dist =
+        OpponentReachDistribution::build(&reach_req(&rem, &b, 4, Some(1), Some(0)), &check_hist);
+    let w_two_pair = combo_weight(&check_dist, card("Ac"), card("Tc"));
+    let w_one_pair = combo_weight(&check_dist, card("Ac"), card("9c"));
+    assert!(
+        w_one_pair > w_two_pair * 1.4,
+        "OOP river check without blueprint must cap two pair+ below one pair (1p={w_one_pair:.5}, 2p={w_two_pair:.5})"
+    );
+
+    let mut bet_hist = check_hist;
+    bet_hist[3] = RoundHistory::from_slice(&[RAISE_HALF_POT]);
+    let bp_air_key = lil_poker_mccfr::cfr::abstraction::get_holdem_infoset_key(
+        &[card("6s"), card("5s")],
+        &b,
+        4,
+        &bet_hist,
+    );
+    let mut strat = std::collections::HashMap::new();
+    let mut probs = vec![0.0; 8];
+    probs[RAISE_HALF_POT as usize] = 0.6;
+    probs[CALL_CHECK as usize] = 0.4;
+    strat.insert(bp_air_key, probs);
+
+    let value_heavy = OpponentReachDistribution::build_with_strategy(
+        &ReachRequest {
+            opp_overbet_value_rate: Some(0.85),
+            ..reach_req(&rem, &b, 4, Some(1), Some(0))
+        },
+        &bet_hist,
+        Some(&strat),
+    );
+    let bluff_heavy = OpponentReachDistribution::build_with_strategy(
+        &ReachRequest {
+            opp_overbet_value_rate: Some(0.20),
+            ..reach_req(&rem, &b, 4, Some(1), Some(0))
+        },
+        &bet_hist,
+        Some(&strat),
+    );
+    let w_air_val = combo_weight(&value_heavy, card("6s"), card("5s"));
+    let w_air_blf = combo_weight(&bluff_heavy, card("6s"), card("5s"));
+    assert!(
+        w_air_blf > w_air_val * 2.0,
+        "Sizing-tell calibration must heavily shift pure-air weight under blueprint-backed reach (bluff={w_air_blf:.5}, value={w_air_val:.5})"
+    );
+}

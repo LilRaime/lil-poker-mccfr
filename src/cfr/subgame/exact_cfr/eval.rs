@@ -2,20 +2,29 @@
 
 use super::super::exact_common::normalize_avg_dense;
 use super::super::traversal::apply_opponent_node_lock_weights;
-use super::{ExactDecisionData, ExactTreeArena, MAX_EXACT_BUCKETS};
+use super::{ExactDecisionData, ExactTreeArena, MAX_EXACT_BUCKETS, apply_icm_payoff};
 use crate::game::config::HOLDEM_NUM_ACTIONS;
+
+/** Evaluation parameters shared across exact River/Turn/Flop average-EV walks. */
+#[derive(Clone, Copy)]
+pub(in crate::cfr::subgame) struct AvgEvalCfg {
+    pub my_player: usize,
+    pub has_opp_lock: bool,
+    pub icm_bf: f64,
+}
 
 #[inline]
 pub(in crate::cfr::subgame) fn eval_fold_avg(
     opp_reach: &[f64],
     compat_mat: &[f32],
     payoff: f64,
+    icm_bf: f64,
 ) -> f64 {
     let mut compat_mass = 0.0f64;
     for (o, &w) in opp_reach.iter().enumerate() {
         compat_mass += w * (compat_mat[o] as f64);
     }
-    compat_mass * payoff
+    compat_mass * apply_icm_payoff(payoff, true, icm_bf)
 }
 
 #[inline]
@@ -25,13 +34,15 @@ pub(in crate::cfr::subgame) fn eval_showdown_avg(
     lose_mat: &[f32],
     contribs: (f64, f64),
     my_player: usize,
+    icm_bf: f64,
 ) -> f64 {
     let (p0_contrib, p1_contrib) = contribs;
-    let (win_pay, lose_pay) = if my_player == 0 {
+    let (win_pay, raw_lose_pay) = if my_player == 0 {
         (p1_contrib, -p0_contrib)
     } else {
         (p0_contrib, -p1_contrib)
     };
+    let lose_pay = apply_icm_payoff(raw_lose_pay, true, icm_bf);
     let mut ev = 0.0f64;
     for (o, &w) in opp_reach.iter().enumerate() {
         ev += w * ((win_mat[o] as f64) * win_pay + (lose_mat[o] as f64) * lose_pay);

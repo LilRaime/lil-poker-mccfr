@@ -9,25 +9,56 @@ use crate::game::{
 /** Packed `(score, card0_id, card1_id, norm_weight)` entry for $O(|H|+|O|)$ blocker-aware sweeps. */
 pub(in crate::cfr::subgame) type ScoredCardCombo = (u64, u8, u8, f64);
 
-/** Computes lightweight board texture flags (`paired`, `flush_danger` in `{0.0, 0.5, 1.0}`). */
+/** Lightweight board texture features for continuation-leaf evaluation. */
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::cfr::subgame) struct BoardLeafTexture {
+    pub paired: bool,
+    pub flush_danger: f32,
+    pub straight_danger: f32,
+}
+
+/** Computes lightweight board texture flags (`paired`, `flush_danger`, `straight_danger` in `[0, 1]`). */
 #[inline]
-pub(in crate::cfr::subgame) fn board_leaf_texture(board: &[Card]) -> (bool, f32) {
+pub(in crate::cfr::subgame) fn board_leaf_texture(board: &[Card]) -> BoardLeafTexture {
     let mut rank_counts = [0u8; NUM_RANKS];
     let mut suit_counts = [0u8; NUM_SUITS];
+    let mut rank_mask = 0u16;
     for &c in board {
-        rank_counts[c.rank as usize] += 1;
+        let r = c.rank as usize;
+        rank_counts[r] += 1;
         suit_counts[c.suit as usize] += 1;
+        rank_mask |= 1u16 << r;
     }
     let paired = rank_counts.iter().any(|&cnt| cnt >= 2);
     let max_suit = suit_counts.iter().copied().max().unwrap_or(0);
-    let flush_danger = if max_suit >= 3 {
+    let flush_danger = if max_suit >= 4 {
         1.0
+    } else if max_suit == 3 {
+        0.85
     } else if max_suit == 2 {
         0.5
     } else {
         0.0
     };
-    (paired, flush_danger)
+    let mut max_win = (rank_mask & 0x100Fu16).count_ones();
+    for r in 0..9usize {
+        let cnt = ((rank_mask >> r) & 0x1Fu16).count_ones();
+        if cnt > max_win {
+            max_win = cnt;
+        }
+    }
+    let straight_danger = if max_win >= 4 {
+        1.0
+    } else if max_win == 3 {
+        0.5
+    } else {
+        0.0
+    };
+    BoardLeafTexture {
+        paired,
+        flush_danger,
+        straight_danger,
+    }
 }
 
 /** Shared runout branch matrix used for stratified Turn branches (Flop) and River branches (Turn). */
@@ -41,6 +72,7 @@ pub(in crate::cfr::subgame) struct RunoutBranchMatrix {
     pub opp_base: Vec<u8>,
     pub board_paired: bool,
     pub board_flush_danger: f32,
+    pub board_straight_danger: f32,
 }
 
 /** Borrowed grid of evaluated hero/opponent buckets and precomputed blocker totals. */

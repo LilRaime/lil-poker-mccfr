@@ -2,7 +2,7 @@
  * Compact Deterministic 3-Player Postflop PCFR+ Subgame Solver.
  *
  * Solves 3-way pots (`active_opponents == 2`) directly on clustered dynamic
- * ranges (`<= 8` buckets per seat, Hero's exact hand preserved in slot 0) with
+ * ranges (`<= 10` buckets per seat, Hero's exact hand preserved in slot 0) with
  * blocker-consistent 3-way and pairwise equity tensors, zero-sum positional EQR,
  * optional ICM risk scaling, and bounded real-time latency.
  */
@@ -28,8 +28,8 @@ use crate::{
 use tensors::{EquityTensors, MAX_3WAY_BUCKETS, SeatRange, build_equity_tensors, build_runouts};
 use tree::{MAX_3WAY_ACTIONS, MwArena, MwNode, SeatLockCfg, ThreeWayState, build_mw_tree};
 
-const CFR_ITERS: usize = 180;
-const CFR_BURN_IN: usize = 45;
+const CFR_ITERS: usize = 220;
+const CFR_BURN_IN: usize = 55;
 const PRIOR_WEIGHT: f64 = 1.5;
 
 struct SweepCtx<'a> {

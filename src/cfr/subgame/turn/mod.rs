@@ -11,8 +11,8 @@ mod eval;
 pub(super) use eval::solve_turn_leaf_samples;
 
 use super::exact_cfr::{
-    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
-    SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
+    AvgEvalCfg, ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+    ExactTreeArena, SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
     traverse_chance_branches, traverse_exact_decision,
 };
 use super::exact_common::{
@@ -35,7 +35,7 @@ use crate::{
 use eval::{collect_turn_street_posterior, eval_turn_exact_avg};
 use rayon::prelude::*;
 
-const MAX_STRATIFIED_RIVERS: usize = 12;
+const MAX_STRATIFIED_RIVERS: usize = 20;
 const TURN_BOARD_CARDS: usize = 4;
 
 struct TurnRanges {
@@ -134,7 +134,7 @@ fn compute_turn_river_branch(
         opp_totals: &opp_totals,
     };
     let (s_win, s_lose, s_compat, s_valid) = compute_runout_equity_mats(&grid);
-    let (board_paired, board_flush_danger) = board_leaf_texture(&board_5);
+    let tex = board_leaf_texture(&board_5);
     (
         RunoutBranchMatrix {
             card: river_card,
@@ -144,8 +144,9 @@ fn compute_turn_river_branch(
             compat_mat: s_compat,
             hero_base: r_hero_base,
             opp_base: r_opp_base,
-            board_paired,
-            board_flush_danger,
+            board_paired: tex.paired,
+            board_flush_danger: tex.flush_danger,
+            board_straight_danger: tex.straight_danger,
         },
         s_valid,
     )
@@ -157,6 +158,7 @@ fn build_turn_ranges(
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
     max_buckets: usize,
+    max_rivers: usize,
     threads: usize,
 ) -> Option<TurnRanges> {
     if board.len() != TURN_BOARD_CARDS {
@@ -171,7 +173,11 @@ fn build_turn_ranges(
         .copied()
         .filter(|c| !hole.contains(c) && !board_4.contains(c))
         .collect();
-    let selected = select_stratified_cards(&all_rivers, &board_4, MAX_STRATIFIED_RIVERS);
+    let selected = select_stratified_cards(
+        &all_rivers,
+        &board_4,
+        max_rivers.clamp(1, MAX_STRATIFIED_RIVERS),
+    );
     if selected.is_empty() {
         return None;
     }
@@ -381,7 +387,7 @@ fn traverse_turn_cfr(
                 compat_mat,
                 h_len,
                 o_len,
-                cfg.is_hero_sweep,
+                cfg,
                 payoffs[cfg.player],
             );
             return;
@@ -475,12 +481,20 @@ pub(super) fn solve_exact_turn(
         eff_rem,
         count_active_combos(iter_ctx.reach_dist),
     );
+    let max_rivers = if eff_rem <= pot.saturating_mul(5) / 2 {
+        MAX_STRATIFIED_RIVERS
+    } else if eff_rem <= pot.saturating_mul(6) {
+        15
+    } else {
+        12
+    };
     let ranges = build_turn_ranges(
         *iter_ctx.hole,
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
         max_buckets,
+        max_rivers,
         params.threads,
     )?;
 
@@ -517,11 +531,12 @@ pub(super) fn solve_exact_turn(
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        use_safe_gadget: params.safe_gadget,
+        use_safe_gadget: params.safe_gadget && params.icm_bf <= 1.0 + 1e-9,
         num_iters: (params.effective_iterations / 12).clamp(64, 180),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
+        icm_bf: params.icm_bf,
     };
     let mut res = run_exact_cfr_driver(
         &mut nodes,
@@ -535,8 +550,11 @@ pub(super) fn solve_exact_turn(
                 &ranges,
                 child_idx,
                 &ranges.opp_reach_init,
-                iter_ctx.my_player,
-                has_opp_lock,
+                AvgEvalCfg {
+                    my_player: iter_ctx.my_player,
+                    has_opp_lock,
+                    icm_bf: params.icm_bf,
+                },
             )
         },
     )?;

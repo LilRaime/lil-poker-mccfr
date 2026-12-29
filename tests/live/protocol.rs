@@ -7,8 +7,8 @@ use lil_poker_mccfr::{
         },
     },
     live::{
-        ActionMapRequest, map_action_index, parse_card_str, parse_json_i32,
-        pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights,
+        ActionMapRequest, classify_preflop_raise_total, map_action_index, parse_card_str,
+        parse_json_i32, pseudo_harmonic_action_mapping, pseudo_harmonic_action_weights,
         pseudo_harmonic_action_weights_for_round, pseudo_harmonic_prob,
     },
 };
@@ -607,4 +607,52 @@ fn test_pseudo_harmonic_weights_smooth_overbet_interpolation() {
     let b_river_150 = pseudo_harmonic_action_weights_for_round(1500, 1000, 8000, ROUND_RIVER);
     assert_eq!(b_river_150.low_action, RAISE_OVERBET);
     assert_eq!(b_river_150.low_weight, 1.0);
+}
+
+#[test]
+fn test_classify_preflop_raise_total_opens_3bets_and_4bets() {
+    let bb = 100;
+    let allin_thresh = 3500;
+
+    /* Unopened raises */
+    assert_eq!(
+        classify_preflop_raise_total(225, 0, 0, bb, allin_thresh),
+        Some(RAISE_MIN)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(300, 0, 0, bb, allin_thresh),
+        Some(RAISE_THIRD_POT)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(400, 0, 0, bb, allin_thresh),
+        Some(RAISE_HALF_POT)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(600, 0, 0, bb, allin_thresh),
+        None
+    );
+
+    /* 3-bets must map to compact raise slots instead of ALL_IN */
+    assert_eq!(
+        classify_preflop_raise_total(900, 300, 1, bb, allin_thresh),
+        Some(RAISE_MIN)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(956, 225, 1, bb, allin_thresh),
+        Some(RAISE_HALF_POT)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(1800, 300, 1, bb, allin_thresh),
+        None
+    );
+
+    /* 4-bets */
+    assert_eq!(
+        classify_preflop_raise_total(2200, 900, 2, bb, allin_thresh),
+        Some(RAISE_THIRD_POT)
+    );
+    assert_eq!(
+        classify_preflop_raise_total(3000, 900, 2, bb, allin_thresh),
+        None
+    );
 }

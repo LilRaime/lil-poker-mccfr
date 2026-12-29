@@ -34,6 +34,7 @@ pub(super) struct LeafSampleEmitCfg {
     pub is_river_leaf: bool,
     pub board_paired: bool,
     pub board_flush_danger: f32,
+    pub board_straight_danger: f32,
 }
 
 pub(super) struct LeafSpotSolveReq<'a> {
@@ -88,6 +89,7 @@ pub(super) fn push_leaf_cell_sample(
         is_river_leaf: cfg.is_river_leaf,
         board_paired: cfg.board_paired,
         board_flush_danger: cfg.board_flush_danger,
+        board_straight_danger: cfg.board_straight_danger,
     });
     out.push(LeafTrainingSample {
         spot_id: cfg.spot_id,
@@ -209,15 +211,16 @@ fn generate_single_spot_samples(spot_id: usize, seed: u64) -> Vec<LeafTrainingSa
     };
     let opp_dist = OpponentReachDistribution::build(&opp_req, &hist);
     let hero_dist = OpponentReachDistribution::build(&hero_req, &hist);
-    let (board_paired, board_flush_danger) = board_leaf_texture(&board);
+    let tex = board_leaf_texture(&board);
     let emit_cfg = LeafSampleEmitCfg {
         spot_id,
         p0_c: contribs[0] as f64,
         p1_c: contribs[1] as f64,
         eff_rem: eff_rem_chips as f64,
         is_river_leaf: is_river,
-        board_paired,
-        board_flush_danger,
+        board_paired: tex.paired,
+        board_flush_danger: tex.flush_danger,
+        board_straight_danger: tex.straight_danger,
     };
 
     let req = LeafSpotSolveReq {

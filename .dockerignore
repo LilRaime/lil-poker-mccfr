@@ -8,6 +8,7 @@ target/
 *.md
 Dockerfile
 
+ch/
 tests/
 
 *.tar

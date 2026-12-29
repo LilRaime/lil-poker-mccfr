@@ -4,9 +4,11 @@ use super::{LiveDecisionState, posted_bet};
 use crate::{
     cfr::{
         DecisionMaker, DecisionSource, DecisionTrace, GuardSet, MultiwayEquityRequest,
-        OpponentTracker, PF6_ALL_IN, PFHU_ALL_IN, Pf6ActionMapRequest, PfHuActionMapRequest,
-        Preflop6MaxLine, Preflop6MaxModel, PreflopHuLine, PreflopHuModel, ShortStackRequest,
-        StrategyLookupIndex, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,
+        OpponentTracker, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE, PFHU_ALL_IN,
+        Pf6ActionMapRequest, PfHuActionMapRequest, Preflop6MaxLine, Preflop6MaxModel,
+        PreflopHuLine, PreflopHuModel, ShortStackRequest, StrategyLookupIndex, StrategySource,
+        SubgameContext, SubgameRequest, SubgameSolver,
+        abstraction::preflop_strength_tier,
         fallback::{FallbackRequest, get_holdem_fallback_strategy},
         solve_multiway_postflop,
     },
@@ -200,6 +202,73 @@ fn lookup_blueprint_interpolated<S: StrategySource + ?Sized>(
     )
 }
 
+fn apply_pf6_icm_bubble_tightening(
+    probs4: &mut [f64; PF6_NUM_ACTIONS],
+    hand_169: usize,
+    to_call: i32,
+    eff_chips: i32,
+    icm_bf: f64,
+) {
+    if icm_bf <= 1.05 {
+        return;
+    }
+    let pressure = ((icm_bf - 1.0) / 1.5).clamp(0.0, 1.0);
+    let tier = preflop_strength_tier(hand_169);
+    let f = PF6_FOLD as usize;
+    let c = PF6_CALL as usize;
+    let r = PF6_RAISE as usize;
+    let ai = PF6_ALL_IN as usize;
+
+    if to_call > 0 {
+        let cut = if tier >= 3 {
+            pressure
+                * match tier {
+                    3 => 0.35,
+                    4 => 0.55,
+                    _ => 0.80,
+                }
+        } else if tier == 2 && icm_bf >= 1.8 && to_call * 2 >= eff_chips.max(1) {
+            pressure * 0.25
+        } else {
+            0.0
+        };
+        if cut > 0.0 {
+            let mut shifted = 0.0;
+            for idx in [c, r, ai] {
+                let take = probs4[idx] * cut;
+                probs4[idx] -= take;
+                shifted += take;
+            }
+            probs4[f] += shifted;
+        }
+    } else if icm_bf >= 1.25 {
+        if tier >= 6 {
+            let cut = pressure * 0.45;
+            let mut shifted = 0.0;
+            for idx in [c, r, ai] {
+                let take = probs4[idx] * cut;
+                probs4[idx] -= take;
+                shifted += take;
+            }
+            probs4[f] += shifted;
+        }
+        if tier >= 4 && probs4[ai] > 0.0 {
+            let take = probs4[ai] * (pressure * 0.35);
+            probs4[ai] -= take;
+            probs4[r] += take * 0.5;
+            probs4[f] += take * 0.5;
+        }
+    }
+
+    let sum: f64 = probs4.iter().sum();
+    if sum > 1e-12 {
+        let inv = 1.0 / sum;
+        for v in probs4.iter_mut() {
+            *v = (*v * inv).max(0.0);
+        }
+    }
+}
+
 fn try_lookup_preflop_6max<S: StrategySource + ?Sized>(
     s: &LiveDecisionState<'_>,
     sp: &LiveSubgameParams<'_, S>,
@@ -215,7 +284,10 @@ fn try_lookup_preflop_6max<S: StrategySource + ?Sized>(
     {
         line.set_action(r_idx, PF6_ALL_IN);
     }
-    let probs4 = pf6.lookup_interpolated(eff_stack_bb, seat, s.bucket, &line)?;
+    let mut probs4 = pf6.lookup_interpolated(eff_stack_bb, seat, s.bucket, &line)?;
+    if let Some(bf) = s.icm_bubble_factor {
+        apply_pf6_icm_bubble_tightening(&mut probs4, s.bucket, s.to_call, s.eff_chips, bf);
+    }
     Some(Preflop6MaxModel::map_probs_to_holdem_actions(
         &Pf6ActionMapRequest {
             probs4,
@@ -286,6 +358,7 @@ fn resolve_hu_subgame_probs<S: StrategySource + ?Sized>(
         my_player: s.my_player,
         contributions: effective_contributions,
         raises_this_round: sp.raises_this_round,
+        icm_bubble_factor: s.icm_bubble_factor,
         ..Default::default()
     }
     .with_tracker(tracker);

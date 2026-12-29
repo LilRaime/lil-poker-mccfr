@@ -1,7 +1,7 @@
 /*! Average-Strategy EV, Opponent CFV, and Street Posterior Collection for Flop Solver */
 
 use super::super::exact_cfr::{
-    ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
+    AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
     eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv, eval_showdown_avg,
     eval_showdown_opp_cfv, eval_turn_leaf_opp_cfv,
 };
@@ -21,8 +21,7 @@ pub(super) fn eval_flop_exact_avg(
     ranges: &FlopRanges,
     node_idx: usize,
     opp_reach: &[f64],
-    my_player: usize,
-    has_opp_lock: bool,
+    cfg: AvgEvalCfg,
 ) -> f64 {
     match &nodes[node_idx] {
         FlopNode::Fold { turn_idx, payoffs } => {
@@ -30,7 +29,7 @@ pub(super) fn eval_flop_exact_avg(
                 Some(ti) => &ranges.turns[*ti].compat_mat,
                 None => &ranges.allin_compat_mat,
             };
-            eval_fold_avg(opp_reach, compat, payoffs[my_player])
+            eval_fold_avg(opp_reach, compat, payoffs[cfg.my_player], cfg.icm_bf)
         }
         FlopNode::AllInShowdown {
             turn_idx,
@@ -46,31 +45,25 @@ pub(super) fn eval_flop_exact_avg(
                 win_mat,
                 lose_mat,
                 (*p0_contrib, *p1_contrib),
-                my_player,
+                cfg.my_player,
+                cfg.icm_bf,
             )
         }
         FlopNode::TurnLeaf { payoff_p0_mat, .. } => {
-            let sign = if my_player == 0 { 1.0 } else { -1.0 };
+            let sign = if cfg.my_player == 0 { 1.0 } else { -1.0 };
             let mut ev = 0.0f64;
             for (o, &ow) in opp_reach.iter().enumerate() {
-                ev += ow * (payoff_p0_mat[o] as f64);
+                let cell_ev = sign * (payoff_p0_mat[o] as f64);
+                ev += ow * super::super::exact_cfr::apply_icm_payoff(cell_ev, true, cfg.icm_bf);
             }
-            sign * ev
+            ev
         }
         FlopNode::ChanceTurn {
             branch_offset,
             branch_len,
             ..
         } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
-            eval_flop_exact_avg(
-                nodes,
-                arena,
-                ranges,
-                child_idx,
-                opp_reach,
-                my_player,
-                has_opp_lock,
-            )
+            eval_flop_exact_avg(nodes, arena, ranges, child_idx, opp_reach, cfg)
         }),
         FlopNode::Decision { turn_idx, data } => {
             let opp_bases = match turn_idx {
@@ -82,18 +75,10 @@ pub(super) fn eval_flop_exact_avg(
                 arena,
                 opp_bases,
                 opp_reach,
-                my_player,
-                has_opp_lock,
+                cfg.my_player,
+                cfg.has_opp_lock,
                 |child_idx, next_opp| {
-                    eval_flop_exact_avg(
-                        nodes,
-                        arena,
-                        ranges,
-                        child_idx,
-                        next_opp,
-                        my_player,
-                        has_opp_lock,
-                    )
+                    eval_flop_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
                 },
             )
         }

@@ -94,6 +94,17 @@ pub(super) struct ExactSweepCfg {
     pub is_hero_sweep: bool,
     pub has_opp_lock: bool,
     pub strat_w: f64,
+    pub icm_bf: f64,
+}
+
+/** Scales negative payoffs for Hero by the ICM Bubble Factor while keeping opponent chip-EV. */
+#[inline(always)]
+pub(in crate::cfr::subgame) fn apply_icm_payoff(payoff: f64, is_hero: bool, icm_bf: f64) -> f64 {
+    if is_hero && icm_bf > 1.0 + 1e-9 && payoff < 0.0 {
+        payoff * icm_bf
+    } else {
+        payoff
+    }
 }
 
 /** Compact copy-by-value decision-node descriptor referencing dense storage inside `ExactTreeArena`. */
@@ -156,6 +167,7 @@ pub(super) struct ExactDriverCfg<'a> {
     pub compute_root_evs: bool,
     pub initial_opp_alt_ev: Option<&'a [f64]>,
     pub opp_ev_bounds: (f64, f64),
+    pub icm_bf: f64,
 }
 
 #[inline]
@@ -207,10 +219,11 @@ pub(super) fn fill_fold_ev_compat(
     compat_mat: &[f32],
     h_len: usize,
     o_len: usize,
-    is_hero_sweep: bool,
+    cfg: ExactSweepCfg,
     payoff: f64,
 ) {
-    if is_hero_sweep {
+    let eff_payoff = apply_icm_payoff(payoff, cfg.is_hero_sweep, cfg.icm_bf);
+    if cfg.is_hero_sweep {
         let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
         for o in 0..o_len {
             opp_f32[o] = frame.cur_opp_reach[o] as f32;
@@ -221,7 +234,7 @@ pub(super) fn fill_fold_ev_compat(
             for o in 0..o_len {
                 compat_mass += opp_f32[o] * row[o];
             }
-            *slot = (compat_mass as f64) * payoff;
+            *slot = (compat_mass as f64) * eff_payoff;
         }
     } else {
         let hero_r = &frame.cur_hero_reach[..h_len];
@@ -230,7 +243,7 @@ pub(super) fn fill_fold_ev_compat(
             if hw == 0.0 {
                 continue;
             }
-            let scale = (hw * payoff) as f32;
+            let scale = (hw * eff_payoff) as f32;
             let row = &compat_mat[h * o_len..(h + 1) * o_len];
             for o in 0..o_len {
                 ret_f32[o] += scale * row[o];
@@ -254,11 +267,12 @@ pub(super) fn fill_showdown_ev(
 ) {
     let (h_len, o_len) = counts;
     let (p0_c, p1_c) = contribs;
-    let (win_pay, lose_pay) = if cfg.player == 0 {
+    let (win_pay, raw_lose_pay) = if cfg.player == 0 {
         (p1_c, -p0_c)
     } else {
         (p0_c, -p1_c)
     };
+    let lose_pay = apply_icm_payoff(raw_lose_pay, cfg.is_hero_sweep, cfg.icm_bf);
     if cfg.is_hero_sweep {
         let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
         for o in 0..o_len {
@@ -569,6 +583,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                 is_hero_sweep: true,
                 has_opp_lock: cfg.has_opp_lock,
                 strat_w,
+                icm_bf: cfg.icm_bf,
             },
         );
 
@@ -583,6 +598,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                 is_hero_sweep: false,
                 has_opp_lock: false,
                 strat_w,
+                icm_bf: 1.0,
             },
         );
 

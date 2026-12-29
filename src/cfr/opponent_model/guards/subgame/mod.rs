@@ -1,5 +1,7 @@
 /*! `SubgameSolver` Turn/River (`round >= 3`) Essential Safety Invariants */
+mod barrel_defense;
 mod defense;
+mod shove_defense;
 
 use super::super::tracker::OpponentTracker;
 use super::context::GuardContext;
@@ -97,9 +99,16 @@ impl OpponentTracker {
                 || (pb.as_u8() >= PostflopBucket::TOP_PAIR_TOP_KICKER_MIN
                     && ctx.to_call <= ctx.bb * 6
                     && ctx.pot_odds <= 0.22));
+        let allow_maniac_value_raise = ctx.profile.is_known_maniac
+            && ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && ctx.to_call < ctx.bb * 25
+            && ctx.pot_odds <= 0.38
+            && pb.as_u8() >= PostflopBucket::STRONG_DRY_TOP_PAIR_MIN;
         let allow_clean_one_pair_raise = allow_clean_turn_strong_raise
             || allow_clean_turn_tptk_raise
-            || allow_clean_river_one_pair_raise;
+            || allow_clean_river_one_pair_raise
+            || allow_maniac_value_raise;
         let cap_one_pair = !allow_clean_one_pair_raise
             && ctx.bucket < BUCKET_TWO_PAIR_MIN
             && (ctx.round == ROUND_TURN

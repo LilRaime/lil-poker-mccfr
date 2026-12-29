@@ -1,7 +1,7 @@
 /*! Average-Strategy EV, Opponent CFV, Street Posterior, and Leaf-Sample Extraction for Turn Solver */
 
 use super::super::exact_cfr::{
-    ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
+    AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
     eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv,
     eval_showdown_avg, eval_showdown_opp_cfv, run_exact_cfr_driver,
 };
@@ -25,8 +25,7 @@ pub(super) fn eval_turn_exact_avg(
     ranges: &TurnRanges,
     node_idx: usize,
     opp_reach: &[f64],
-    my_player: usize,
-    has_opp_lock: bool,
+    cfg: AvgEvalCfg,
 ) -> f64 {
     match &nodes[node_idx] {
         TurnNode::Fold { river_idx, payoffs } => {
@@ -34,7 +33,7 @@ pub(super) fn eval_turn_exact_avg(
                 Some(r_idx) => &ranges.rivers[*r_idx].compat_mat,
                 None => &ranges.allin_compat_mat,
             };
-            eval_fold_avg(opp_reach, compat, payoffs[my_player])
+            eval_fold_avg(opp_reach, compat, payoffs[cfg.my_player], cfg.icm_bf)
         }
         TurnNode::AllInShowdown {
             p0_contrib,
@@ -44,7 +43,8 @@ pub(super) fn eval_turn_exact_avg(
             &ranges.allin_win_mat,
             &ranges.allin_lose_mat,
             (*p0_contrib, *p1_contrib),
-            my_player,
+            cfg.my_player,
+            cfg.icm_bf,
         ),
         TurnNode::RiverShowdown {
             river_idx,
@@ -57,7 +57,8 @@ pub(super) fn eval_turn_exact_avg(
                 &rm.win_mat,
                 &rm.lose_mat,
                 (*p0_contrib, *p1_contrib),
-                my_player,
+                cfg.my_player,
+                cfg.icm_bf,
             )
         }
         TurnNode::ChanceRiver {
@@ -65,15 +66,7 @@ pub(super) fn eval_turn_exact_avg(
             branch_len,
             ..
         } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
-            eval_turn_exact_avg(
-                nodes,
-                arena,
-                ranges,
-                child_idx,
-                opp_reach,
-                my_player,
-                has_opp_lock,
-            )
+            eval_turn_exact_avg(nodes, arena, ranges, child_idx, opp_reach, cfg)
         }),
         TurnNode::Decision { river_idx, data } => {
             let opp_bases = match river_idx {
@@ -85,18 +78,10 @@ pub(super) fn eval_turn_exact_avg(
                 arena,
                 opp_bases,
                 opp_reach,
-                my_player,
-                has_opp_lock,
+                cfg.my_player,
+                cfg.has_opp_lock,
                 |child_idx, next_opp| {
-                    eval_turn_exact_avg(
-                        nodes,
-                        arena,
-                        ranges,
-                        child_idx,
-                        next_opp,
-                        my_player,
-                        has_opp_lock,
-                    )
+                    eval_turn_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
                 },
             )
         }
@@ -409,7 +394,8 @@ pub(in crate::cfr::subgame) fn solve_turn_leaf_samples(
         reach_dist: req.opp_dist,
         hero_reach_opt: Some(req.hero_dist),
     };
-    let Some(ranges) = build_turn_ranges(req.hole, req.board, req.opp_dist, req.hero_dist, 12, 1)
+    let Some(ranges) =
+        build_turn_ranges(req.hole, req.board, req.opp_dist, req.hero_dist, 12, 12, 1)
     else {
         return Vec::new();
     };
@@ -437,6 +423,7 @@ pub(in crate::cfr::subgame) fn solve_turn_leaf_samples(
         compute_root_evs: false,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
+        icm_bf: 1.0,
     };
     if run_exact_cfr_driver(
         &mut nodes,

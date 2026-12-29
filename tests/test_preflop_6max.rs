@@ -428,6 +428,105 @@ fn test_preflop_6max_line_tracking_and_live_decision() {
         trace.guard_reasons
     );
 
+    /* 2b. ICM bubble pressure tightens marginal BB call vs UTG open while keeping AA aggressive. */
+    let mut folds_no_icm = 0usize;
+    let mut folds_icm = 0usize;
+    for i in 0..80 {
+        let mut r_no = SmallRng::seed_from_u64(55_000 + i);
+        let mut r_icm = SmallRng::seed_from_u64(55_000 + i);
+        let marginal_req = LiveDecisionRequest {
+            hole: [
+                card(Rank::Nine, Suit::Clubs),
+                card(Rank::Five, Suit::Diamonds),
+            ],
+            board: &[],
+            legal: &legal,
+            to_call: 130,
+            pot: 380,
+            subgame_search: false,
+            history: [RoundHistory::new(); 4],
+            my_player: 1,
+            contributions: [230, 100],
+            raises_this_round: 1,
+            active_opponents: 1,
+            table_players: 6,
+            big_blind: BIG_BLIND,
+            my_chips: STACK_SIZE - 100,
+            opp_chips: Some(STACK_SIZE - 230),
+            current_bet: 230,
+            my_bet: 100,
+            seat_position: Some(5),
+            preflop_6max: Some(&model),
+            preflop_6max_line: Some(tt_bb.pf_6max_line),
+            primary_opp_seat: Some(0),
+            ..Default::default()
+        };
+        let (a_no, _, _) =
+            decide_action_traced_with_rng(&marginal_req, &empty_strat, &tracker, None, &mut r_no);
+        let icm_req = LiveDecisionRequest {
+            icm_bubble_factor: Some(2.2),
+            ..marginal_req
+        };
+        let (a_icm, _, _) =
+            decide_action_traced_with_rng(&icm_req, &empty_strat, &tracker, None, &mut r_icm);
+        if a_no == "fold" {
+            folds_no_icm += 1;
+        }
+        if a_icm == "fold" {
+            folds_icm += 1;
+        }
+    }
+    assert!(
+        folds_icm >= folds_no_icm,
+        "ICM BF=2.2 must never loosen marginal 6-max preflop call/fold (no_icm={folds_no_icm}, icm={folds_icm})"
+    );
+    let aa_no_icm = LiveDecisionRequest {
+        hole: [card(Rank::Ace, Suit::Spades), card(Rank::Ace, Suit::Hearts)],
+        board: &[],
+        legal: &legal,
+        to_call: 130,
+        pot: 380,
+        subgame_search: false,
+        history: [RoundHistory::new(); 4],
+        my_player: 1,
+        contributions: [230, 100],
+        raises_this_round: 1,
+        active_opponents: 1,
+        table_players: 6,
+        big_blind: BIG_BLIND,
+        my_chips: STACK_SIZE - 100,
+        opp_chips: Some(STACK_SIZE - 230),
+        current_bet: 230,
+        my_bet: 100,
+        seat_position: Some(5),
+        preflop_6max: Some(&model),
+        preflop_6max_line: Some(tt_bb.pf_6max_line),
+        primary_opp_seat: Some(0),
+        ..Default::default()
+    };
+    let aa_icm = LiveDecisionRequest {
+        icm_bubble_factor: Some(2.5),
+        ..aa_no_icm
+    };
+    let (aa_act_no, _, _) = decide_action_traced_with_rng(
+        &aa_no_icm,
+        &empty_strat,
+        &tracker,
+        None,
+        &mut SmallRng::seed_from_u64(99),
+    );
+    let (aa_act_icm, _, _) = decide_action_traced_with_rng(
+        &aa_icm,
+        &empty_strat,
+        &tracker,
+        None,
+        &mut SmallRng::seed_from_u64(99),
+    );
+    assert_eq!(
+        aa_act_icm, aa_act_no,
+        "ICM bubble tightening must leave tier-1 AA action distribution unchanged"
+    );
+
     /* 3. Verify 2-way postflop SubgameSolver accepts preflop_prior_override cleanly. */
     let solver = SubgameSolver::new(300).with_threads(2).with_adaptive(false);
     let mut hist = [RoundHistory::new(); 4];

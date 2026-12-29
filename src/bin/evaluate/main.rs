@@ -304,6 +304,7 @@ fn run_holdem_evaluation(args: Args) {
             exploit_factor: args.exploit_factor,
             seed: args.seed.unwrap_or(2026),
             verbose: args.verbose,
+            disabled_guards,
         });
         return;
     }

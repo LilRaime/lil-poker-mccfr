@@ -328,6 +328,10 @@ fn cap_free_weak_or_mid_pair_bets(probs: &mut [f64], ctx: &GuardContext<'_>) -> 
         && !(ctx.profile.is_passive_station
             && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
             && !ctx.is_three_flush)
+        && !(ctx.from_subgame
+            && ctx.profile.is_known_maniac
+            && ctx.is_clean_board()
+            && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN)
         && ((ctx.round == ROUND_RIVER
             && ctx.pot >= danger_pair_pot_cap
             && (pb.as_u8() <= PostflopBucket::BOTTOM_PAIR_REDRAW || ctx.is_wet_or_paired_board()))
@@ -382,6 +386,7 @@ pub(in crate::cfr::opponent_model) fn apply_shared_turn_river_free_pot_control(
     } else if ctx.round == ROUND_TURN
         && pb.in_range(BUCKET_TOP_PAIR_MIN as u8, PostflopBucket::DRY_WEAK_TOP_PAIR)
         && !ctx.profile.is_passive_station
+        && !(ctx.from_subgame && ctx.profile.is_known_maniac && ctx.is_clean_board())
     {
         changed |= shift_where_to(
             probs,

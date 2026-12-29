@@ -620,4 +620,65 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
         "4-flush river baby flush facing small <=28.5% odds bet with 100% subgame call must preserve CALL (act={act_4fc}, reasons={:?})",
         tr_4fc.guard_reasons
     );
+
+    /* 23. Counterfeited top pair (b=39) on 3-flush river facing 0.9x pot non-all-in (32.1% odds,
+     * 100% subgame call) preserves CALL without PostBarrelFold. */
+    let ctp_3f = Spot::post("Ks 4d", "Kc Jc 2c 8s 2s")
+        .pot(1_973, 4_165)
+        .stacks(300, 5_768)
+        .subgame();
+    assert_eq!(ctp_3f.bucket, 39);
+    let (act_ctp, tr_ctp) = ctp_3f.once(&neutral, &call_100, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_ctp == CALL_CHECK && !tr_ctp.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river counterfeited top pair facing 0.9x pot non-all-in with 100% subgame call must preserve CALL (act={act_ctp}, reasons={:?})",
+        tr_ctp.guard_reasons
+    );
+
+    /* 24. High-conviction subgame folds (90-95%) facing large Turn/River bets vs maniac must NOT
+     * be inflated into calls by exploit_maniac or residual tail sampling. */
+    let fold_95 = probs6([0.95, 0.05, 0.0, 0.0, 0.0, 0.0]);
+    let river_fold_95_spot = Spot::post("Jd 4s", "3h Jc 3d 6h 8h")
+        .pot(3_110, 7_758)
+        .stacks(200, 3_110)
+        .opp(Some(0))
+        .subgame();
+    let (river_counts, _) = river_fold_95_spot.sample(&maniac, &fold_95, &LEGAL_FULL, 60, &mut rng);
+    assert_eq!(
+        river_counts[FOLD as usize], 60,
+        "River 95% subgame fold facing shove vs maniac must fold 60/60 (counts={river_counts:?})"
+    );
+
+    let fold_90 = probs6([0.90, 0.10, 0.0, 0.0, 0.0, 0.0]);
+    let turn_fold_90_spot = Spot::post("Jc Js", "4h Ac 4d Th")
+        .pot(4_134, 13_734)
+        .stacks(200, 6_266)
+        .opp(Some(0))
+        .subgame();
+    let (turn_counts, _) = turn_fold_90_spot.sample(&maniac, &fold_90, &LEGAL_FULL, 60, &mut rng);
+    assert_eq!(
+        turn_counts[FOLD as usize], 60,
+        "Turn 90% subgame fold facing large bet vs maniac must fold 60/60 (counts={turn_counts:?})"
+    );
+
+    /* 25. 3-flush paired river mid pair (b=34) facing 1x pot non-all-in (<15 BB, 33.3% odds) with
+     * near-100% subgame call preserves CALL; 5% raw fold at the same odds still folds. */
+    let three_flush_pot_mid = Spot::post("9h Qd", "4c 5h 5c Qh Kh")
+        .pot(1_260, 2_520)
+        .stacks(100, 8_740)
+        .subgame();
+    assert_eq!(three_flush_pot_mid.bucket, 34);
+    let (act_3fp, tr_3fp) = three_flush_pot_mid.once(&neutral, &call_99, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3fp == CALL_CHECK && !tr_3fp.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river mid pair facing 1x pot non-all-in with 99% subgame call must preserve CALL (act={act_3fp}, reasons={:?})",
+        tr_3fp.guard_reasons
+    );
+    let (act_3fp_fold, tr_3fp_fold) =
+        three_flush_pot_mid.once(&neutral, &call_95, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3fp_fold == FOLD && tr_3fp_fold.guard_reasons.contains(GuardId::PostBarrelFold),
+        "3-flush river mid pair facing 33.3% odds with 5% raw fold must still fold (act={act_3fp_fold}, reasons={:?})",
+        tr_3fp_fold.guard_reasons
+    );
 }

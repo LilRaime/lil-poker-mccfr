@@ -10,8 +10,8 @@
 mod eval;
 
 use super::exact_cfr::{
-    ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg, ExactTreeArena,
-    SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
+    AvgEvalCfg, ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+    ExactTreeArena, SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
     traverse_chance_branches, traverse_exact_decision,
 };
 use super::exact_common::{
@@ -35,9 +35,9 @@ use crate::{
 use eval::{collect_flop_street_posterior, eval_flop_exact_avg};
 use rayon::prelude::*;
 
-const MAX_STRATIFIED_TURNS_D2: usize = 8;
-const MAX_STRATIFIED_TURNS_D1: usize = 12;
-const RIVERS_PER_TURN: usize = 6;
+const MAX_STRATIFIED_TURNS_D2: usize = 10;
+const MAX_STRATIFIED_TURNS_D1: usize = 16;
+const RIVERS_PER_TURN: usize = 10;
 const FLOP_BOARD_CARDS: usize = 3;
 
 struct FlopRanges {
@@ -182,7 +182,7 @@ fn compute_flop_turn_branch(
         .map(|ob| representative_turn_base(ob, board_4, turn_card))
         .collect();
 
-    let (board_paired, board_flush_danger) = board_leaf_texture(&board_4);
+    let tex = board_leaf_texture(&board_4);
     (
         RunoutBranchMatrix {
             card: turn_card,
@@ -192,8 +192,9 @@ fn compute_flop_turn_branch(
             compat_mat,
             hero_base: t_hero_base,
             opp_base: t_opp_base,
-            board_paired,
-            board_flush_danger,
+            board_paired: tex.paired,
+            board_flush_danger: tex.flush_danger,
+            board_straight_danger: tex.straight_danger,
         },
         t_sums.w_sum,
     )
@@ -204,7 +205,7 @@ fn build_flop_ranges(
     board: &[Card],
     opp_dist: &OpponentReachDistribution,
     hero_dist: &OpponentReachDistribution,
-    effective_max_depth: u8,
+    max_turns: usize,
     max_buckets: usize,
     threads: usize,
 ) -> Option<FlopRanges> {
@@ -220,11 +221,6 @@ fn build_flop_ranges(
         .copied()
         .filter(|c| !hole.contains(c) && !board_3.contains(c))
         .collect();
-    let max_turns = if effective_max_depth >= 2 {
-        MAX_STRATIFIED_TURNS_D2
-    } else {
-        MAX_STRATIFIED_TURNS_D1
-    };
     let selected_turns = select_stratified_cards(&all_turns, &board_3, max_turns);
     if selected_turns.is_empty() {
         return None;
@@ -471,7 +467,7 @@ fn traverse_flop_cfr(
                 compat_mat,
                 h_len,
                 o_len,
-                cfg.is_hero_sweep,
+                cfg,
                 payoffs[cfg.player],
             );
             return;
@@ -558,12 +554,21 @@ pub(super) fn solve_exact_flop(
         eff_rem,
         count_active_combos(iter_ctx.reach_dist),
     );
+    let max_turns = if params.effective_max_depth >= 2 {
+        if eff_rem <= pot.saturating_mul(5) / 2 {
+            MAX_STRATIFIED_TURNS_D2
+        } else {
+            8
+        }
+    } else {
+        MAX_STRATIFIED_TURNS_D1
+    };
     let ranges = build_flop_ranges(
         *iter_ctx.hole,
         iter_ctx.board,
         iter_ctx.reach_dist,
         hero_dist,
-        params.effective_max_depth,
+        max_turns,
         max_buckets,
         params.threads,
     )?;
@@ -599,11 +604,12 @@ pub(super) fn solve_exact_flop(
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
         has_opp_lock,
-        use_safe_gadget: params.safe_gadget,
+        use_safe_gadget: params.safe_gadget && params.icm_bf <= 1.0 + 1e-9,
         num_iters: (params.effective_iterations / 12).clamp(64, 220),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
+        icm_bf: params.icm_bf,
     };
     let mut res = run_exact_cfr_driver(
         &mut nodes,
@@ -617,8 +623,11 @@ pub(super) fn solve_exact_flop(
                 &ranges,
                 child_idx,
                 &ranges.opp_reach_init,
-                iter_ctx.my_player,
-                has_opp_lock,
+                AvgEvalCfg {
+                    my_player: iter_ctx.my_player,
+                    has_opp_lock,
+                    icm_bf: params.icm_bf,
+                },
             )
         },
     )?;

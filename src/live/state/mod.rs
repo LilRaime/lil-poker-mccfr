@@ -1,13 +1,13 @@
 /*! Live Poker State Snapshot and Table/Round History Tracker */
+pub mod showdown;
 pub mod snapshot;
 pub mod table_tracker;
 
+pub use showdown::{process_showdown, process_showdown_multiway};
 pub use snapshot::{
     LiveSnapshot, derive_legal_actions, parse_live_state, parse_live_state_with_hint,
 };
-pub use table_tracker::{
-    LiveTableTracker, OppHandState, process_showdown, process_showdown_multiway,
-};
+pub use table_tracker::{LiveTableTracker, OppHandState};
 
 pub use super::round_tracker::LiveRoundTracker;
 

@@ -79,6 +79,7 @@ fn test_replay_ev_leak_analyzer_flags_postflop_mistake() {
             audit_ev_leaks: true,
             exploit_factor: 1.0,
             seed: 7,
+            ..Default::default()
         },
     );
     assert!(
@@ -97,6 +98,11 @@ fn test_replay_ev_leak_analyzer_flags_postflop_mistake() {
     );
     assert_eq!(summary.ev_leaks[0].logged_action, "fold");
     assert_ne!(summary.ev_leaks[0].best_action, "fold");
+    assert!(
+        summary.new_total_ev_loss_bb.is_finite() && summary.new_total_ev_loss_bb >= 0.0,
+        "new_total_ev_loss_bb must be recorded cleanly, got {}",
+        summary.new_total_ev_loss_bb
+    );
 }
 
 #[test]
@@ -124,6 +130,7 @@ fn test_replay_normalizes_uncallable_shove_and_records_src_dec() {
             audit_ev_leaks: true,
             exploit_factor: 0.0,
             seed: 42,
+            ..Default::default()
         },
     );
     let max_ev_loss = summary

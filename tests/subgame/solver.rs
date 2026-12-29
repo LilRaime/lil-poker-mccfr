@@ -4,13 +4,17 @@ use super::{
 };
 use lil_poker_mccfr::{
     cfr::{
-        OppStreetProfile, OpponentReachDistribution, ReachRequest, SubgameContext, SubgameSolver,
-        fallback::get_postflop_fallback_by_bucket,
+        OppStreetProfile, OpponentReachDistribution, ReachRequest, SubgameContext, SubgameRequest,
+        SubgameSolver, fallback::get_postflop_fallback_by_bucket,
     },
-    game::config::{
-        ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
-        RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, SMALL_BLIND, SUBGAME_BET_PRESSURE,
-        SUBGAME_FLOP_TRIGGER_BB, SUBGAME_FLOP_TRIGGER_POT, SUBGAME_POT_LG,
+    game::{
+        config::{
+            ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
+            RAISE_OVERBET, RAISE_POT, RAISE_THIRD_POT, ROUND_RIVER, SMALL_BLIND,
+            SUBGAME_BET_PRESSURE, SUBGAME_FLOP_TRIGGER_BB, SUBGAME_FLOP_TRIGGER_POT,
+            SUBGAME_POT_LG,
+        },
+        holdem::RoundHistory,
     },
 };
 
@@ -683,5 +687,53 @@ fn test_subgame_mt_bit_identical_safe_gadget_and_posterior_carryover() {
         r_rep.root_regret_bb < 1.0,
         "Continual River root regret must be < 1.0 BB, got {:.3}",
         r_rep.root_regret_bb
+    );
+}
+
+#[test]
+fn test_subgame_river_icm_bubble_factor_tightens_calls() {
+    let solver = SubgameSolver::new(1000)
+        .with_threads(1)
+        .with_stack_size(6_000);
+    let hist = [
+        RoundHistory::from_slice(&[RAISE_MIN, CALL_CHECK]),
+        RoundHistory::from_slice(&[CALL_CHECK, CALL_CHECK]),
+        RoundHistory::from_slice(&[CALL_CHECK, CALL_CHECK]),
+        RoundHistory::from_slice(&[RAISE_POT]),
+    ];
+    let b = board("Ah Td 4c 2s 7d");
+    let base_req = SubgameRequest {
+        hole: hole("Ts 9s"),
+        board: &b,
+        round: ROUND_RIVER,
+        my_player: 1,
+        contributions: [2_600, 1_000],
+        raises_this_round: 1,
+        ..Default::default()
+    };
+    let req_bf1 = SubgameRequest {
+        icm_bubble_factor: Some(1.0),
+        ..base_req.clone()
+    };
+    let req_icm = SubgameRequest {
+        icm_bubble_factor: Some(2.2),
+        ..base_req.clone()
+    };
+
+    let p_none = solver.solve_arr(&base_req, &hist, None);
+    let p_bf1 = solver.solve_arr(&req_bf1, &hist, None);
+    let p_icm = solver.solve_arr(&req_icm, &hist, None);
+
+    assert_valid_probs(&p_none, 1e-6, "HU river no ICM");
+    assert_valid_probs(&p_icm, 1e-6, "HU river ICM 2.2");
+    assert_eq!(
+        p_none, p_bf1,
+        "icm_bubble_factor=1.0 must match None bit-identically"
+    );
+    assert!(
+        p_icm[FOLD as usize] > p_none[FOLD as usize] + 0.05,
+        "ICM BF=2.2 must fold marginal river bluff-catcher strictly more (none={:.3}, icm={:.3})",
+        p_none[FOLD as usize],
+        p_icm[FOLD as usize]
     );
 }

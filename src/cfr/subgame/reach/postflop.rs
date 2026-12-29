@@ -148,6 +148,7 @@ struct StreetBlendCfg<'a> {
     summary: FastBoardSummary,
     is_pure_air: bool,
     opp_raised_street: bool,
+    discrete_sizing: u8,
     ctx: &'a ReachContext,
 }
 
@@ -196,8 +197,20 @@ fn blend_bp_likelihood(
         };
         w
     };
-    if cfg.opp_raised_street && cfg.is_pure_air && (cfg.ctx.bluff_mult - 1.0).abs() > 0.05 {
-        bp_w = (bp_w * cfg.ctx.bluff_mult.sqrt().clamp(0.55, 2.0)).clamp(0.02, 1.0);
+    if cfg.opp_raised_street && cfg.is_pure_air {
+        if (cfg.ctx.bluff_mult - 1.0).abs() > 0.05 {
+            bp_w *= cfg.ctx.bluff_mult.sqrt().clamp(0.55, 2.0);
+        }
+        if cfg.discrete_sizing >= RAISE_HALF_POT {
+            match cfg.ctx.overbet_value_rate {
+                Some(vr) if vr >= 0.75 => bp_w *= 0.55,
+                Some(vr) if vr <= 0.35 => bp_w *= 1.40,
+                _ => {}
+            }
+        } else if cfg.ctx.small_bet_bluff_rate.is_some_and(|br| br >= 0.45) {
+            bp_w *= 1.35;
+        }
+        bp_w = bp_w.clamp(0.02, 1.0);
     }
     let has_strong_read_deviation = (cfg.ctx.bluff_mult - 1.0).abs() > 0.50
         || cfg.ctx.overbet_value_rate.is_some()
@@ -297,6 +310,7 @@ pub(super) fn flop_likelihood(
             summary: flop_summary,
             is_pure_air: f_cat == 0 && !fd && !sd,
             opp_raised_street: ctx.opp_raised_flop,
+            discrete_sizing: ctx.max_opp_raise_flop,
             ctx,
         },
     )
@@ -384,6 +398,7 @@ pub(super) fn turn_likelihood(
             summary: turn_summary,
             is_pure_air: t_cat == 0 && !fd && !sd,
             opp_raised_street: ctx.opp_raised_turn,
+            discrete_sizing: ctx.max_opp_raise_turn,
             ctx,
         },
     )
@@ -401,7 +416,7 @@ pub(super) fn river_likelihood(
     if round < ROUND_RIVER || board.len() < 5 {
         return 1.0;
     }
-    if !ctx.opp_raised_river && (!ctx.has_river_actions || bp_table.is_none()) {
+    if !ctx.opp_raised_river && !ctx.has_river_actions {
         return 1.0;
     }
     let river_board = &board[..5];
@@ -445,6 +460,7 @@ pub(super) fn river_likelihood(
             summary: river_summary,
             is_pure_air: r_cat == 0,
             opp_raised_street: ctx.opp_raised_river,
+            discrete_sizing: ctx.max_opp_raise_river,
             ctx,
         },
     )

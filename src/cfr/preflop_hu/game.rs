@@ -194,8 +194,8 @@ fn legal_actions_for_state(
     }
 
     let allow_allin = stack_bb <= 25
-        || st.raises >= 2
-        || rem_after_call <= pot_after_call * 4
+        || st.raises >= 3
+        || rem_after_call <= pot_after_call * 2
         || collapsed_to_stack;
     if allow_allin {
         actions[n] = PFHU_ALL_IN;

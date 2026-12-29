@@ -7,7 +7,7 @@ use super::tracker::OpponentTracker;
 use crate::game::{
     config::{
         ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_MIN, ROUND_FLOP,
-        ROUND_PREFLOP,
+        ROUND_PREFLOP, ROUND_TURN,
     },
     holdem::{Card, RoundHistory},
 };
@@ -353,7 +353,14 @@ impl OpponentTracker {
         let deep_allin_purify = res.eff_my_chips > res.bb * 35
             && req.to_call < res.eff_my_chips
             && req.pot * 3 < res.eff_my_chips;
-        let mut chosen = purify_and_sample(probs, legal_slice, deep_allin_purify, rng);
+        let heavy_turn_river_fold_purify = req.round >= ROUND_TURN && req.to_call >= res.bb * 10;
+        let mut chosen = purify_and_sample(
+            probs,
+            legal_slice,
+            deep_allin_purify,
+            heavy_turn_river_fold_purify,
+            rng,
+        );
         let sampled_before_post = chosen;
         if req.my_player.is_some() || req.history.is_some() {
             self.apply_post_selection_guards(
@@ -445,6 +452,7 @@ fn purify_and_sample<R: Rng>(
     probs: &mut [f64],
     legal_actions: &[u8],
     deep_allin_purify: bool,
+    heavy_turn_river_fold_purify: bool,
     rng: &mut R,
 ) -> u8 {
     /* Pre-clamp normalization & deep all-in noise trim */
@@ -479,6 +487,15 @@ fn purify_and_sample<R: Rng>(
             p_raise += p;
             if p >= 0.025 {
                 has_big_raise = true;
+            }
+        }
+    }
+
+    if heavy_turn_river_fold_purify && p_fold >= 0.88 && p_call <= 0.10 && p_raise < 0.05 {
+        p_call = 0.0;
+        for (i, p) in probs.iter_mut().enumerate() {
+            if legal_actions[i] == CALL_CHECK {
+                *p = 0.0;
             }
         }
     }

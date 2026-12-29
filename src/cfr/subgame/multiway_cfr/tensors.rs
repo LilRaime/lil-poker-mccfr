@@ -3,7 +3,9 @@
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-use super::super::exact_common::{RangeBucket, board_leaf_texture, select_stratified_cards};
+use super::super::exact_common::{
+    BoardLeafTexture, RangeBucket, board_leaf_texture, select_stratified_cards,
+};
 use super::super::leaf_net::{LeafFeatureInputs, build_leaf_features};
 use super::super::leaf_net_weights::DEFAULT_LEAF_NET;
 use super::super::multiway::card_bit;
@@ -12,9 +14,9 @@ use crate::game::{
     holdem::{ALL_52_CARDS, Card, evaluate_7cards},
 };
 
-pub(super) const MAX_3WAY_BUCKETS: usize = 8;
+pub(super) const MAX_3WAY_BUCKETS: usize = 10;
 pub(super) const MAX_3WAY_REPS: usize = 3;
-pub(super) const MAX_RUNOUTS: usize = 10;
+pub(super) const MAX_RUNOUTS: usize = 14;
 
 #[derive(Clone, Copy)]
 pub(super) struct RepCombo {
@@ -219,8 +221,7 @@ fn build_pairwise_cont(
     s_hi_seat: &SeatRange,
     spr_f: f32,
     is_river_leaf: bool,
-    board_paired: bool,
-    board_flush_danger: f32,
+    tex: BoardLeafTexture,
 ) -> (Vec<f32>, Vec<f32>) {
     let n = eq2.len();
     let mut eq2_cont = vec![0.5f32; n];
@@ -239,8 +240,9 @@ fn build_pairwise_cont(
                 b1_base: b_lo,
                 spr: spr_f,
                 is_river_leaf,
-                board_paired,
-                board_flush_danger,
+                board_paired: tex.paired,
+                board_flush_danger: tex.flush_danger,
+                board_straight_danger: tex.straight_danger,
             });
             let delta = DEFAULT_LEAF_NET.predict_delta_norm(&feats);
             let shift_hi = (delta * swing_ratio * 0.55).clamp(-0.18, 0.18);
@@ -447,34 +449,13 @@ pub(super) fn build_equity_tensors(
         if round < ROUND_RIVER && spr > 0.05 && DEFAULT_LEAF_NET.enabled {
             let spr_f = spr as f32;
             let is_river_leaf = round == ROUND_TURN;
-            let (board_paired, board_flush_danger) = board_leaf_texture(board);
-            let (c01, s01) = build_pairwise_cont(
-                &eq2_01,
-                &seats[0],
-                &seats[1],
-                spr_f,
-                is_river_leaf,
-                board_paired,
-                board_flush_danger,
-            );
-            let (c02, s02) = build_pairwise_cont(
-                &eq2_02,
-                &seats[0],
-                &seats[2],
-                spr_f,
-                is_river_leaf,
-                board_paired,
-                board_flush_danger,
-            );
-            let (c12, s12) = build_pairwise_cont(
-                &eq2_12,
-                &seats[1],
-                &seats[2],
-                spr_f,
-                is_river_leaf,
-                board_paired,
-                board_flush_danger,
-            );
+            let tex = board_leaf_texture(board);
+            let (c01, s01) =
+                build_pairwise_cont(&eq2_01, &seats[0], &seats[1], spr_f, is_river_leaf, tex);
+            let (c02, s02) =
+                build_pairwise_cont(&eq2_02, &seats[0], &seats[2], spr_f, is_river_leaf, tex);
+            let (c12, s12) =
+                build_pairwise_cont(&eq2_12, &seats[1], &seats[2], spr_f, is_river_leaf, tex);
             let mut e3c = vec![[1.0f32 / 3.0; 3]; b0 * b1 * b2];
             for i0 in 0..b0 {
                 for i1 in 0..b1 {

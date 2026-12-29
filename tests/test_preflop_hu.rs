@@ -86,6 +86,37 @@ fn test_preflop_hu_tree_invariants_and_line_mapping() {
     assert_eq!(line.get(1), Some(PFHU_CALL));
     assert_eq!(line.raise_level(), 1);
     assert_eq!(line.last_raiser_index(), Some(0));
+
+    /* Deep stacks (55 / 100 BB) must disallow 4-bet all-in jams while keeping 5-bet+ jams */
+    for deep_stack in [55u16, 100] {
+        let tree = build_preflop_hu_tree(deep_stack);
+        let mut facing_3bet = PreflopHuLine::new();
+        facing_3bet.push(PFHU_RAISE_SMALL);
+        facing_3bet.push(PFHU_RAISE_LARGE);
+        let node_3b = tree
+            .nodes
+            .iter()
+            .find(|n| n.line == facing_3bet)
+            .expect("deep facing 3-bet node");
+        let acts_3b = &node_3b.actions[..usize::from(node_3b.num_actions)];
+        assert!(
+            !acts_3b.contains(&PFHU_ALL_IN),
+            "Deep {deep_stack} BB facing 3-bet node must not allow 4-bet open-jam: {acts_3b:?}"
+        );
+
+        let mut facing_4bet = facing_3bet;
+        facing_4bet.push(PFHU_RAISE_SMALL);
+        let node_4b = tree
+            .nodes
+            .iter()
+            .find(|n| n.line == facing_4bet)
+            .expect("deep facing 4-bet node");
+        let acts_4b = &node_4b.actions[..usize::from(node_4b.num_actions)];
+        assert!(
+            acts_4b.contains(&PFHU_ALL_IN),
+            "Deep {deep_stack} BB facing 4-bet (5-bet node) must allow all-in: {acts_4b:?}"
+        );
+    }
 }
 
 #[test]

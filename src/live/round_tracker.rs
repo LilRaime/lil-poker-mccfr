@@ -1,5 +1,7 @@
 /*! Live Round and Opponent Action Tracker */
-use super::protocol::{ActionTranslationBlend, pseudo_harmonic_action_weights_for_round};
+use super::protocol::{
+    ActionTranslationBlend, classify_preflop_raise_total, pseudo_harmonic_action_weights_for_round,
+};
 use super::state::{LiveSnapshot, board_len_to_round_idx};
 use crate::{
     cfr::OpponentTracker,
@@ -8,9 +10,7 @@ use crate::{
             ALLIN_GUARD_BB_MULT, BIG_BLIND, NUM_ROUNDS, ROUND_PREFLOP, ROUND_TURN, SMALL_BLIND,
             STACK_SIZE,
         },
-        holdem::{
-            ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT, RoundHistory,
-        },
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, RoundHistory},
     },
 };
 
@@ -36,19 +36,6 @@ fn translate_live_bet(
         b.high_action
     };
     (act, blend_opt)
-}
-
-#[inline]
-fn classify_preflop_open_total(total_bet: i32, bb: i32) -> Option<u8> {
-    if total_bet * 8 <= bb * 21 {
-        Some(RAISE_MIN)
-    } else if total_bet * 4 <= bb * 13 {
-        Some(RAISE_THIRD_POT)
-    } else if total_bet * 2 <= bb * 9 {
-        Some(RAISE_HALF_POT)
-    } else {
-        None
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -87,29 +74,14 @@ impl LiveRoundTracker {
                 .iter()
                 .filter(|&&a| a >= RAISE_MIN)
                 .count();
-            let opp = self.last_opp_bet;
-            if prior_raises == 0
-                && let Some(open_act) = classify_preflop_open_total(amount, bb)
-            {
-                return open_act;
-            }
-            if prior_raises == 1 && opp > 0 {
-                return if amount * 4 <= opp * 13 {
-                    RAISE_MIN
-                } else if amount * 20 <= opp * 77 {
-                    RAISE_THIRD_POT
-                } else {
-                    RAISE_HALF_POT
-                };
-            }
-            if prior_raises >= 2 && opp > 0 {
-                return if amount * 4 <= opp * 9 {
-                    RAISE_MIN
-                } else if amount * 5 <= opp * 13 {
-                    RAISE_THIRD_POT
-                } else {
-                    RAISE_HALF_POT
-                };
+            if let Some(pf_act) = classify_preflop_raise_total(
+                amount,
+                self.last_opp_bet,
+                prior_raises,
+                bb,
+                allin_thresh,
+            ) {
+                return pf_act;
             }
         }
         let round_num = (self.current_round_idx + 1) as u8;
@@ -279,18 +251,19 @@ impl LiveRoundTracker {
             let blinds_pot = bb + snapshot.small_blind.max(1);
             if snapshot.current_bet > bb {
                 let opp_bet_amt = snapshot.opp_bet.max(snapshot.current_bet);
-                let (raise_act, blend_opt) =
-                    if let Some(open_act) = classify_preflop_open_total(opp_bet_amt, bb) {
-                        (open_act, None)
-                    } else {
-                        translate_live_bet(
-                            opp_bet_amt,
-                            snapshot.pot,
-                            eff_allin_thresh,
-                            ROUND_PREFLOP,
-                            None,
-                        )
-                    };
+                let (raise_act, blend_opt) = if let Some(open_act) =
+                    classify_preflop_raise_total(opp_bet_amt, 0, 0, bb, eff_allin_thresh)
+                {
+                    (open_act, None)
+                } else {
+                    translate_live_bet(
+                        opp_bet_amt,
+                        snapshot.pot,
+                        eff_allin_thresh,
+                        ROUND_PREFLOP,
+                        None,
+                    )
+                };
                 self.active_bet_blend = blend_opt;
                 hist.push(raise_act);
             } else if snapshot.pot > blinds_pot + snapshot.small_blind / 2 && !snapshot.my_is_sb {
@@ -311,18 +284,19 @@ impl LiveRoundTracker {
                     tr.record_preflop_positional(true, true, false);
                 }
             } else {
-                let (raise_act, blend_opt) =
-                    if let Some(open_act) = classify_preflop_open_total(snapshot.opp_bet, bb) {
-                        (open_act, None)
-                    } else {
-                        translate_live_bet(
-                            snapshot.opp_bet,
-                            snapshot.pot,
-                            eff_allin_thresh,
-                            ROUND_PREFLOP,
-                            None,
-                        )
-                    };
+                let (raise_act, blend_opt) = if let Some(open_act) =
+                    classify_preflop_raise_total(snapshot.opp_bet, 0, 0, bb, eff_allin_thresh)
+                {
+                    (open_act, None)
+                } else {
+                    translate_live_bet(
+                        snapshot.opp_bet,
+                        snapshot.pot,
+                        eff_allin_thresh,
+                        ROUND_PREFLOP,
+                        None,
+                    )
+                };
                 self.active_bet_blend = blend_opt;
                 hist.push(raise_act);
                 if let Some(tr) = tracker {
@@ -414,13 +388,30 @@ impl LiveRoundTracker {
         };
         let callable_opp_diff = (callable_opp_bet - self.last_opp_bet).max(snapshot.to_call);
         let pre_bet_pot = (snapshot.pot - callable_opp_diff).max(bb);
-        let (raise_act, blend_opt) = translate_live_bet(
-            opp_diff,
-            pre_bet_pot,
-            eff_allin_thresh,
-            (round_idx + 1) as u8,
-            (round_idx >= 1).then_some(bb),
-        );
+        let (raise_act, blend_opt) = if round_idx == 0 {
+            let prior_raises = hist.iter().filter(|&&a| a >= RAISE_MIN).count();
+            let total_bet = snapshot.opp_bet.max(snapshot.current_bet);
+            let prior_bet = snapshot.my_bet.max(self.last_opp_bet);
+            if let Some(pf_act) = classify_preflop_raise_total(
+                total_bet,
+                prior_bet,
+                prior_raises,
+                bb,
+                eff_allin_thresh,
+            ) {
+                (pf_act, None)
+            } else {
+                translate_live_bet(opp_diff, pre_bet_pot, eff_allin_thresh, ROUND_PREFLOP, None)
+            }
+        } else {
+            translate_live_bet(
+                opp_diff,
+                pre_bet_pot,
+                eff_allin_thresh,
+                (round_idx + 1) as u8,
+                Some(bb),
+            )
+        };
         self.active_bet_blend = blend_opt;
         hist.push(raise_act);
         let facing_cbet = round_idx == 1 && bot_bet_this_round;

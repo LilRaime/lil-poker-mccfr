@@ -1,3 +1,5 @@
+/*! Per-Seat 6-Max Live Table State Tracking and Preflop Line Builder */
+
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -5,131 +7,16 @@ use serde_json::Value;
 use super::{
     board_len_to_round_idx, extract_blind_flags, extract_player_bet, extract_player_chips,
     extract_player_id, extract_player_profile_key, is_player_eliminated, is_player_folded,
-    parse_cards_array, resolve_blinds, snapshot::resolve_all_seat_positions,
+    resolve_blinds, snapshot::resolve_all_seat_positions,
 };
 use crate::{
     cfr::{OpponentTracker, PF6_ALL_IN, PF6_CALL, PF6_RAISE, Preflop6MaxLine},
     game::{
         config::{ALLIN_GUARD_BB_MULT, BIG_BLIND, SMALL_BLIND},
-        holdem::{
-            ALL_IN, CALL_CHECK, Card, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT,
-            RoundHistory,
-        },
+        holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
     },
     live::parse_json_i32,
 };
-
-fn visit_showdown_opponents(
-    state: &Value,
-    player_id: &str,
-    river_history: &RoundHistory,
-    last_opp_bet: i32,
-    mut on_opp: impl FnMut(&Value, &str, [Card; 2], bool, bool, i32, i32),
-) {
-    let Some(players) = state.get("players").and_then(|v| v.as_array()) else {
-        return;
-    };
-    let b_cards = parse_cards_array(state.get("board"));
-    if b_cards.len() < 3 {
-        return;
-    }
-    let is_hu = players.len() <= 2;
-    let hu_opp_raised_river =
-        last_opp_bet > 0 || (river_history.len() == 1 && river_history[0] >= RAISE_MIN);
-    let pot_showdown = parse_json_i32(state.get("pot"));
-
-    for p in players {
-        let p_id = extract_player_id(p);
-        if p_id.eq_ignore_ascii_case(player_id) {
-            continue;
-        }
-        let opp_hole = parse_cards_array(p.get("hole"));
-        if opp_hole.len() != 2 {
-            continue;
-        }
-        let hole = [opp_hole[0], opp_hole[1]];
-        on_opp(
-            p,
-            p_id,
-            hole,
-            is_hu,
-            hu_opp_raised_river,
-            last_opp_bet,
-            pot_showdown,
-        );
-    }
-    let _ = &b_cards;
-}
-
-/** Process showdown event: inspect each opponent's cards and record into their own `OpponentTracker` */
-pub fn process_showdown_multiway(
-    state: &Value,
-    player_id: &str,
-    trackers: &mut HashMap<String, OpponentTracker>,
-    fallback_opp_name: &str,
-    river_history: &RoundHistory,
-    last_opp_bet: i32,
-) {
-    let b_cards = parse_cards_array(state.get("board"));
-    visit_showdown_opponents(
-        state,
-        player_id,
-        river_history,
-        last_opp_bet,
-        |p, p_id, hole, is_hu, hu_opp_raised_river, last_bet, pot_showdown| {
-            let fallback_id = if !p_id.is_empty() {
-                p_id
-            } else {
-                fallback_opp_name
-            };
-            let p_name = extract_player_profile_key(p, fallback_id);
-            if !p_name.is_empty() {
-                let p_bet = extract_player_bet(p);
-                let (p_raised_river, p_last_bet) = if is_hu {
-                    (hu_opp_raised_river, last_bet.max(p_bet))
-                } else {
-                    (p_bet > 0, p_bet)
-                };
-                trackers
-                    .entry(p_name.to_string())
-                    .or_default()
-                    .record_showdown_hand_detailed(
-                        hole,
-                        &b_cards,
-                        p_raised_river,
-                        p_last_bet,
-                        pot_showdown,
-                    );
-            }
-        },
-    );
-}
-
-/** Process showdown event: inspect opponent cards and record to `OpponentTracker` */
-pub fn process_showdown(
-    state: &Value,
-    player_id: &str,
-    tracker: &mut OpponentTracker,
-    river_history: &RoundHistory,
-    last_opp_bet: i32,
-) {
-    let b_cards = parse_cards_array(state.get("board"));
-    visit_showdown_opponents(
-        state,
-        player_id,
-        river_history,
-        last_opp_bet,
-        |_, _, hole, _, hu_opp_raised_river, last_bet, pot_showdown| {
-            tracker.record_showdown_hand_detailed(
-                hole,
-                &b_cards,
-                hu_opp_raised_river,
-                last_bet,
-                pot_showdown,
-            );
-        },
-    );
-}
 
 /** In-place per-opponent multiway & 6-max hand state tracking */
 #[derive(Debug, Clone, Default)]
