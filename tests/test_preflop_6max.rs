@@ -22,8 +22,7 @@ use lil_poker_mccfr::{
     },
     live::{LiveDecisionRequest, LiveTableTracker, decide_action_traced_with_rng},
 };
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use serde_json::json;
 
 fn hand_idx(name: &str) -> usize {

@@ -1,7 +1,9 @@
 /*! Subgame Root Initialization, Blueprint Priors, and Safe Resolving Blending */
 
-use super::reach::{OpponentReachDistribution, ReachRequest};
-use super::solver::{SubgameContext, SubgameIterContext, SubgameRequest};
+use super::{
+    reach::{OpponentReachDistribution, ReachRequest},
+    solver::{SubgameContext, SubgameIterContext, SubgameRequest},
+};
 use crate::{
     cfr::{
         InfosetNode, StrategySource,
@@ -12,7 +14,8 @@ use crate::{
     },
     game::{
         config::{
-            ALL_IN, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP, ROUND_RIVER,
+            ALL_IN, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, NUM_ROUNDS, RAISE_MIN, ROUND_FLOP,
+            ROUND_RIVER,
         },
         holdem::{ALL_52_CARDS, Card, RoundHistory, fill_legal_actions_buf},
     },
@@ -102,16 +105,33 @@ fn apply_safe_resolving(
     /* Safe Resolving (Burch et al. 2014): blend solved policy with robust GTO fallback bounds */
     let current_bucket = postflop_equity_bucket(iter_ctx.hole, iter_ctx.board);
     let round = iter_ctx.round;
+    let mut fb = *fallback;
     let is_air_or_board_pair = current_bucket < BUCKET_STRONG_DRAW_MIN
         || current_bucket == BUCKET_WEAK_PAIR_MIN
         || current_bucket == PostflopBucket::THREE_FLUSH_BOTTOM_PAIR as usize;
     if is_air_or_board_pair {
         solved[ALL_IN as usize] = 0.0;
+        fb[ALL_IN as usize] = 0.0;
         if to_call > 0
             && (current_bucket < BUCKET_STRONG_DRAW_MIN || current_bucket == BUCKET_WEAK_PAIR_MIN)
         {
             for r_act in RAISE_MIN..=ALL_IN {
                 solved[r_act as usize] = 0.0;
+                fb[r_act as usize] = 0.0;
+            }
+        }
+        let s_sum: f64 = legal.iter().map(|&a| solved[a as usize].max(0.0)).sum();
+        if s_sum > 1e-9 {
+            let inv = 1.0 / s_sum;
+            for &a in legal {
+                solved[a as usize] = solved[a as usize].max(0.0) * inv;
+            }
+        }
+        let f_sum: f64 = legal.iter().map(|&a| fb[a as usize].max(0.0)).sum();
+        if f_sum > 1e-9 {
+            let inv = 1.0 / f_sum;
+            for &a in legal {
+                fb[a as usize] = fb[a as usize].max(0.0) * inv;
             }
         }
     }
@@ -120,7 +140,7 @@ fn apply_safe_resolving(
             if is_air_or_board_pair {
                 if to_call == 0 {
                     (0.85, 0.15)
-                } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
+                } else if solved[FOLD as usize] >= fb[FOLD as usize] {
                     (0.96, 0.04)
                 } else {
                     (0.75, 0.25)
@@ -131,7 +151,7 @@ fn apply_safe_resolving(
         } else if is_air_or_board_pair {
             if to_call == 0 {
                 (0.75, 0.25)
-            } else if solved[FOLD as usize] >= fallback[FOLD as usize] {
+            } else if solved[FOLD as usize] >= fb[FOLD as usize] {
                 (0.92, 0.08)
             } else {
                 (0.70, 0.30)
@@ -154,7 +174,7 @@ fn apply_safe_resolving(
     let mut sum = 0.0f64;
     for &a in legal {
         let idx = a as usize;
-        let val = (solved_w * solved[idx] + fb_w * fallback[idx]).max(0.0);
+        let val = (solved_w * solved[idx] + fb_w * fb[idx]).max(0.0);
         resolved[idx] = val;
         sum += val;
     }
@@ -163,6 +183,12 @@ fn apply_safe_resolving(
         for &a in legal {
             resolved[a as usize] *= inv;
         }
+    } else if to_call > 0 && legal.contains(&FOLD) {
+        resolved[FOLD as usize] = 1.0;
+    } else if legal.contains(&CALL_CHECK) {
+        resolved[CALL_CHECK as usize] = 1.0;
+    } else if let Some(&first) = legal.first() {
+        resolved[first as usize] = 1.0;
     }
     resolved
 }
@@ -234,7 +260,6 @@ pub(super) fn build_reach_ranges<H, S>(
     req: &SubgameRequest<'_>,
     history: &H,
     strategy_source: Option<&S>,
-    remaining_deck: &[Card],
     board_only_deck: &[Card],
     ctx: &SubgameContext,
     eff_stack_bb: i32,
@@ -250,7 +275,7 @@ where
     let facing_bet_pot_ratio = (to_call > 0).then_some(to_call as f64 / pre_pot as f64);
 
     let opp_req = ReachRequest {
-        remaining_deck,
+        remaining_deck: board_only_deck,
         board: req.board,
         round: req.round,
         target_player: Some(opp),

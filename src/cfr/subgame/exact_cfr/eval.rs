@@ -1,15 +1,13 @@
 /*! Read-Only Average-Strategy EV, Opponent CFV, and Pairwise Payoff Evaluation */
 
-use super::super::exact_common::normalize_avg_dense;
-use super::super::traversal::apply_opponent_node_lock_weights;
 use super::{ExactDecisionData, ExactTreeArena, MAX_EXACT_BUCKETS, apply_icm_payoff};
-use crate::game::config::HOLDEM_NUM_ACTIONS;
+use crate::{cfr::subgame::exact_common::normalize_avg_dense, game::config::HOLDEM_NUM_ACTIONS};
 
 /** Evaluation parameters shared across exact River/Turn/Flop average-EV walks. */
 #[derive(Clone, Copy)]
 pub(in crate::cfr::subgame) struct AvgEvalCfg {
     pub my_player: usize,
-    pub has_opp_lock: bool,
+    pub rnr_p: f64,
     pub icm_bf: f64,
 }
 
@@ -53,13 +51,13 @@ pub(in crate::cfr::subgame) fn eval_showdown_avg(
 pub(in crate::cfr::subgame) fn eval_exact_decision_avg(
     data: &ExactDecisionData,
     arena: &ExactTreeArena,
-    opp_bases: &[u8],
-    opp_reach: &[f64],
+    opp_free: &[f64],
+    opp_fix: &[f64],
     my_player: usize,
-    has_opp_lock: bool,
-    mut eval_child: impl FnMut(usize, &[f64]) -> f64,
+    rnr_p: f64,
+    mut eval_child: impl FnMut(usize, &[f64], &[f64]) -> f64,
 ) -> f64 {
-    let o_len = opp_reach.len();
+    let o_len = opp_free.len();
     let legal_len = data.legal_len;
     let act_slice = &data.legal[..legal_len];
     if data.player == my_player {
@@ -73,45 +71,43 @@ pub(in crate::cfr::subgame) fn eval_exact_decision_avg(
         for &a in act_slice {
             let ai = a as usize;
             if st[ai] > 1e-12 {
-                ev += st[ai] * eval_child(data.children[ai], opp_reach);
+                ev += st[ai] * eval_child(data.children[ai], opp_free, opp_fix);
             }
         }
         ev
     } else {
-        let mut next_opp = [0.0f64; MAX_EXACT_BUCKETS];
+        let mut next_free = [0.0f64; MAX_EXACT_BUCKETS];
+        let mut next_fix = [0.0f64; MAX_EXACT_BUCKETS];
         let mut opp_strats = [[0.0f64; HOLDEM_NUM_ACTIONS]; MAX_EXACT_BUCKETS];
-        let apply_lock = has_opp_lock && data.lock_offset != usize::MAX;
-        for o in 0..o_len {
+        let use_fix = rnr_p > 1e-6 && data.fix_offset != usize::MAX;
+        for (o, slot) in opp_strats.iter_mut().enumerate().take(o_len) {
             let base = data.data_offset + o * legal_len;
-            let mut st = normalize_avg_dense(
+            *slot = normalize_avg_dense(
                 &arena.strat_sums[base..base + legal_len],
                 &arena.regrets[base..base + legal_len],
                 act_slice,
             );
-            if apply_lock {
-                let (fold_m, raise_m) = arena.opp_locks[data.lock_offset + o];
-                apply_opponent_node_lock_weights(
-                    &mut st,
-                    data.facing_bet,
-                    Some(opp_bases[o] as usize),
-                    fold_m,
-                    raise_m,
-                    act_slice,
-                );
-            }
-            opp_strats[o] = st;
         }
         let mut total_ev = 0.0f64;
-        for &a in act_slice {
+        for (k, &a) in act_slice.iter().enumerate() {
             let ai = a as usize;
             let mut sum_w = 0.0f64;
             for o in 0..o_len {
-                let w = opp_reach[o] * opp_strats[o][ai];
-                next_opp[o] = w;
-                sum_w += w;
+                let wf = opp_free[o] * opp_strats[o][ai];
+                next_free[o] = wf;
+                sum_w += wf;
+            }
+            if use_fix {
+                for o in 0..o_len {
+                    let fp = arena.opp_fixed_strats[data.fix_offset + o * legal_len + k];
+                    let wx = opp_fix[o] * fp;
+                    next_fix[o] = wx;
+                    sum_w += wx;
+                }
             }
             if sum_w > 1e-15 {
-                total_ev += eval_child(data.children[ai], &next_opp[..o_len]);
+                let fix_slice = if use_fix { &next_fix[..o_len] } else { &[] };
+                total_ev += eval_child(data.children[ai], &next_free[..o_len], fix_slice);
             }
         }
         total_ev
@@ -197,10 +193,9 @@ pub(in crate::cfr::subgame) fn eval_turn_leaf_opp_cfv(
 /** Read-only context for evaluating opponent counterfactual values under solved average strategies. */
 pub(in crate::cfr::subgame) struct OppCfvEvalCtx<'a> {
     pub arena: &'a ExactTreeArena,
-    pub opp_bases: &'a [u8],
     pub o_len: usize,
     pub my_player: usize,
-    pub has_opp_lock: bool,
+    pub rnr_p: f64,
 }
 
 /** Read-only evaluation of opponent counterfactual values `[0..o_len]` under solved average strategies. */
@@ -245,33 +240,30 @@ pub(in crate::cfr::subgame) fn eval_decision_opp_cfv_avg(
             }
         }
     } else {
-        let apply_lock = ctx.has_opp_lock && data.lock_offset != usize::MAX;
+        let use_fix = ctx.rnr_p > 1e-6 && data.fix_offset != usize::MAX;
         let mut opp_strats = [[0.0f64; HOLDEM_NUM_ACTIONS]; MAX_EXACT_BUCKETS];
         for (o, slot) in opp_strats.iter_mut().enumerate().take(o_len) {
             let base = data.data_offset + o * legal_len;
-            let mut st = normalize_avg_dense(
+            *slot = normalize_avg_dense(
                 &ctx.arena.strat_sums[base..base + legal_len],
                 &ctx.arena.regrets[base..base + legal_len],
                 act_slice,
             );
-            if apply_lock {
-                let (fold_m, raise_m) = ctx.arena.opp_locks[data.lock_offset + o];
-                apply_opponent_node_lock_weights(
-                    &mut st,
-                    data.facing_bet,
-                    Some(ctx.opp_bases[o] as usize),
-                    fold_m,
-                    raise_m,
-                    act_slice,
-                );
-            }
-            *slot = st;
         }
-        for &a in act_slice {
+        for (k, &a) in act_slice.iter().enumerate() {
             let ai = a as usize;
             eval_child(data.children[ai], hero_reach, &mut child_ev);
-            for o in 0..o_len {
-                out[o] += opp_strats[o][ai] * child_ev[o];
+            if use_fix {
+                let free_w = 1.0 - ctx.rnr_p;
+                for o in 0..o_len {
+                    let fp = ctx.arena.opp_fixed_strats[data.fix_offset + o * legal_len + k];
+                    let p_eff = free_w * opp_strats[o][ai] + ctx.rnr_p * fp;
+                    out[o] += p_eff * child_ev[o];
+                }
+            } else {
+                for o in 0..o_len {
+                    out[o] += opp_strats[o][ai] * child_ev[o];
+                }
             }
         }
     }

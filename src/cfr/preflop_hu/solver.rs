@@ -4,11 +4,13 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use super::game::{
-    Compat169Table, HuLeafMatrices, PreflopHuTree, build_preflop_hu_tree, precompute_leaf_mats,
+use super::{
+    DEFAULT_PREFLOP_HU_STACKS, PFHU_CALL, PFHU_FOLD, PFHU_NUM_ACTIONS,
+    game::{
+        Compat169Table, HuLeafMatrices, PreflopHuTree, build_preflop_hu_tree, precompute_leaf_mats,
+    },
+    model::{PreflopHuModel, quantize_pfhu_probs},
 };
-use super::model::{PreflopHuModel, quantize_pfhu_probs};
-use super::{DEFAULT_PREFLOP_HU_STACKS, PFHU_CALL, PFHU_FOLD, PFHU_NUM_ACTIONS};
 use crate::{
     cfr::preflop_6max::Equity169Table,
     game::config::{BIG_BLIND_F64, NUM_PREFLOP_BUCKETS},

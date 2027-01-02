@@ -1,4 +1,5 @@
-use super::{board, card, combo_weight, hole, remaining_deck_excluding};
+use std::collections::HashMap;
+
 use lil_poker_mccfr::{
     cfr::{
         abstraction::{
@@ -13,7 +14,8 @@ use lil_poker_mccfr::{
     sim::CompactStrategy,
 };
 use rand::SeedableRng;
-use std::collections::HashMap;
+
+use super::{board, card, combo_weight, hole, remaining_deck_excluding};
 
 fn used_rem(h: [Card; 2], b: &[Card]) -> Vec<Card> {
     let mut used = Vec::with_capacity(2 + b.len());
@@ -590,5 +592,22 @@ fn test_river_oop_check_caps_two_pair_and_overbet_tell_calibrates_bp_air() {
     assert!(
         w_air_blf > w_air_val * 2.0,
         "Sizing-tell calibration must heavily shift pure-air weight under blueprint-backed reach (bluff={w_air_blf:.5}, value={w_air_val:.5})"
+    );
+
+    /* OOP river check on a 3-flush paired board retains more slowplayed two pair+ vs one pair
+     * than on a clean unpaired non-3-flush board. */
+    let wet_paired = board("7c Ah 6c 9c 9d");
+    let rem_wet = remaining_deck_excluding(&wet_paired);
+    let wet_check_dist = OpponentReachDistribution::build(
+        &reach_req(&rem_wet, &wet_paired, 4, Some(1), Some(0)),
+        &check_hist,
+    );
+    let wet_flush = combo_weight(&wet_check_dist, card("Kc"), card("Jc"));
+    let wet_one_pair = combo_weight(&wet_check_dist, card("Ac"), card("2d"));
+    let clean_ratio = w_two_pair / w_one_pair.max(1e-9);
+    let wet_ratio = wet_flush / wet_one_pair.max(1e-9);
+    assert!(
+        wet_ratio > clean_ratio * 1.25,
+        "OOP river check on 3-flush paired board must retain more slowplays (wet_ratio={wet_ratio:.3} vs clean_ratio={clean_ratio:.3})"
     );
 }

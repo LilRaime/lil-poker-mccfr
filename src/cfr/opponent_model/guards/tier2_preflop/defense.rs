@@ -1,12 +1,16 @@
 /*! Priority Tier 2A: Preflop Defense Facing Opens, 3-Bets & Heavy Bets */
-use super::super::super::tracker::OpponentTracker;
-use super::super::{
-    context::GuardContext,
-    guard_id::{GuardId, GuardSet},
-    helpers::{action_idx, first_action_idx, force_fold_min, zero_and_sum},
-};
 use crate::{
-    cfr::abstraction::PreflopHand,
+    cfr::{
+        abstraction::PreflopHand,
+        opponent_model::{
+            guards::{
+                context::GuardContext,
+                guard_id::{GuardId, GuardSet},
+                helpers::{action_idx, first_action_idx, force_fold_min, zero_and_sum},
+            },
+            tracker::OpponentTracker,
+        },
+    },
     game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN},
 };
 

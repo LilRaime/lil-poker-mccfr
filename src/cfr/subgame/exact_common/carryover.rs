@@ -1,13 +1,19 @@
 /*! Cross-Street CFV Projection and Solved Street Posterior Assembly */
 
-use super::super::exact_cfr::{ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx};
-use super::super::reach::{
-    CachedStreetCfv, NUM_HOLE_COMBOS, OpponentReachDistribution, SolvedStreetPosterior,
-    StreetActionPosterior, combo_index,
+use super::{
+    clustering::RangeBucket,
+    tree::{StreetPosteriorWalkCfg, StreetPosteriorWalkCursor},
 };
-use super::clustering::RangeBucket;
-use super::tree::{StreetPosteriorWalkCfg, StreetPosteriorWalkCursor};
-use crate::game::holdem::Card;
+use crate::{
+    cfr::subgame::{
+        exact_cfr::{ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx},
+        reach::{
+            CachedStreetCfv, NUM_HOLE_COMBOS, OpponentReachDistribution, SolvedStreetPosterior,
+            StreetActionPosterior, combo_index,
+        },
+    },
+    game::holdem::Card,
+};
 
 /** Projects cached 1326-combo prior-street opponent CFVs onto clustered dynamic buckets. */
 pub(in crate::cfr::subgame) fn project_cfv_to_range_buckets(
@@ -87,21 +93,26 @@ pub(in crate::cfr::subgame) fn push_transition_street_posterior(
         let mut buf = [0.0f64; MAX_EXACT_BUCKETS];
         let eval_ctx = OppCfvEvalCtx {
             arena: walk_cfg.arena,
-            opp_bases: walk_cfg.opp_bases,
             o_len,
             my_player: walk_cfg.my_player,
-            has_opp_lock: walk_cfg.has_opp_lock,
+            rnr_p: walk_cfg.rnr_p,
         };
         eval_opp_cfv(&h_cond[..h_len], &eval_ctx, &mut buf);
         buf[..o_len].to_vec()
     } else {
         Vec::new()
     };
+    let opp_mults: Vec<f64> = cursor
+        .opp_free_mults
+        .iter()
+        .zip(cursor.opp_fix_mults.iter())
+        .map(|(&f, &x)| f + x)
+        .collect();
     out_paths.push(StreetActionPosterior {
         suffix: cursor.cur_suffix,
         suffix_len: cursor.cur_len as u8,
         hero_mults: cursor.hero_mults.to_vec(),
-        opp_mults: cursor.opp_mults.to_vec(),
+        opp_mults,
         opp_cfvs,
         transition_pot: meta.transition_pot,
         transition_stack: meta.stack_size,
@@ -112,8 +123,7 @@ pub(in crate::cfr::subgame) fn push_transition_street_posterior(
 pub(in crate::cfr::subgame) fn collect_street_posterior_with_walker(
     spec: &StreetPosteriorSpec<'_>,
     arena: &ExactTreeArena,
-    opp_bases: &[u8],
-    has_opp_lock: bool,
+    rnr_p: f64,
     walk_root: impl FnOnce(
         &StreetPosteriorWalkCfg<'_>,
         &StreetPosteriorWalkCursor<'_>,
@@ -122,17 +132,18 @@ pub(in crate::cfr::subgame) fn collect_street_posterior_with_walker(
 ) -> Option<SolvedStreetPosterior> {
     let walk_cfg = StreetPosteriorWalkCfg {
         arena,
-        opp_bases,
         my_player: spec.my_player,
-        has_opp_lock,
+        rnr_p,
     };
     let init_hero = vec![1.0f64; spec.hero_buckets.len()];
-    let init_opp = vec![1.0f64; spec.opp_buckets.len()];
+    let init_opp_free = vec![1.0f64 - rnr_p; spec.opp_buckets.len()];
+    let init_opp_fix = vec![rnr_p; spec.opp_buckets.len()];
     let cursor = StreetPosteriorWalkCursor {
         cur_suffix: [0; 4],
         cur_len: 0,
         hero_mults: &init_hero,
-        opp_mults: &init_opp,
+        opp_free_mults: &init_opp_free,
+        opp_fix_mults: &init_opp_fix,
     };
     let mut paths = Vec::new();
     walk_root(&walk_cfg, &cursor, &mut paths);
@@ -148,12 +159,12 @@ pub(in crate::cfr::subgame) fn build_street_posterior_from_paths(
         return None;
     }
     let map_side = |buckets: &[RangeBucket], dist: &OpponentReachDistribution| {
-        let mut combo_bucket = Box::new([u8::MAX; NUM_HOLE_COMBOS]);
+        let mut combo_bucket = Box::new([u16::MAX; NUM_HOLE_COMBOS]);
         for (b_idx, rb) in buckets.iter().enumerate() {
-            let b_u8 = b_idx.min(u8::MAX as usize - 1) as u8;
+            let b_u16 = b_idx.min(u16::MAX as usize - 1) as u16;
             for &(combo, _) in &rb.combos {
                 if combo[0] != combo[1] {
-                    combo_bucket[combo_index(combo[0], combo[1])] = b_u8;
+                    combo_bucket[combo_index(combo[0], combo[1])] = b_u16;
                 }
             }
         }

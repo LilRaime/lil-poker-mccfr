@@ -1,14 +1,16 @@
 /*! Shared Exact Tree Construction, Action Filtering, and Regret-Matching Helpers */
 
-use super::super::exact_cfr::{ExactDecisionData, ExactTreeArena};
-use super::super::solver::{OppStreetProfile, SubgameIterContext};
-use super::super::traversal::{
-    apply_opponent_node_lock_weights, compute_opponent_node_lock_multipliers,
-    filter_subgame_legal_actions_buf,
-};
 use super::PRIOR_REGRET_WEIGHT;
 use crate::{
-    cfr::fallback::get_postflop_fallback_by_bucket,
+    cfr::{
+        fallback::get_postflop_fallback_by_bucket,
+        subgame::{
+            exact_cfr::{ExactDecisionData, ExactTreeArena},
+            rnr::{build_rnr_fixed_opp_strategy, compute_rnr_confidence},
+            solver::{OppStreetProfile, SubgameIterContext},
+            traversal::filter_subgame_legal_actions_buf,
+        },
+    },
     game::{
         config::{
             ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_HALF_POT, RAISE_MIN,
@@ -324,6 +326,14 @@ pub(in crate::cfr::subgame) fn filter_street_tree_actions_buf(
         ) {
             push_unique_action(buf, &mut out_len, geo_raise);
         }
+    } else if game.raises_this_round == 2 {
+        if src_slice.contains(&ALL_IN) {
+            push_unique_action(buf, &mut out_len, ALL_IN);
+        } else if let Some(&max_raise) = src_slice.iter().filter(|&&a| a >= RAISE_MIN).max() {
+            push_unique_action(buf, &mut out_len, max_raise);
+        }
+    } else if src_slice.contains(&ALL_IN) {
+        push_unique_action(buf, &mut out_len, ALL_IN);
     }
     out_len
 }
@@ -419,9 +429,8 @@ pub(in crate::cfr::subgame) fn eval_chance_branches_avg(
 /** Shared context for walking solved current-street decision nodes to build cross-street posteriors. */
 pub(in crate::cfr::subgame) struct StreetPosteriorWalkCfg<'a> {
     pub arena: &'a ExactTreeArena,
-    pub opp_bases: &'a [u8],
     pub my_player: usize,
-    pub has_opp_lock: bool,
+    pub rnr_p: f64,
 }
 
 /** Current traversal cursor state during posterior collection. */
@@ -429,7 +438,8 @@ pub(in crate::cfr::subgame) struct StreetPosteriorWalkCursor<'a> {
     pub cur_suffix: [u8; 4],
     pub cur_len: usize,
     pub hero_mults: &'a [f64],
-    pub opp_mults: &'a [f64],
+    pub opp_free_mults: &'a [f64],
+    pub opp_fix_mults: &'a [f64],
 }
 
 /** Expands one decision node's average strategies and invokes `recurse` along each active action. */
@@ -437,7 +447,7 @@ pub(in crate::cfr::subgame) fn collect_street_decision_transitions(
     cfg: &StreetPosteriorWalkCfg<'_>,
     data: &ExactDecisionData,
     cursor: &StreetPosteriorWalkCursor<'_>,
-    mut recurse: impl FnMut(usize, [u8; 4], usize, &[f64], &[f64]),
+    mut recurse: impl FnMut(usize, [u8; 4], usize, &[f64], &[f64], &[f64]),
 ) {
     if cursor.cur_len >= 4 {
         return;
@@ -448,33 +458,23 @@ pub(in crate::cfr::subgame) fn collect_street_decision_transitions(
     let count = if is_hero_turn {
         cursor.hero_mults.len()
     } else {
-        cursor.opp_mults.len()
+        cursor.opp_free_mults.len()
     };
-    let apply_lock = !is_hero_turn && cfg.has_opp_lock && data.lock_offset != usize::MAX;
+    let use_fix = !is_hero_turn && cfg.rnr_p > 1e-6 && data.fix_offset != usize::MAX;
     let mut strats = Vec::with_capacity(count);
     for idx in 0..count {
         let base = data.data_offset + idx * legal_len;
-        let mut st = normalize_avg_dense(
+        let st = normalize_avg_dense(
             &cfg.arena.strat_sums[base..base + legal_len],
             &cfg.arena.regrets[base..base + legal_len],
             act_slice,
         );
-        if apply_lock {
-            let (fold_m, raise_m) = cfg.arena.opp_locks[data.lock_offset + idx];
-            apply_opponent_node_lock_weights(
-                &mut st,
-                data.facing_bet,
-                Some(cfg.opp_bases[idx] as usize),
-                fold_m,
-                raise_m,
-                act_slice,
-            );
-        }
         strats.push(st);
     }
     let mut next_hero = cursor.hero_mults.to_vec();
-    let mut next_opp = cursor.opp_mults.to_vec();
-    for &a in act_slice {
+    let mut next_opp_free = cursor.opp_free_mults.to_vec();
+    let mut next_opp_fix = cursor.opp_fix_mults.to_vec();
+    for (k, &a) in act_slice.iter().enumerate() {
         let ai = a as usize;
         let mut active_mass = 0.0f64;
         if is_hero_turn {
@@ -485,9 +485,17 @@ pub(in crate::cfr::subgame) fn collect_street_decision_transitions(
             }
         } else {
             for o in 0..count {
-                let v = cursor.opp_mults[o] * strats[o][ai];
-                next_opp[o] = v;
-                active_mass += v;
+                let vf = cursor.opp_free_mults[o] * strats[o][ai];
+                next_opp_free[o] = vf;
+                active_mass += vf;
+            }
+            if use_fix {
+                for o in 0..count {
+                    let fp = cfg.arena.opp_fixed_strats[data.fix_offset + o * legal_len + k];
+                    let vx = cursor.opp_fix_mults[o] * fp;
+                    next_opp_fix[o] = vx;
+                    active_mass += vx;
+                }
             }
         }
         if active_mass > 1e-12 {
@@ -498,7 +506,8 @@ pub(in crate::cfr::subgame) fn collect_street_decision_transitions(
                 next_suffix,
                 cursor.cur_len + 1,
                 &next_hero,
-                &next_opp,
+                &next_opp_free,
+                &next_opp_fix,
             );
         }
     }
@@ -563,13 +572,11 @@ pub(in crate::cfr::subgame) fn push_decision_node_tables(
         arena.regrets.reserve(total);
         arena.pred_regrets.reserve(total);
         arena.strat_sums.resize(arena.strat_sums.len() + total, 0.0);
-        let has_lock = cfg.opp_prior_bias.is_some()
-            || cfg
-                .opp_profile
-                .is_some_and(OppStreetProfile::has_significant_deviation);
-        let lock_offset = if has_lock {
-            let off = arena.opp_locks.len();
-            arena.opp_locks.reserve(o_len);
+        let rnr_p = compute_rnr_confidence(cfg.opp_prior_bias, cfg.opp_profile);
+        let has_fix = rnr_p > 1e-6;
+        let fix_offset = if has_fix {
+            let off = arena.opp_fixed_strats.len();
+            arena.opp_fixed_strats.reserve(total);
             off
         } else {
             usize::MAX
@@ -582,17 +589,22 @@ pub(in crate::cfr::subgame) fn push_decision_node_tables(
                 arena.regrets.push(init_r);
                 arena.pred_regrets.push(init_r);
             }
-            if has_lock {
-                arena.opp_locks.push(compute_opponent_node_lock_multipliers(
-                    game,
+            if has_fix {
+                let fixed = build_rnr_fixed_opp_strategy(
+                    game.round,
                     facing_bet,
-                    Some(base_b),
+                    base_b,
+                    &prior,
+                    legal,
                     cfg.opp_prior_bias,
                     cfg.opp_profile,
-                ));
+                );
+                for &a in legal {
+                    arena.opp_fixed_strats.push(fixed[a as usize]);
+                }
             }
         }
-        (data_offset, lock_offset)
+        (data_offset, fix_offset)
     }
 }
 
@@ -694,5 +706,20 @@ mod tests {
         assert_eq!(len, 3);
         assert!(buf[..len].starts_with(&[FOLD, CALL_CHECK]));
         assert!(matches!(buf[2], RAISE_POT | RAISE_HALF_POT));
+
+        /* Facing re-raise (raises=2): low/mid SPR exposes ALL_IN; deep exposes a raise >= RAISE_MIN */
+        let g_reraise_low = test_game(ROUND_TURN, [2_500, 4_200], 2, 10_000);
+        let len = filter_street_tree_actions_buf(&g_reraise_low, 0, false, false, &mut buf);
+        assert!(buf[..len].contains(&ALL_IN));
+
+        let g_reraise_deep = test_game(ROUND_TURN, [800, 1_600], 2, 10_000);
+        let len = filter_street_tree_actions_buf(&g_reraise_deep, 0, false, false, &mut buf);
+        assert!(buf[..len].starts_with(&[FOLD, CALL_CHECK]));
+        assert!(buf[..len].iter().any(|&a| a >= RAISE_MIN));
+
+        /* Facing 3rd raise (raises=3): ALL_IN remains available when call_contrib < stack_cap */
+        let g_cap_allin = test_game(ROUND_RIVER, [1_200, 3_600], 3, 10_000);
+        let len = filter_street_tree_actions_buf(&g_cap_allin, 0, false, false, &mut buf);
+        assert_eq!(&buf[..len], &[FOLD, CALL_CHECK, ALL_IN]);
     }
 }

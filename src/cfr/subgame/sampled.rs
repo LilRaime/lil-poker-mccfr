@@ -2,12 +2,19 @@
  * Sampled Depth-Limited CFR+ Fallback Solver, Iteration State Builder, and Seed Utilities.
  */
 
-use super::root::make_warm_root;
-use super::solver::{
-    BuildIdentityHasher, OppStreetProfile, SubgameContext, SubgameIterContext, SubgameNodeMap,
-    SubgameRequest, SubgameSolver,
+use std::collections::HashMap;
+
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
+use rayon::prelude::*;
+
+use super::{
+    root::make_warm_root,
+    solver::{
+        BuildIdentityHasher, OppStreetProfile, SubgameContext, SubgameIterContext, SubgameNodeMap,
+        SubgameRequest, SubgameSolver,
+    },
+    traversal::{SubgameNodeStore, TraversalCtx},
 };
-use super::traversal::{SubgameNodeStore, TraversalCtx};
 use crate::{
     cfr::{
         InfosetNode,
@@ -25,10 +32,6 @@ use crate::{
         holdem::{ALL_52_CARDS, Board, Card, DeckRemaining, TexasHoldemGame, evaluate_7cards},
     },
 };
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
-use rayon::prelude::*;
-use std::collections::HashMap;
 
 pub(super) struct SubgameRunParams {
     pub(super) root_hash: u64,
@@ -51,7 +54,7 @@ pub(super) fn build_iteration_state(
     need_river_buckets: bool,
     rng: &mut SmallRng,
 ) -> (TexasHoldemGame, [[u8; 2]; 3], [u8; 2]) {
-    let opp_hole = ctx.reach_dist.sample(rng);
+    let mut opp_hole = ctx.reach_dist.sample(rng);
     let hero_hole = if sample_hero_from_range {
         if let Some(hr) = ctx.hero_reach_opt {
             let mut chosen = *ctx.hole;
@@ -67,6 +70,27 @@ pub(super) fn build_iteration_state(
             *ctx.hole
         }
     } else {
+        if opp_hole.contains(&ctx.hole[0]) || opp_hole.contains(&ctx.hole[1]) {
+            let mut resolved = false;
+            for _ in 0..8 {
+                let cand = ctx.reach_dist.sample(rng);
+                if !cand.contains(&ctx.hole[0]) && !cand.contains(&ctx.hole[1]) {
+                    opp_hole = cand;
+                    resolved = true;
+                    break;
+                }
+            }
+            if !resolved
+                && let Some(&cand) = ctx.reach_dist.combos.iter().find(|c| {
+                    !c.contains(&ctx.hole[0])
+                        && !c.contains(&ctx.hole[1])
+                        && !ctx.board.contains(&c[0])
+                        && !ctx.board.contains(&c[1])
+                })
+            {
+                opp_hole = cand;
+            }
+        }
         *ctx.hole
     };
 

@@ -1,6 +1,3 @@
-use crate::opponent::{
-    LEGAL_FULL, LEGAL_OPEN, PROBS_OPEN_JAM, PROBS_RERAISE_HEAVY, Spot, make_overbet_bluffer, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
@@ -11,8 +8,11 @@ use lil_poker_mccfr::{
         },
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use crate::opponent::{
+    LEGAL_FULL, LEGAL_OPEN, PROBS_OPEN_JAM, PROBS_RERAISE_HEAVY, Spot, make_overbet_bluffer, probs6,
+};
 
 #[test]
 fn test_subgame_river_showdown_check_backs_and_raise_caps() {
@@ -599,5 +599,24 @@ fn test_subgame_river_dead_stack_check_and_station_air_caps() {
             && !r_mspr.contains(GuardId::PostRiverBluffCap)
             && !r_mspr.contains(GuardId::PostPotControlCap),
         "Micro-SPR paired river subgame 95% jam must not be forced to check (counts={c_mspr:?}, reasons={r_mspr:?})"
+    );
+
+    /* 17. Low-SPR 3-flush + paired river counterfeited top pair (b=39) caps >= RAISE_THIRD_POT */
+    let paired_flush_thin_tp = Spot::post("Ad 7d", "7c Ah 6c 9c 9d")
+        .pot(0, 6_300)
+        .stacks(200, 6_060)
+        .subgame();
+    assert_eq!(paired_flush_thin_tp.bucket, 39);
+    let bet_third_92: [f64; HOLDEM_NUM_ACTIONS] = probs6([0.0, 0.05, 0.0, 0.92, 0.03, 0.0]);
+    let (c_pft, r_pft) =
+        paired_flush_thin_tp.sample(&neutral, &bet_third_92, &LEGAL_OPEN, 40, &mut rng);
+    assert!(
+        r_pft.contains(GuardId::PostRiverBluffCap)
+            && c_pft[RAISE_THIRD_POT as usize] == 0
+            && c_pft[RAISE_HALF_POT as usize] == 0
+            && c_pft[RAISE_POT as usize] == 0
+            && c_pft[ALL_IN as usize] == 0
+            && c_pft[CALL_CHECK as usize] + c_pft[RAISE_MIN as usize] == 40,
+        "Low-SPR 3-flush paired river counterfeited top pair must cap >= RAISE_THIRD_POT (counts={c_pft:?}, reasons={r_pft:?})"
     );
 }

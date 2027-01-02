@@ -1,11 +1,7 @@
 /*! Compact Runtime (`.cbin` `LPCM0001..3`) and 6-Max Preflop (`LP6M0001`) Model Analyzers. */
 
-use std::fs::File;
-use std::io::Read;
-use std::path::Path;
-use std::time::Instant;
+use std::{fs::File, io::Read, path::Path, time::Instant};
 
-use super::{action_name, format_bytes};
 use lil_poker_mccfr::{
     cfr::{
         EMD_MAGIC, EmdAbstraction, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE,
@@ -22,6 +18,8 @@ use lil_poker_mccfr::{
         CompactStrategy, dequantize_probs,
     },
 };
+
+use super::{action_name, format_bytes};
 
 pub(crate) fn has_emd_header(path: &Path) -> bool {
     let Ok(mut f) = File::open(path) else {

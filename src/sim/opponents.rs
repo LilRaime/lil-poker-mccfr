@@ -1,6 +1,7 @@
 /*! Opponent Archetype Heuristics and Action Sampling */
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
+
+use rand::{RngExt, rngs::SmallRng};
 
 use crate::{
     cfr::{
@@ -24,8 +25,6 @@ use crate::{
         },
     },
 };
-use rand::RngExt;
-use rand::rngs::SmallRng;
 
 pub fn pick_preferred_action(legal: &[u8], preferred: &[u8], rng: &mut SmallRng) -> u8 {
     if legal.is_empty() {

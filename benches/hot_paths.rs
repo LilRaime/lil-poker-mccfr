@@ -11,13 +11,7 @@
  * 7. `SubgameSolver::solve_arr` depth-limited River, Flop SRP & Turn 2-Street CFR+ solvers.
  */
 
-use std::collections::HashMap;
-use std::hint::black_box;
-use std::time::Instant;
-
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use rand::seq::SliceRandom;
+use std::{collections::HashMap, hint::black_box, time::Instant};
 
 use lil_poker_mccfr::{
     cfr::{
@@ -37,6 +31,7 @@ use lil_poker_mccfr::{
     },
     sim::CompactStrategy,
 };
+use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
 
 fn bench_case<F: FnMut()>(name: &str, samples: usize, iters_per_sample: usize, mut f: F) {
     /* Warmup pass to stabilize CPU caches and branch predictors. */

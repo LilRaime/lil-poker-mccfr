@@ -1,12 +1,11 @@
 /*! Strategy Export, Distilled `.cbin` Streaming, and Raw Checkpoint I/O for `HoldemMCCFRSolver`. */
 
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::sync::Arc;
-use std::sync::atomic::Ordering as AtomicOrdering;
+use std::{
+    io::{Read, Seek, SeekFrom, Write},
+    sync::{Arc, atomic::Ordering as AtomicOrdering},
+};
 
-use super::flat_table::FLAT_REGRET_SCALE;
-use super::holdem_mccfr::HoldemMCCFRSolver;
-use super::node::SCALE_F64;
+use super::{flat_table::FLAT_REGRET_SCALE, holdem_mccfr::HoldemMCCFRSolver, node::SCALE_F64};
 use crate::{
     PokerError, PokerResult,
     cfr::{

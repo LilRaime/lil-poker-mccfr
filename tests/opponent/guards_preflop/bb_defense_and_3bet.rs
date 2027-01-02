@@ -1,7 +1,3 @@
-use super::raise_count;
-use crate::opponent::{
-    LEGAL_FULL, PROBS_CALL_HEAVY, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, make_ultra_nit, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
@@ -9,8 +5,12 @@ use lil_poker_mccfr::{
         holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::raise_count;
+use crate::opponent::{
+    LEGAL_FULL, PROBS_CALL_HEAVY, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, make_ultra_nit, probs6,
+};
 
 #[test]
 fn test_sb_limper_iso_raise_in_bb() {

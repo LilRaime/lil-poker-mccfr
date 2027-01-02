@@ -1,4 +1,5 @@
-use super::{board, hole};
+use std::collections::HashMap;
+
 use lil_poker_mccfr::{
     cfr::{
         OpponentTracker, abstraction::get_holdem_infoset_key_rich,
@@ -18,7 +19,8 @@ use lil_poker_mccfr::{
     },
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+
+use super::{board, hole};
 
 fn legal_list(acts: &[&str]) -> Vec<String> {
     acts.iter().map(|s| (*s).to_string()).collect()

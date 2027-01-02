@@ -2,19 +2,21 @@
  * Subgame Convergence and Local Counterfactual Best-Response Diagnostics.
  */
 
-use super::root::finalize_root_strategy;
-use super::sampled::{build_iteration_state, compute_root_hash, compute_subgame_seed};
-use super::solver::{
-    SubgameContext, SubgameRequest, SubgameSolver, cache_reach_ranges, is_exact_street_eligible,
-    try_solve_exact,
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{
+    root::finalize_root_strategy,
+    sampled::{build_iteration_state, compute_root_hash, compute_subgame_seed},
+    solver::{
+        SubgameContext, SubgameRequest, SubgameSolver, cache_reach_ranges,
+        is_exact_street_eligible, try_solve_exact,
+    },
+    traversal::{ReadOnlySubgameStore, TraversalCtx, filter_subgame_legal_actions_buf},
 };
-use super::traversal::{ReadOnlySubgameStore, TraversalCtx, filter_subgame_legal_actions_buf};
 use crate::{
     cfr::{StrategySource, abstraction::HistoryActions},
     game::config::{BIG_BLIND, HOLDEM_NUM_ACTIONS, ROUND_TURN},
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
 
 /** Diagnostic report measuring root convergence and local counterfactual best-response gap. */
 #[derive(Debug, Clone, Copy, Default)]
@@ -111,7 +113,7 @@ impl SubgameSolver {
                 };
             };
             cache_reach_ranges(ctx_ref, req, history, &prepared);
-            if let Some(exact) = try_solve_exact(self, req, &prepared, true) {
+            if let Some(exact) = try_solve_exact(self, req, &prepared, true, None) {
                 if exact.solved_posterior.is_some() {
                     ctx_ref.last_solved_posterior = exact.solved_posterior;
                 }

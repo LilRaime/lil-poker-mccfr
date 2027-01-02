@@ -8,8 +8,10 @@ mod clustering;
 mod equity_mats;
 mod tree;
 
-use super::reach::{CachedStreetCfv, SolvedStreetPosterior};
-use super::solver::OppStreetProfile;
+use super::{
+    reach::{CachedStreetCfv, SolvedStreetPosterior},
+    solver::OppStreetProfile,
+};
 use crate::game::config::HOLDEM_NUM_ACTIONS;
 
 pub(super) const PRIOR_REGRET_WEIGHT: f64 = 2.0;
@@ -26,6 +28,7 @@ pub(super) struct ExactSolveParams<'a> {
     pub compute_root_evs: bool,
     pub prior_opp_cfv: Option<&'a CachedStreetCfv>,
     pub icm_bf: f64,
+    pub deadline: Option<std::time::Instant>,
 }
 
 /** Solved deterministic root distribution, per-action EVs, and optional street posterior. */

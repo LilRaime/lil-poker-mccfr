@@ -1,6 +1,8 @@
 #[path = "common/temp.rs"]
 mod temp_helper;
 
+use std::collections::HashMap;
+
 use lil_poker_mccfr::{
     cfr::{
         HoldemMCCFRSolver, InfosetNode, StepResult, TrainState, VanillaCFRSolver,
@@ -19,9 +21,8 @@ use lil_poker_mccfr::{
     },
     sim::{CompactStrategy, LeducStrategy, compute_exploitability},
 };
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
-use std::collections::HashMap;
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
+
 use temp_helper::TempFile;
 
 #[test]

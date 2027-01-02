@@ -7,12 +7,12 @@
  * heuristic baseline.
  */
 
+use std::{path::PathBuf, time::Instant};
+
 use clap::Parser;
 use lil_poker_mccfr::cfr::subgame::{
     LeafTrainConfig, format_weights_rust_module, generate_leaf_training_dataset, train_leaf_net,
 };
-use std::path::PathBuf;
-use std::time::Instant;
 
 #[derive(Debug, Parser)]
 #[command(name = "train_leaf_net", about = "Train LeafValueNet continuation MLP")]

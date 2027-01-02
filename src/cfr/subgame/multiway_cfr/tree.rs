@@ -1,11 +1,13 @@
 /*! Compact 3-Player Betting State, Action Filtering, and Tree Arena for 3-Way PCFR+ */
 
-use super::super::solver::OppStreetProfile;
-use super::super::traversal::compute_opponent_node_lock_multipliers_for_round;
-use super::PRIOR_WEIGHT;
-use super::tensors::SeatRange;
+use super::{PRIOR_WEIGHT, tensors::SeatRange};
 use crate::{
-    cfr::fallback::get_postflop_fallback_by_bucket,
+    cfr::{
+        fallback::get_postflop_fallback_by_bucket,
+        subgame::{
+            solver::OppStreetProfile, traversal::compute_opponent_node_lock_multipliers_for_round,
+        },
+    },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
         RAISE_THIRD_POT,

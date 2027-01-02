@@ -6,9 +6,9 @@
  * `eff_rem == 0` all-in convergence.
  */
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
 use std::fmt::Write;
+
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use crate::cfr::abstraction::{
     BUCKET_FLUSH_MIN, BUCKET_MAX, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN,

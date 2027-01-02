@@ -1,9 +1,11 @@
 /*! Compact Binary Storage, Interpolation, Action Mapping & Reach Priors for 6-Max Preflop. */
 
-use std::fmt::Write as FmtWrite;
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::{
+    fmt::Write as FmtWrite,
+    fs::File,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
+};
 
 use super::{
     DEFAULT_PREFLOP_6MAX_PATH, PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_RAISE,

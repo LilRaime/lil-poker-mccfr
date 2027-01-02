@@ -7,24 +7,29 @@
  */
 
 mod eval;
+mod exact_combo;
 
 pub(super) use eval::solve_turn_leaf_samples;
 
-use super::exact_cfr::{
-    AvgEvalCfg, ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
-    ExactTreeArena, SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev, run_exact_cfr_driver,
-    traverse_chance_branches, traverse_exact_decision,
+use rayon::prelude::*;
+
+use super::{
+    exact_cfr::{
+        AvgEvalCfg, ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactStep, ExactSweepCfg,
+        ExactTreeArena, SolverWorkspace, fill_fold_ev_compat, fill_showdown_ev,
+        run_exact_cfr_driver, traverse_chance_branches, traverse_exact_decision,
+    },
+    exact_common::{
+        ClusteredStreetRanges, EquitySumMats, EvalBucketGrid, ExactSolveParams, ExactSolveResult,
+        OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
+        accum_valid_runout_into_sums, board_leaf_texture, build_clustered_street_ranges,
+        build_exact_root_game, compute_runout_equity_mats, count_active_combos,
+        dynamic_street_bucket_cap, eval_bucket_combos_excluding, prepare_street_decision_node,
+        project_cfv_to_range_buckets, select_stratified_cards,
+    },
+    reach::OpponentReachDistribution,
+    solver::{OppStreetProfile, SubgameIterContext},
 };
-use super::exact_common::{
-    ClusteredStreetRanges, EquitySumMats, EvalBucketGrid, ExactSolveParams, ExactSolveResult,
-    OppComboTotals, RangeBucket, RunoutBranchMatrix, ScoredCardCombo, StreetDecisionPrepCfg,
-    accum_valid_runout_into_sums, board_leaf_texture, build_clustered_street_ranges,
-    build_exact_root_game, compute_runout_equity_mats, count_active_combos,
-    dynamic_street_bucket_cap, eval_bucket_combos_excluding, prepare_street_decision_node,
-    project_cfv_to_range_buckets, select_stratified_cards,
-};
-use super::reach::OpponentReachDistribution;
-use super::solver::{OppStreetProfile, SubgameIterContext};
 use crate::{
     cfr::abstraction::postflop_equity_bucket_with_score,
     game::{
@@ -33,9 +38,8 @@ use crate::{
     },
 };
 use eval::{collect_turn_street_posterior, eval_turn_exact_avg};
-use rayon::prelude::*;
 
-const MAX_STRATIFIED_RIVERS: usize = 20;
+const MAX_STRATIFIED_RIVERS: usize = 16;
 const TURN_BOARD_CARDS: usize = 4;
 
 struct TurnRanges {
@@ -470,6 +474,9 @@ pub(super) fn solve_exact_turn(
     iter_ctx: &SubgameIterContext<'_>,
     params: &ExactSolveParams<'_>,
 ) -> Option<ExactSolveResult> {
+    if let Some(res) = exact_combo::try_solve_exact_combo_turn(iter_ctx, params) {
+        return Some(res);
+    }
     let hero_dist = iter_ctx.hero_reach_opt?;
     let pot = iter_ctx.contributions[0] + iter_ctx.contributions[1];
     let eff_rem =
@@ -484,9 +491,9 @@ pub(super) fn solve_exact_turn(
     let max_rivers = if eff_rem <= pot.saturating_mul(5) / 2 {
         MAX_STRATIFIED_RIVERS
     } else if eff_rem <= pot.saturating_mul(6) {
-        15
-    } else {
         12
+    } else {
+        10
     };
     let ranges = build_turn_ranges(
         *iter_ctx.hole,
@@ -519,10 +526,18 @@ pub(super) fn solve_exact_turn(
     let mut arena = ExactTreeArena::with_capacity(200_000, 16_384, 512);
     build_turn_node(&mut nodes, &mut arena, &root_game, None, None, &cfg);
 
-    let has_opp_lock = params.opp_prior_bias.is_some()
-        || params
-            .opp_profile
-            .is_some_and(OppStreetProfile::has_significant_deviation);
+    let rnr_p = super::rnr::compute_rnr_confidence(params.opp_prior_bias, params.opp_profile);
+    let o_len = ranges.opp_reach_init.len();
+    let free_opp_init: Vec<f64> = ranges
+        .opp_reach_init
+        .iter()
+        .map(|&w| w * (1.0 - rnr_p))
+        .collect();
+    let fix_opp_init: Vec<f64> = if rnr_p > 1e-6 {
+        ranges.opp_reach_init.iter().map(|&w| w * rnr_p).collect()
+    } else {
+        Vec::new()
+    };
     let prior_opp_alt_ev = params
         .prior_opp_cfv
         .and_then(|c| project_cfv_to_range_buckets(c, &ranges.opp_buckets));
@@ -530,13 +545,14 @@ pub(super) fn solve_exact_turn(
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: iter_ctx.my_player,
-        has_opp_lock,
+        rnr_p,
         use_safe_gadget: params.safe_gadget && params.icm_bf <= 1.0 + 1e-9,
-        num_iters: (params.effective_iterations / 12).clamp(64, 180),
+        num_iters: (params.effective_iterations / 14).clamp(64, 140),
         compute_root_evs: params.compute_root_evs,
         initial_opp_alt_ev: prior_opp_alt_ev.as_deref(),
         opp_ev_bounds: (-(iter_ctx.stack_size as f64), iter_ctx.stack_size as f64),
         icm_bf: params.icm_bf,
+        deadline: params.deadline,
     };
     let mut res = run_exact_cfr_driver(
         &mut nodes,
@@ -549,16 +565,17 @@ pub(super) fn solve_exact_turn(
                 ar,
                 &ranges,
                 child_idx,
-                &ranges.opp_reach_init,
+                &free_opp_init[..o_len],
+                &fix_opp_init,
                 AvgEvalCfg {
                     my_player: iter_ctx.my_player,
-                    has_opp_lock,
+                    rnr_p,
                     icm_bf: params.icm_bf,
                 },
             )
         },
     )?;
     res.solved_posterior =
-        collect_turn_street_posterior(&nodes, &arena, &ranges, iter_ctx, board_4, has_opp_lock);
+        collect_turn_street_posterior(&nodes, &arena, &ranges, iter_ctx, board_4, rnr_p);
     Some(res)
 }

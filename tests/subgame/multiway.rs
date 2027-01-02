@@ -1,4 +1,5 @@
-use super::{SubgameSpot, assert_deterministic, assert_valid_probs, board, hole};
+use std::{collections::HashMap, time::Instant};
+
 use lil_poker_mccfr::{
     cfr::{
         MultiwayEquityRequest, OpponentTracker, SubgameSolver, solve_multiway_postflop,
@@ -16,10 +17,9 @@ use lil_poker_mccfr::{
     },
     live::{LiveDecisionRequest, decide_action_traced_with_rng},
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use std::collections::HashMap;
-use std::time::Instant;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{SubgameSpot, assert_deterministic, assert_valid_probs, board, hole};
 
 #[test]
 fn test_multiway_range_equity_and_fold_equity_invariants() {

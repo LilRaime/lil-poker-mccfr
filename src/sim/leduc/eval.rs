@@ -1,6 +1,5 @@
 /*! Leduc Poker Exploitability (Best Response / NashConv) and Model Evaluation */
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::runner::{LeducStrategy, Strategy};
 use crate::{

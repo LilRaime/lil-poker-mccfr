@@ -11,7 +11,6 @@ mod modes;
 use std::str::FromStr;
 
 use clap::Parser;
-use diagnostics::run_subgame_diagnostics;
 use lil_poker_mccfr::{
     cfr::{GuardSet, GuardTuning},
     game::config::{BIG_BLIND, DEFAULT_SUBGAME_ITERATIONS, SUBGAME_FLOP_TRIGGER_POT},
@@ -23,6 +22,8 @@ use lil_poker_mccfr::{
         simulate_vs_random,
     },
 };
+
+use diagnostics::run_subgame_diagnostics;
 use modes::{
     discover_elo_models, print_holdem_banner, run_blind_schedule_mode, run_gauntlet_mode,
     run_multiway_mode, run_standard_holdem_mode,

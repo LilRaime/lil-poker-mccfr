@@ -1,9 +1,10 @@
 /*! Legacy Full-Key Strategy (`.bin` / `.json`) Street, Stack, and Texture Analyzer. */
 
-use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
-use super::{action_name, format_bytes};
 use lil_poker_mccfr::{
     cfr::{
         HoldemMCCFRSolver,
@@ -15,6 +16,8 @@ use lil_poker_mccfr::{
     },
     sim::estimate_strategy_ram_mb,
 };
+
+use super::{action_name, format_bytes};
 
 const STACK_DEFS: [(&str, &str); 5] = [
     ("S15|", "15 BB (S15|)"),

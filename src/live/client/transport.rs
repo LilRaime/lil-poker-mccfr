@@ -1,13 +1,20 @@
 /*! Live Client HTTP/WebSocket Transport */
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
-use reqwest::cookie::CookieStore;
-use reqwest::header::{COOKIE, HeaderMap, HeaderValue};
+use reqwest::{
+    cookie::CookieStore,
+    header::{COOKIE, HeaderMap, HeaderValue},
+};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async, tungstenite::client::IntoClientRequest,
+};
 
 use super::controller::compute_backoff_delay;
 use crate::{

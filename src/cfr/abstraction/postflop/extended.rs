@@ -4,15 +4,19 @@
  * potential-aware splits while preserving `0..=87` backward compatibility.
  */
 
-use crate::game::{
-    config::NUM_HOLE_CARDS,
-    holdem::{Card, evaluate_7cards},
+use super::{
+    find_unseen_flush_rank, high_card::has_nut_flop_bdfd, postflop_equity_bucket_with_summary,
 };
-
-use super::super::draws::{detect_draws_detailed, detect_flush_draw_only, is_double_gutshot};
-use super::super::texture::{FastBoardSummary, compute_board_summary};
-use super::high_card::has_nut_flop_bdfd;
-use super::{find_unseen_flush_rank, postflop_equity_bucket_with_summary};
+use crate::{
+    cfr::abstraction::{
+        draws::{detect_draws_detailed, detect_flush_draw_only, is_double_gutshot},
+        texture::{FastBoardSummary, compute_board_summary},
+    },
+    game::{
+        config::NUM_HOLE_CARDS,
+        holdem::{Card, evaluate_7cards},
+    },
+};
 
 pub const BUCKET_EXTENDED_MIN: usize = 88;
 pub const BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR: usize = 88;

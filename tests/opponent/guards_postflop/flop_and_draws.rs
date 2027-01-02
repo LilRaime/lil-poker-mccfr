@@ -1,7 +1,3 @@
-use super::super::{
-    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
-    probs6,
-};
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker},
     game::{
@@ -12,8 +8,12 @@ use lil_poker_mccfr::{
         },
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use crate::opponent::{
+    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_RERAISE_HEAVY, Spot, board, make_overbet_bluffer,
+    probs6,
+};
 
 fn board_spot(round: u8, bucket: usize, b: &str) -> Spot {
     let mut s = Spot::bucket_only(round, bucket);

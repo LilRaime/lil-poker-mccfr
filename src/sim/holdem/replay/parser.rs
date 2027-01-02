@@ -1,7 +1,9 @@
 /*! Transcript Line Parsing, Card Decoding, and Hand-State Helpers for Live Match Replay */
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use crate::{
     cfr::OpponentTracker,

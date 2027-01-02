@@ -9,11 +9,9 @@ mod parser;
 
 pub use ev_audit::{ReplayAuditOpts, ReplayEvLeak};
 
-use std::fs;
-use std::path::Path;
+use std::{fs, path::Path};
 
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
 
 use super::compact::CompactStrategy;
 use crate::{

@@ -10,14 +10,16 @@
 mod tensors;
 mod tree;
 
-use super::exact_common::{cluster_single_street_dist, normalize_avg_dense, regret_match_dense};
-use super::multiway::{
-    MultiwayEquityRequest, MultiwayEvalResult, build_multiway_opp_dist, card_bit,
-    compute_multiway_seed, opponent_base_fold_prob,
+use super::{
+    exact_common::{cluster_single_street_dist, normalize_avg_dense, regret_match_dense},
+    multiway::{
+        MultiwayEquityRequest, MultiwayEvalResult, build_multiway_opp_dist, card_bit,
+        compute_multiway_seed, opponent_base_fold_prob,
+    },
+    reach::{OpponentReachDistribution, ReachRequest},
+    root::compute_opp_prior_bias,
+    traversal::apply_opponent_node_lock_weights,
 };
-use super::reach::{OpponentReachDistribution, ReachRequest};
-use super::root::compute_opp_prior_bias;
-use super::traversal::apply_opponent_node_lock_weights;
 use crate::{
     cfr::{abstraction::postflop_equity_bucket_with_score, preflop_6max::postflop_order},
     game::{

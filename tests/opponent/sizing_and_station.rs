@@ -1,7 +1,3 @@
-use super::{
-    LEGAL_FULL, LEGAL_OPEN, Spot, board, make_aggro_maniac, make_calling_station,
-    make_passive_station, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{ExploitRequest, OpponentTracker},
     game::holdem::{
@@ -9,8 +5,12 @@ use lil_poker_mccfr::{
         RAISE_THIRD_POT,
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{
+    LEGAL_FULL, LEGAL_OPEN, Spot, board, make_aggro_maniac, make_calling_station,
+    make_passive_station, probs6,
+};
 
 #[test]
 fn test_exploit_guardrails_and_toggles() {

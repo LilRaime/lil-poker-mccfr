@@ -11,8 +11,7 @@ mod mmap;
 
 #[cfg(all(unix, target_endian = "little"))]
 use mmap::MappedCompactBuf;
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     cfr::{

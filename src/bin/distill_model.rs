@@ -1,3 +1,9 @@
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    time::Instant,
+};
+
 use clap::Parser;
 use lil_poker_mccfr::{
     cfr::{
@@ -10,9 +16,6 @@ use lil_poker_mccfr::{
         write_strategy_bin_map,
     },
 };
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::time::Instant;
 
 #[derive(Parser, Debug)]
 #[command(

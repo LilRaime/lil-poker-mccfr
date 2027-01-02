@@ -8,10 +8,13 @@
  * `DashMap` fallback if linear probing ever exceeds `MAX_PROBE`.
  */
 
+use std::{
+    hash::{BuildHasherDefault, Hasher},
+    sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering},
+};
+
 use dashmap::DashMap;
 use rayon::prelude::*;
-use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::{
     cfr::{InfosetNode, abstraction::strip_stack_prefix, node::SCALE_F64, train_state::StackTag},

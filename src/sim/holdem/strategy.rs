@@ -1,6 +1,8 @@
 /*! Texas Hold'em Strategy Loading and Fallback Resolution */
-use std::collections::HashMap;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::{
+    collections::HashMap,
+    io::{BufReader, Read, Seek, SeekFrom, Write},
+};
 
 use crate::{
     PokerError, PokerResult,

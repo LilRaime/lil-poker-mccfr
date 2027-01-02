@@ -1,6 +1,8 @@
 /*! Multi-Way Table Adaptation (3 to 6 Active Players: Range Tightening & Bluff Damping) */
-use super::guards::{GuardContext, action_idx, drain_where_frac, force_action, zero_and_sum};
-use super::tracker::OpponentTracker;
+use super::{
+    guards::{GuardContext, action_idx, drain_where_frac, force_action, zero_and_sum},
+    tracker::OpponentTracker,
+};
 use crate::{
     cfr::abstraction::{
         BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_FLUSH_MIN, BUCKET_TOP_PAIR_MIN,

@@ -3,10 +3,9 @@
  * and zero-modulo-bias 9-card bitmask dealer for parallel Hold'em MCCFR training.
  */
 
-use rand::RngExt;
-use rand::rngs::SmallRng;
-use std::cell::Cell;
-use std::fmt::Write as FmtWrite;
+use std::{cell::Cell, fmt::Write as FmtWrite};
+
+use rand::{RngExt, rngs::SmallRng};
 
 use crate::{
     cfr::{

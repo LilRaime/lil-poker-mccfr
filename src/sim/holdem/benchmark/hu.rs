@@ -1,15 +1,14 @@
 use std::collections::HashMap;
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
-use super::super::compact::CompactStrategy;
-use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
-use super::telemetry::{
-    print_guard_telemetry, print_opponent_tracker_summary, print_positional_breakdown,
-    record_guard_reasons,
+use super::{
+    HoldemBenchmarkResult, deal_cards_prefix,
+    telemetry::{
+        print_guard_telemetry, print_opponent_tracker_summary, print_positional_breakdown,
+        record_guard_reasons,
+    },
 };
-use super::{HoldemBenchmarkResult, deal_cards_prefix};
 use crate::{
     cfr::{
         GuardId, GuardSet, GuardTuning, OpponentTracker, PreflopHuModel, StrategyLookupIndex,
@@ -22,7 +21,13 @@ use crate::{
         },
         holdem::TexasHoldemGame,
     },
-    sim::{OpponentArchetype, SimStats},
+    sim::{
+        OpponentArchetype, SimStats,
+        holdem::{
+            compact::CompactStrategy,
+            engine::{SimHandConfig, simulate_holdem_hand_traced},
+        },
+    },
 };
 
 const CARDS_PER_DEAL: usize = NUM_PLAYERS * NUM_HOLE_CARDS + NUM_COMMUNITY_CARDS;

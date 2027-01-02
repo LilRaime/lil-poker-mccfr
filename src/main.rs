@@ -1,6 +1,7 @@
+use std::fs;
+
 use clap::Parser;
 use lil_poker_mccfr::cfr::MCCFRSolver;
-use std::fs;
 
 /** Parallel MCCFR (CFR+) Poker Solver — Leduc Hold'em */
 #[derive(Parser, Debug)]

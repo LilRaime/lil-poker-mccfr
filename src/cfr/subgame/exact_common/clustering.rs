@@ -1,11 +1,13 @@
 /*! Dynamic Semantic-Band Range Clustering for Exact River, Turn, and Flop Solvers */
 
-use super::super::reach::OpponentReachDistribution;
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
-        PostflopBucket, postflop_equity_bucket_with_score,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
+            BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
+            PostflopBucket, postflop_equity_bucket_with_score,
+        },
+        subgame::reach::OpponentReachDistribution,
     },
     game::{
         config::{BIG_BLIND, NUM_SUITS, ROUND_FLOP, ROUND_RIVER, ROUND_TURN},

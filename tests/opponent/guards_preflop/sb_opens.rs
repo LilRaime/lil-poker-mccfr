@@ -1,5 +1,3 @@
-use super::{pf_bucket, raise_count};
-use crate::opponent::{LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, Spot, probs6};
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker, ShortStackRequest},
     game::{
@@ -7,8 +5,10 @@ use lil_poker_mccfr::{
         holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{pf_bucket, raise_count};
+use crate::opponent::{LEGAL_FULL, LEGAL_SHOVE, PROBS_CALL_HEAVY, Spot, probs6};
 
 #[test]
 fn test_preflop_button_steal_requires_unraised_pot() {

@@ -15,8 +15,7 @@ use lil_poker_mccfr::{
     },
     live::{LiveDecisionRequest, decide_action_traced_with_rng},
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
 
 #[test]
 fn test_compat_169_exact_blocker_invariants() {

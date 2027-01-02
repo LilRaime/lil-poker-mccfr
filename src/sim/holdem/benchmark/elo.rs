@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use super::hu::run_holdem_benchmark_preloaded;
-use super::{HoldemBenchmarkConfig, HoldemBenchmarkResult};
+use super::{HoldemBenchmarkConfig, HoldemBenchmarkResult, hu::run_holdem_benchmark_preloaded};
 use crate::{
     cfr::StrategyLookupIndex,
     game::config::{BIG_BLIND, STACK_SIZE},

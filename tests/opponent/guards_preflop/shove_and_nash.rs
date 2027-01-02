@@ -1,7 +1,3 @@
-use super::{assert_short_stack, pf_bucket, raise_count};
-use crate::opponent::{
-    LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{GuardId, OpponentTracker, ShortStackRequest},
     game::{
@@ -9,8 +5,12 @@ use lil_poker_mccfr::{
         holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_MIN},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{assert_short_stack, pf_bucket, raise_count};
+use crate::opponent::{
+    LEGAL_BB, LEGAL_FULL, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, make_shove_maniac, probs6,
+};
 
 #[test]
 fn test_select_action_purified_defense() {

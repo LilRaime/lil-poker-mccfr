@@ -1,15 +1,19 @@
 /*! Priority Tier 2A: Preflop Pocket-Pair Set-Mining, Open-Jam & Deep 3-Bet/4-Bet Caps */
-use super::super::super::tracker::OpponentTracker;
-use super::super::{
-    context::GuardContext,
-    guard_id::{GuardId, GuardSet},
-    helpers::{
-        action_idx, first_action_idx, force_fold_min, shift_action_to, split_mass_between,
-        split_mass_with_small_raise, zero_and_sum,
-    },
-};
 use crate::{
-    cfr::abstraction::PreflopHand,
+    cfr::{
+        abstraction::PreflopHand,
+        opponent_model::{
+            guards::{
+                context::GuardContext,
+                guard_id::{GuardId, GuardSet},
+                helpers::{
+                    action_idx, first_action_idx, force_fold_min, shift_action_to,
+                    split_mass_between, split_mass_with_small_raise, zero_and_sum,
+                },
+            },
+            tracker::OpponentTracker,
+        },
+    },
     game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
 };
 

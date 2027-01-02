@@ -1,14 +1,14 @@
 /*! Precomputed Tactical Guard Input & Context */
-use super::super::classifier::TacticalProfile;
-use super::super::tracker::OpponentTracker;
-use super::helpers::river_nut_blocker_allowed;
-use super::tuning::GuardTuning;
+use super::{helpers::river_nut_blocker_allowed, tuning::GuardTuning};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FULL_HOUSE_MIN, BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX,
-        BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_DRAW_MIN, BUCKET_WEAK_PAIR_MIN,
-        PostflopBucket, PreflopHand, compute_board_summary, detect_river_nut_blocker,
-        nash_call_shove_max_bb, preflop_strength_tier,
+    cfr::{
+        abstraction::{
+            BUCKET_FULL_HOUSE_MIN, BUCKET_NUT_FLUSH, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MAX,
+            BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_WEAK_DRAW_MIN,
+            BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand, compute_board_summary,
+            detect_river_nut_blocker, nash_call_shove_max_bb, preflop_strength_tier,
+        },
+        opponent_model::{classifier::TacticalProfile, tracker::OpponentTracker},
     },
     game::{
         config::{ALL_IN, NUM_SUITS, RAISE_MIN, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},

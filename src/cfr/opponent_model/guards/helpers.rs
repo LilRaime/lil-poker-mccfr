@@ -1,12 +1,16 @@
 /*! Shared Zero-Cost Guard Action Helpers & Cross-Tier Safety Invariants */
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRONG_DRAW_MIN,
-        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN,
-        PostflopBucket,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_HIGH_CARD_MAX, BUCKET_SECOND_NUT_FLUSH,
+            BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+            BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        },
+        opponent_model::tracker::OpponentTracker,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
@@ -394,7 +398,28 @@ pub(super) fn apply_river_bluff_cap(
                 PostflopBucket::RIVER_DANGEROUS_OVERBET_CAP_MAX,
             )
             && (ctx.is_four_board_danger || (ctx.is_three_flush && ctx.is_paired_board));
-        if weak_tp_capped || strong_tp_capped {
+        let is_low_spr_paired_flush_thin_tp = ctx.is_three_flush
+            && ctx.is_paired_board
+            && ctx.my_chips > 0
+            && ctx.my_chips * 2 <= ctx.pot * 3
+            && pb.in_range(
+                BUCKET_WEAK_PAIR_MIN as u8,
+                PostflopBucket::DRY_WEAK_TOP_PAIR,
+            );
+        if is_low_spr_paired_flush_thin_tp {
+            let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_THIRD_POT);
+            if shifted > 0.0 {
+                reasons.insert(GuardId::PostRiverBluffCap);
+                split_mass_between(
+                    probs,
+                    ctx.legal_actions,
+                    shifted,
+                    CALL_CHECK,
+                    RAISE_MIN,
+                    0.70,
+                );
+            }
+        } else if weak_tp_capped || strong_tp_capped {
             let shifted = zero_and_sum(probs, ctx.legal_actions, |a| a >= RAISE_HALF_POT);
             if shifted > 0.0 {
                 reasons.insert(GuardId::PostRiverBluffCap);

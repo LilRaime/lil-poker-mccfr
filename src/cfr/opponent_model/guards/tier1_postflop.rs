@@ -1,12 +1,16 @@
 /*! Priority Tier 1 (Postflop): Value Sizing Shifts, Check-Raises & River Nut Blocker Bluffs */
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, apply_pot_commit_rescue, first_action_idx, split_mass_between};
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{action_idx, apply_pot_commit_rescue, first_action_idx, split_mass_between},
+};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BoardFlushTexture, PostflopBucket,
-        detect_board_texture,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BoardFlushTexture, PostflopBucket,
+            detect_board_texture,
+        },
+        opponent_model::tracker::OpponentTracker,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,

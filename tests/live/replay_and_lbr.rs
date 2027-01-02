@@ -1,8 +1,9 @@
+use std::collections::HashMap;
+
 use lil_poker_mccfr::sim::{
     LbrConfig, ReplayAuditOpts, replay_match_log_str, replay_match_log_str_with_ev_audit,
     run_holdem_lbr_benchmark_preloaded,
 };
-use std::collections::HashMap;
 
 #[test]
 fn test_replay_match_log_str_parses_streets_and_showdowns() {

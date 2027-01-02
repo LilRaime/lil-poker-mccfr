@@ -1,8 +1,11 @@
 /*! Live Round and Opponent Action Tracker */
-use super::protocol::{
-    ActionTranslationBlend, classify_preflop_raise_total, pseudo_harmonic_action_weights_for_round,
+use super::{
+    protocol::{
+        ActionTranslationBlend, classify_preflop_raise_total,
+        pseudo_harmonic_action_weights_for_round,
+    },
+    state::{LiveSnapshot, board_len_to_round_idx},
 };
-use super::state::{LiveSnapshot, board_len_to_round_idx};
 use crate::{
     cfr::OpponentTracker,
     game::{

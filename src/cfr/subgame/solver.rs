@@ -4,16 +4,20 @@
  */
 
 pub use super::diagnostics::SubgameExploitabilityReport;
-use super::exact_common::{ExactSolveParams, ExactSolveResult};
-use super::flop::solve_exact_flop;
-use super::reach::{OpponentReachDistribution, SolvedStreetPosterior};
-use super::river::solve_exact_river;
-use super::root::{
-    build_reach_ranges, build_root_legal_actions, build_subgame_decks, compute_opp_prior_bias,
-    extract_hist_rounds, finalize_root_strategy, lookup_blueprint_root,
+use std::collections::HashMap;
+
+use super::{
+    exact_common::{ExactSolveParams, ExactSolveResult},
+    flop::solve_exact_flop,
+    reach::{OpponentReachDistribution, SolvedStreetPosterior},
+    river::solve_exact_river,
+    root::{
+        build_reach_ranges, build_root_legal_actions, build_subgame_decks, compute_opp_prior_bias,
+        extract_hist_rounds, finalize_root_strategy, lookup_blueprint_root,
+    },
+    sampled::{SubgameRunParams, compute_root_hash, compute_subgame_seed},
+    turn::solve_exact_turn,
 };
-use super::sampled::{SubgameRunParams, compute_root_hash, compute_subgame_seed};
-use super::turn::solve_exact_turn;
 use crate::{
     cfr::{InfosetNode, StrategySource, abstraction::HistoryActions, fallback::RefStrategyMap},
     game::{
@@ -26,7 +30,6 @@ use crate::{
         holdem::{Card, RoundHistory},
     },
 };
-use std::collections::HashMap;
 
 pub(super) struct SubgameIterContext<'a> {
     pub(super) hole: &'a [Card; 2],
@@ -85,6 +88,7 @@ pub struct SubgameSolver {
     pub max_depth_streets: u8,
     pub stack_size: i32,
     pub safe_gadget: bool,
+    pub max_solve_ms: Option<u64>,
 }
 
 /** Street-level opponent behavioral frequencies for fine-grained `SubgameSolver` node-locking. */
@@ -97,6 +101,8 @@ pub struct OppStreetProfile {
     pub overbet_freq: Option<f64>,
     pub overbet_value_rate: Option<f64>,
     pub small_bet_bluff_rate: Option<f64>,
+    /** Optional root-level Restricted Nash Response mixture weight `p` in `[0.0, 0.85]`. */
+    pub rnr_confidence: Option<f64>,
 }
 
 impl OppStreetProfile {
@@ -254,7 +260,13 @@ impl SubgameSolver {
             max_depth_streets: 2,
             stack_size: STACK_SIZE,
             safe_gadget: true,
+            max_solve_ms: None,
         }
+    }
+
+    pub fn with_max_solve_ms(mut self, max_solve_ms: Option<u64>) -> Self {
+        self.max_solve_ms = max_solve_ms;
+        self
     }
 
     pub fn with_stack_size(mut self, stack_size: i32) -> Self {
@@ -353,7 +365,6 @@ impl SubgameSolver {
             req,
             history,
             strategy_source,
-            &remaining_deck,
             &board_only_deck,
             ctx,
             eff_stack_bb,
@@ -379,7 +390,7 @@ impl SubgameSolver {
             req.raises_this_round,
         );
         let opp_cfv_req = super::reach::ReachRequest {
-            remaining_deck: &remaining_deck,
+            remaining_deck: &board_only_deck,
             board: req.board,
             round: req.round,
             target_player: Some(1 - req.my_player),
@@ -446,6 +457,9 @@ impl SubgameSolver {
             }
         };
         ctx.clear();
+        let deadline = self
+            .max_solve_ms
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
 
         let Some(prepared) = self.prepare_subgame_state(req, history, strategy_source, ctx) else {
             let mut uniform = [0.0; HOLDEM_NUM_ACTIONS];
@@ -455,7 +469,7 @@ impl SubgameSolver {
         cache_reach_ranges(ctx, req, history, &prepared);
 
         let iter_ctx = prepared.iter_ctx(req);
-        if let Some(exact) = try_solve_exact(self, req, &prepared, false) {
+        if let Some(exact) = try_solve_exact(self, req, &prepared, false, deadline) {
             if exact.solved_posterior.is_some() {
                 ctx.last_solved_posterior = exact.solved_posterior;
             }
@@ -560,6 +574,7 @@ pub(super) fn try_solve_exact(
     req: &SubgameRequest<'_>,
     prepared: &PreparedSubgameState,
     compute_root_evs: bool,
+    deadline: Option<std::time::Instant>,
 ) -> Option<ExactSolveResult> {
     let available_threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let params = ExactSolveParams {
@@ -573,6 +588,7 @@ pub(super) fn try_solve_exact(
         compute_root_evs,
         prior_opp_cfv: prepared.prior_opp_cfv.as_ref(),
         icm_bf: req.icm_bubble_factor.unwrap_or(1.0).clamp(1.0, 4.0),
+        deadline,
     };
     let iter_ctx = prepared.iter_ctx(req);
     if req.round == ROUND_RIVER && req.board.len() == NUM_COMMUNITY_CARDS {

@@ -1,8 +1,8 @@
 /*! Compact 6-Max Preflop Game Tree and Zero-Sum EQR Leaf Evaluator. */
 
-use super::equity::{Equity169Table, hand_playability_bonus};
 use super::{
     PF6_ALL_IN, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_NUM_SEATS, PF6_RAISE, Preflop6MaxLine,
+    equity::{Equity169Table, hand_playability_bonus},
     postflop_order,
 };
 use crate::game::{

@@ -1,14 +1,19 @@
 /*! Dynamic Blocker-Aware Range Clustering and Matrix Construction for Exact River Solver */
 
-use super::super::exact_common::{
-    NUM_SEMANTIC_BANDS, OppComboTotals, RIVER_BAND_PRIORITIES, ScoredCardCombo,
-    allocate_band_slots, card_id, pairwise_sorted_win_lose_compat_with_totals, same_hole_cards,
-};
-use super::super::reach::OpponentReachDistribution;
 use crate::{
-    cfr::abstraction::{
-        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
-        postflop_equity_bucket_with_score,
+    cfr::{
+        abstraction::{
+            BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+            postflop_equity_bucket_with_score,
+        },
+        subgame::{
+            exact_common::{
+                NUM_SEMANTIC_BANDS, OppComboTotals, RIVER_BAND_PRIORITIES, ScoredCardCombo,
+                allocate_band_slots, card_id, pairwise_sorted_win_lose_compat_with_totals,
+                same_hole_cards,
+            },
+            reach::OpponentReachDistribution,
+        },
     },
     game::{
         config::{NUM_COMMUNITY_CARDS, NUM_SUITS},

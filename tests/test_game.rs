@@ -1,7 +1,8 @@
 #[path = "common/cards.rs"]
 mod cards_helper;
 
-use cards_helper::{board, hole};
+use std::collections::HashMap;
+
 use lil_poker_mccfr::{
     cfr::{StrategyLookupIndex, abstraction::preflop_bucket},
     game::{
@@ -22,9 +23,9 @@ use lil_poker_mccfr::{
         sample_archetype_action, sample_opponent_action,
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use std::collections::HashMap;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use cards_helper::{board, hole};
 
 #[test]
 fn test_holdem_game_actions_and_transitions() {

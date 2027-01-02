@@ -1,7 +1,6 @@
 /*! Monte Carlo and Exact River Win-Probability Evaluation for Local Best Response (`LBR`). */
 
-use rand::RngExt;
-use rand::rngs::SmallRng;
+use rand::{RngExt, rngs::SmallRng};
 
 use super::{ComboEntry, card_bit};
 use crate::{

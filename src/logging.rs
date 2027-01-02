@@ -1,13 +1,17 @@
 /*! Structured Zero-Dependency `tracing::Subscriber` (`Pretty` Console and Single-Line `Json`) */
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::atomic::{AtomicU8, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use tracing::field::{Field, Visit};
-use tracing::span::{Attributes, Id, Record};
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::{
+    Event, Level, Metadata, Subscriber,
+    field::{Field, Visit},
+    span::{Attributes, Id, Record},
+};
 
 /** Output encoding for structured `tracing` events. */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

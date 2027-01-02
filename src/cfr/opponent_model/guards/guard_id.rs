@@ -1,8 +1,10 @@
 /*! Typed Guard Identifier (`#[repr(u8)]`) and Zero-Allocation Bitmask (`GuardSet`) */
 
-use std::fmt;
-use std::ops::{BitOr, BitOrAssign};
-use std::str::FromStr;
+use std::{
+    fmt,
+    ops::{BitOr, BitOrAssign},
+    str::FromStr,
+};
 
 macro_rules! count_guard_variant {
     ($v:ident) => {

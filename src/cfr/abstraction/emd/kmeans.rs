@@ -2,9 +2,7 @@
 
 use std::time::Instant;
 
-use rand::RngExt;
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
 
 /** Cluster quality and occupancy report for a single street. */

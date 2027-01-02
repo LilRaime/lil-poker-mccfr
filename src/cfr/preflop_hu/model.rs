@@ -1,9 +1,11 @@
 /*! Compact Binary Storage, Interpolation, Action Mapping & Reach Priors for HU Preflop. */
 
-use std::fmt::Write as FmtWrite;
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::{
+    fmt::Write as FmtWrite,
+    fs::File,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
+};
 
 use super::{
     DEFAULT_PREFLOP_HU_PATH, PFHU_ALL_IN, PFHU_CALL, PFHU_FOLD, PFHU_NUM_ACTIONS, PFHU_RAISE_LARGE,

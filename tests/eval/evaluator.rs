@@ -1,4 +1,3 @@
-use super::{cards, hole};
 use lil_poker_mccfr::{
     cfr::abstraction::{
         BoardFlushTexture, DrawInfo, PREFLOP_NAMES, detect_board_texture, detect_draws,
@@ -11,9 +10,9 @@ use lil_poker_mccfr::{
         holdem::{ALL_52_CARDS, Card, Rank, evaluate_7cards},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use rand::seq::SliceRandom;
+use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
+
+use super::{cards, hole};
 
 #[test]
 fn test_evaluate_7cards_categories() {

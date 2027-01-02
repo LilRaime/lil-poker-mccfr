@@ -2,16 +2,15 @@
 
 use std::time::Instant;
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
 
-use super::equity::Equity169Table;
-use super::game::{Preflop6MaxTree, build_preflop_6max_tree, evaluate_leaf_payoff};
-use super::model::{Preflop6MaxModel, quantize_pf6_probs};
 use super::{
     DEFAULT_PREFLOP_6MAX_STACKS, PF6_CALL, PF6_FOLD, PF6_NUM_ACTIONS, PF6_NUM_SEATS,
     Preflop6MaxLine,
+    equity::Equity169Table,
+    game::{Preflop6MaxTree, build_preflop_6max_tree, evaluate_leaf_payoff},
+    model::{Preflop6MaxModel, quantize_pf6_probs},
 };
 use crate::{
     cfr::abstraction::preflop_bucket,

@@ -6,8 +6,7 @@
  * tournament ICM Bubble Factor, and emits EV-grounded action probabilities.
  */
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::reach::{OpponentReachDistribution, ReachRequest};
 use crate::{

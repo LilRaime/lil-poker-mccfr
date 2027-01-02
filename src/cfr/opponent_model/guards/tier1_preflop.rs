@@ -1,12 +1,14 @@
 /*! Priority Tier 1 (Preflop): Button Steals, Short-Stack Traps & Linear 3-Bets */
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{
-    action_idx, drain_action_frac, drain_where_to, first_action_idx, zero_and_sum,
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{action_idx, drain_action_frac, drain_where_to, first_action_idx, zero_and_sum},
 };
 use crate::{
-    cfr::abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
+    cfr::{
+        abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
+        opponent_model::tracker::OpponentTracker,
+    },
     game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
 };
 

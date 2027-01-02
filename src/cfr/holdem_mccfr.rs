@@ -1,10 +1,12 @@
 /*! Parallel External Sampling MCCFR Solver for 52-Card Texas Hold'em with Card Abstraction. */
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering as AtomicOrdering},
+};
+
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::{
     cfr::{

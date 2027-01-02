@@ -1,9 +1,12 @@
 /*! Purified Action Sampling and Orchestration Pipeline */
-use super::exploit::ExploitRequest;
-use super::guards::GuardSet;
-use super::icm::icm_adjusted_pot_odds;
+
 pub use super::short_stack::ShortStackRequest;
-use super::tracker::OpponentTracker;
+
+use rand::{Rng, RngExt};
+
+use super::{
+    exploit::ExploitRequest, guards::GuardSet, icm::icm_adjusted_pot_odds, tracker::OpponentTracker,
+};
 use crate::game::{
     config::{
         ALL_IN, BIG_BLIND, CALL_CHECK, FOLD, HOLDEM_NUM_ACTIONS, RAISE_MIN, ROUND_FLOP,
@@ -11,7 +14,6 @@ use crate::game::{
     },
     holdem::{Card, RoundHistory},
 };
-use rand::{Rng, RngExt};
 
 /** Origin model or engine that produced the raw action probability distribution. */
 #[repr(u8)]

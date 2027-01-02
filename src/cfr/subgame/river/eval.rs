@@ -1,87 +1,171 @@
-/*! Average-Strategy EV, CFV Projection, and Leaf-Sample Extraction for Exact River Solver */
+/*! Clustered Leaf-Sample Extraction for Offline `LeafValueNet` Training (River Spots). */
 
-use super::super::exact_cfr::{
-    AvgEvalCfg, ExactDriverCfg, ExactTreeArena, eval_decision_pairwise_p0_ev_mat,
-    eval_exact_decision_avg, eval_fold_avg, eval_showdown_avg, run_exact_cfr_driver,
+use super::clustering::{RiverRanges, build_river_ranges};
+use crate::{
+    cfr::subgame::{
+        exact_cfr::{
+            ExactDecisionData, ExactDecisionNode, ExactDriverCfg, ExactSweepCfg, ExactTreeArena,
+            SolverWorkspace, eval_decision_pairwise_p0_ev_mat, fill_fold_ev_compat,
+            fill_showdown_ev, run_exact_cfr_driver, traverse_exact_decision,
+        },
+        exact_common::{
+            DecisionNodeInitCfg, build_exact_root_game, filter_exact_tree_actions_buf,
+            push_decision_node_tables,
+        },
+        solver::SubgameIterContext,
+    },
+    game::{
+        config::{FOLD, HOLDEM_NUM_ACTIONS, ROUND_RIVER},
+        holdem::TexasHoldemGame,
+    },
 };
-use super::super::exact_common::build_exact_root_game;
-use super::super::reach::{CachedStreetCfv, combo_index_from_ids};
-use super::super::solver::SubgameIterContext;
-use super::clustering::{RiverBucket, RiverRanges, build_river_ranges};
-use super::{RiverNode, TreeBuildCfg, build_river_node, traverse_river_cfr};
-use crate::game::config::ROUND_RIVER;
 
-pub(super) fn eval_hero_exact_avg(
-    nodes: &[RiverNode],
-    arena: &ExactTreeArena,
-    ranges: &RiverRanges,
-    node_idx: usize,
-    opp_reach: &[f64],
-    cfg: AvgEvalCfg,
-) -> f64 {
-    match &nodes[node_idx] {
-        RiverNode::Fold { payoffs } => eval_fold_avg(
-            opp_reach,
-            &ranges.compat_mat,
-            payoffs[cfg.my_player],
-            cfg.icm_bf,
-        ),
-        RiverNode::Showdown {
-            p0_contrib,
-            p1_contrib,
-        } => eval_showdown_avg(
-            opp_reach,
-            &ranges.win_mat,
-            &ranges.lose_mat,
-            (*p0_contrib, *p1_contrib),
-            cfg.my_player,
-            cfg.icm_bf,
-        ),
-        RiverNode::Decision(data) => eval_exact_decision_avg(
-            data,
-            arena,
-            &ranges.opp_bases,
-            opp_reach,
-            cfg.my_player,
-            cfg.has_opp_lock,
-            |child_idx, next_opp| {
-                eval_hero_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
-            },
-        ),
+#[derive(Clone)]
+enum ClusteredRiverNode {
+    Fold { payoffs: [f64; 2] },
+    Showdown { p0_contrib: f64, p1_contrib: f64 },
+    Decision(ExactDecisionData),
+}
+
+impl ExactDecisionNode for ClusteredRiverNode {
+    #[inline]
+    fn decision(&self) -> Option<&ExactDecisionData> {
+        match self {
+            ClusteredRiverNode::Decision(data) => Some(data),
+            _ => None,
+        }
     }
 }
 
-pub(super) fn project_cfv_to_river_buckets(
-    cfv: &CachedStreetCfv,
-    opp_buckets: &[RiverBucket],
-) -> Option<Vec<f64>> {
-    let mut out = Vec::with_capacity(opp_buckets.len());
-    let mut any_valid = false;
-    for rb in opp_buckets {
-        let mut w_sum = 0.0f64;
-        let mut v_sum = 0.0f64;
-        for &(_, id0, id1, w) in &rb.combos {
-            if id0 == id1 || !w.is_finite() || w <= 0.0 {
-                continue;
-            }
-            let v = cfv.cfvs[combo_index_from_ids(id0, id1)];
-            if v.is_finite() {
-                w_sum += w;
-                v_sum += w * v;
-            }
-        }
-        if w_sum > 1e-12 {
-            out.push(v_sum / w_sum);
-            any_valid = true;
+fn build_clustered_river_node(
+    nodes: &mut Vec<ClusteredRiverNode>,
+    arena: &mut ExactTreeArena,
+    game: &TexasHoldemGame,
+    last_action: Option<u8>,
+    ranges: &RiverRanges,
+) -> usize {
+    let idx = nodes.len();
+    if game.is_terminal() {
+        if last_action == Some(FOLD) {
+            nodes.push(ClusteredRiverNode::Fold {
+                payoffs: game.returns,
+            });
         } else {
-            out.push(f64::NAN);
+            nodes.push(ClusteredRiverNode::Showdown {
+                p0_contrib: game.contributions[0] as f64,
+                p1_contrib: game.contributions[1] as f64,
+            });
         }
+        return idx;
     }
-    any_valid.then_some(out)
+
+    let is_root = idx == 0;
+    let cur_p = game.current_player();
+    let mut legal_buf = [0u8; HOLDEM_NUM_ACTIONS];
+    let legal_len = filter_exact_tree_actions_buf(game, cur_p, is_root, 2, &mut legal_buf);
+    if legal_len == 0 {
+        nodes.push(ClusteredRiverNode::Showdown {
+            p0_contrib: game.contributions[0] as f64,
+            p1_contrib: game.contributions[1] as f64,
+        });
+        return idx;
+    }
+
+    let legal = &legal_buf[..legal_len];
+    let tables = push_decision_node_tables(
+        arena,
+        game,
+        &DecisionNodeInitCfg {
+            cur_p,
+            my_player: 0,
+            is_root,
+            legal,
+            hero_bases: &ranges.hero_bases,
+            opp_bases: &ranges.opp_bases,
+            blueprint_root_opt: None,
+            opp_prior_bias: None,
+            opp_profile: None,
+        },
+    );
+
+    nodes.push(ClusteredRiverNode::Fold {
+        payoffs: [0.0, 0.0],
+    });
+    let mut children = [0usize; HOLDEM_NUM_ACTIONS];
+    for &a in legal {
+        let next_game = game.apply_action(a);
+        children[a as usize] =
+            build_clustered_river_node(nodes, arena, &next_game, Some(a), ranges);
+    }
+
+    let opp = 1 - cur_p;
+    let facing_bet = game.contributions[opp] > game.contributions[cur_p];
+    nodes[idx] = ClusteredRiverNode::Decision(ExactDecisionData::new(
+        cur_p, facing_bet, legal_buf, legal_len, children, tables,
+    ));
+    idx
+}
+
+fn traverse_clustered_river_cfr(
+    nodes: &mut [ClusteredRiverNode],
+    arena: &mut ExactTreeArena,
+    ranges: &RiverRanges,
+    ws: &mut SolverWorkspace,
+    depth: usize,
+    node_idx: usize,
+    cfg: ExactSweepCfg,
+) {
+    ws.ensure_depth(depth + 1);
+    let h_len = ranges.hero_buckets.len();
+    let o_len = ranges.opp_buckets.len();
+
+    match &nodes[node_idx] {
+        ClusteredRiverNode::Fold { payoffs } => {
+            fill_fold_ev_compat(
+                &mut ws.frames[depth],
+                &ranges.compat_mat,
+                h_len,
+                o_len,
+                cfg,
+                payoffs[cfg.player],
+            );
+            return;
+        }
+        ClusteredRiverNode::Showdown {
+            p0_contrib,
+            p1_contrib,
+        } => {
+            fill_showdown_ev(
+                &mut ws.frames[depth],
+                &ranges.win_mat,
+                &ranges.lose_mat,
+                (h_len, o_len),
+                (*p0_contrib, *p1_contrib),
+                cfg,
+            );
+            return;
+        }
+        ClusteredRiverNode::Decision(_) => {}
+    }
+
+    traverse_exact_decision(
+        nodes,
+        arena,
+        ws,
+        super::super::exact_cfr::ExactStep {
+            depth,
+            node_idx,
+            h_len,
+            o_len,
+            cfg,
+        },
+        &ranges.opp_bases,
+        |n, ar, w, d, c| traverse_clustered_river_cfr(n, ar, ranges, w, d, c, cfg),
+    );
 }
 
 fn eval_river_pairwise_p0_ev_mat(
-    nodes: &[RiverNode],
+    nodes: &[ClusteredRiverNode],
     arena: &ExactTreeArena,
     ranges: &RiverRanges,
     node_idx: usize,
@@ -92,12 +176,12 @@ fn eval_river_pairwise_p0_ev_mat(
     let o_len = ranges.opp_buckets.len();
     let mat_len = h_len * o_len;
     match &nodes[node_idx] {
-        RiverNode::Fold { payoffs } => {
+        ClusteredRiverNode::Fold { payoffs } => {
             for c in 0..mat_len {
                 out[c] = (ranges.compat_mat[c] as f64) * payoffs[0];
             }
         }
-        RiverNode::Showdown {
+        ClusteredRiverNode::Showdown {
             p0_contrib,
             p1_contrib,
         } => {
@@ -110,7 +194,7 @@ fn eval_river_pairwise_p0_ev_mat(
                 out[c] = w0 * p1_contrib - l0 * p0_contrib;
             }
         }
-        RiverNode::Decision(data) => {
+        ClusteredRiverNode::Decision(data) => {
             eval_decision_pairwise_p0_ev_mat(
                 data,
                 arena,
@@ -157,33 +241,27 @@ pub(in crate::cfr::subgame) fn solve_river_leaf_samples(
         req.board[4],
     ];
     let root_game = build_exact_root_game(&iter_ctx, &board_5, &[], ROUND_RIVER);
-    let tree_cfg = TreeBuildCfg {
-        my_player: 0,
-        ranges: &ranges,
-        opp_prior_bias: None,
-        opp_profile: None,
-        blueprint_root_opt: None,
-    };
     let mut nodes = Vec::with_capacity(128);
-    let mut arena = ExactTreeArena::with_capacity(16_384, 2_048, 0);
-    build_river_node(&mut nodes, &mut arena, &root_game, None, &tree_cfg);
+    let mut arena = ExactTreeArena::with_capacity(16_384, 0, 0);
+    build_clustered_river_node(&mut nodes, &mut arena, &root_game, None, &ranges);
     let driver_cfg = ExactDriverCfg {
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: 0,
-        has_opp_lock: false,
+        rnr_p: 0.0,
         use_safe_gadget: false,
         num_iters: 140,
         compute_root_evs: false,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
         icm_bf: 1.0,
+        deadline: None,
     };
     if run_exact_cfr_driver(
         &mut nodes,
         &mut arena,
         &driver_cfg,
-        |n, ar, ws, sweep_cfg| traverse_river_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
+        |n, ar, ws, sweep_cfg| traverse_clustered_river_cfr(n, ar, &ranges, ws, 0, 0, sweep_cfg),
         |_, _, _| 0.0,
     )
     .is_none()

@@ -1,45 +1,61 @@
 /*! Average-Strategy EV, Opponent CFV, Street Posterior, and Leaf-Sample Extraction for Turn Solver */
 
-use super::super::exact_cfr::{
-    AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
-    eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv,
-    eval_showdown_avg, eval_showdown_opp_cfv, run_exact_cfr_driver,
-};
-use super::super::exact_common::{
-    StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor, StreetTransitionMeta,
-    build_exact_root_game, collect_street_decision_transitions,
-    collect_street_posterior_with_walker, eval_chance_branches_avg,
-    push_transition_street_posterior,
-};
-use super::super::reach::{SolvedStreetPosterior, StreetActionPosterior};
-use super::super::solver::SubgameIterContext;
 use super::{
     TURN_BOARD_CARDS, TurnNode, TurnRanges, TurnTreeCfg, build_turn_node, build_turn_ranges,
     traverse_turn_cfr,
 };
-use crate::game::{config::ROUND_TURN, holdem::Card};
+use crate::{
+    cfr::subgame::{
+        exact_cfr::{
+            AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx,
+            eval_decision_opp_cfv_avg, eval_decision_pairwise_p0_ev_mat, eval_exact_decision_avg,
+            eval_fold_avg, eval_fold_opp_cfv, eval_showdown_avg, eval_showdown_opp_cfv,
+            run_exact_cfr_driver,
+        },
+        exact_common::{
+            StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
+            StreetTransitionMeta, build_exact_root_game, collect_street_decision_transitions,
+            collect_street_posterior_with_walker, eval_chance_branches_avg,
+            push_transition_street_posterior,
+        },
+        reach::{SolvedStreetPosterior, StreetActionPosterior},
+        solver::SubgameIterContext,
+    },
+    game::{config::ROUND_TURN, holdem::Card},
+};
 
 pub(super) fn eval_turn_exact_avg(
     nodes: &[TurnNode],
     arena: &ExactTreeArena,
     ranges: &TurnRanges,
     node_idx: usize,
-    opp_reach: &[f64],
+    opp_free: &[f64],
+    opp_fix: &[f64],
     cfg: AvgEvalCfg,
 ) -> f64 {
+    let mut opp_sum_buf = [0.0f64; MAX_EXACT_BUCKETS];
+    let o_len = opp_free.len();
+    let eff_opp: &[f64] = if cfg.rnr_p > 1e-6 && !opp_fix.is_empty() {
+        for o in 0..o_len {
+            opp_sum_buf[o] = opp_free[o] + opp_fix[o];
+        }
+        &opp_sum_buf[..o_len]
+    } else {
+        opp_free
+    };
     match &nodes[node_idx] {
         TurnNode::Fold { river_idx, payoffs } => {
             let compat = match river_idx {
                 Some(r_idx) => &ranges.rivers[*r_idx].compat_mat,
                 None => &ranges.allin_compat_mat,
             };
-            eval_fold_avg(opp_reach, compat, payoffs[cfg.my_player], cfg.icm_bf)
+            eval_fold_avg(eff_opp, compat, payoffs[cfg.my_player], cfg.icm_bf)
         }
         TurnNode::AllInShowdown {
             p0_contrib,
             p1_contrib,
         } => eval_showdown_avg(
-            opp_reach,
+            eff_opp,
             &ranges.allin_win_mat,
             &ranges.allin_lose_mat,
             (*p0_contrib, *p1_contrib),
@@ -53,7 +69,7 @@ pub(super) fn eval_turn_exact_avg(
         } => {
             let rm = &ranges.rivers[*river_idx];
             eval_showdown_avg(
-                opp_reach,
+                eff_opp,
                 &rm.win_mat,
                 &rm.lose_mat,
                 (*p0_contrib, *p1_contrib),
@@ -66,25 +82,19 @@ pub(super) fn eval_turn_exact_avg(
             branch_len,
             ..
         } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
-            eval_turn_exact_avg(nodes, arena, ranges, child_idx, opp_reach, cfg)
+            eval_turn_exact_avg(nodes, arena, ranges, child_idx, opp_free, opp_fix, cfg)
         }),
-        TurnNode::Decision { river_idx, data } => {
-            let opp_bases = match river_idx {
-                Some(r_idx) => ranges.rivers[*r_idx].opp_base.as_slice(),
-                None => ranges.opp_bases.as_slice(),
-            };
-            eval_exact_decision_avg(
-                data,
-                arena,
-                opp_bases,
-                opp_reach,
-                cfg.my_player,
-                cfg.has_opp_lock,
-                |child_idx, next_opp| {
-                    eval_turn_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
-                },
-            )
-        }
+        TurnNode::Decision { data, .. } => eval_exact_decision_avg(
+            data,
+            arena,
+            opp_free,
+            opp_fix,
+            cfg.my_player,
+            cfg.rnr_p,
+            |child_idx, next_free, next_fix| {
+                eval_turn_exact_avg(nodes, arena, ranges, child_idx, next_free, next_fix, cfg)
+            },
+        ),
     }
 }
 
@@ -152,17 +162,12 @@ fn eval_turn_opp_cfv_vec(
                 }
             }
         }
-        TurnNode::Decision { river_idx, data } => {
-            let opp_bases = match river_idx {
-                Some(r_idx) => ranges.rivers[*r_idx].opp_base.as_slice(),
-                None => ranges.opp_bases.as_slice(),
-            };
+        TurnNode::Decision { data, .. } => {
             let sub_ctx = OppCfvEvalCtx {
                 arena: ctx.arena,
-                opp_bases,
                 o_len,
                 my_player: ctx.my_player,
-                has_opp_lock: ctx.has_opp_lock,
+                rnr_p: ctx.rnr_p,
             };
             eval_decision_opp_cfv_avg(
                 data,
@@ -221,12 +226,13 @@ fn collect_turn_paths_rec(
             walk_cfg,
             data,
             cursor,
-            |child_idx, next_suffix, next_len, next_hero, next_opp| {
+            |child_idx, next_suffix, next_len, next_hero, next_opp_free, next_opp_fix| {
                 let next_cursor = StreetPosteriorWalkCursor {
                     cur_suffix: next_suffix,
                     cur_len: next_len,
                     hero_mults: next_hero,
-                    opp_mults: next_opp,
+                    opp_free_mults: next_opp_free,
+                    opp_fix_mults: next_opp_fix,
                 };
                 collect_turn_paths_rec(
                     nodes,
@@ -248,7 +254,7 @@ pub(super) fn collect_turn_street_posterior(
     ranges: &TurnRanges,
     iter_ctx: &SubgameIterContext<'_>,
     board_4: [Card; TURN_BOARD_CARDS],
-    has_opp_lock: bool,
+    rnr_p: f64,
 ) -> Option<SolvedStreetPosterior> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let root_actions_len = iter_ctx.hist_rounds[(ROUND_TURN - 1) as usize].len();
@@ -262,23 +268,17 @@ pub(super) fn collect_turn_street_posterior(
         hero_dist,
         opp_dist: iter_ctx.reach_dist,
     };
-    collect_street_posterior_with_walker(
-        &spec,
-        arena,
-        &ranges.opp_bases,
-        has_opp_lock,
-        |walk_cfg, cursor, out_paths| {
-            collect_turn_paths_rec(
-                nodes,
-                walk_cfg,
-                ranges,
-                iter_ctx.stack_size,
-                0,
-                cursor,
-                out_paths,
-            );
-        },
-    )
+    collect_street_posterior_with_walker(&spec, arena, rnr_p, |walk_cfg, cursor, out_paths| {
+        collect_turn_paths_rec(
+            nodes,
+            walk_cfg,
+            ranges,
+            iter_ctx.stack_size,
+            0,
+            cursor,
+            out_paths,
+        );
+    })
 }
 
 fn eval_turn_pairwise_p0_ev_mat(
@@ -417,13 +417,14 @@ pub(in crate::cfr::subgame) fn solve_turn_leaf_samples(
         hero_reach_init: &ranges.hero_reach_init,
         opp_reach_init: &ranges.opp_reach_init,
         my_player: 0,
-        has_opp_lock: false,
+        rnr_p: 0.0,
         use_safe_gadget: false,
         num_iters: 80,
         compute_root_evs: false,
         initial_opp_alt_ev: None,
         opp_ev_bounds: (-(req.stack_size as f64), req.stack_size as f64),
         icm_bf: 1.0,
+        deadline: None,
     };
     if run_exact_cfr_driver(
         &mut nodes,

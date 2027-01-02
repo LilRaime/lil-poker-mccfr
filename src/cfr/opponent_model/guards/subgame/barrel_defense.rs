@@ -1,16 +1,23 @@
 /*! Turn/River `SubgameSolver` Barrel Defense Guard */
 
-use super::super::super::tracker::OpponentTracker;
-use super::super::context::GuardContext;
-use super::super::guard_id::{GuardId, GuardSet};
-use super::super::helpers::{allow_sub_tp_river_overbet_catch, force_action};
-use super::super::shared_postflop::{
-    has_three_plus_overcards, is_turn_commit_underpair_fold, is_turn_heavy_mid_pair_fold,
-    is_turn_paired_or_flush_underpair_fold, is_unpaired_third_or_worse_pair,
-};
 use super::defense::{is_river_subgame_maniac_crushed_pair_catch, is_river_subgame_showdown_catch};
 use crate::{
-    cfr::abstraction::{BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket},
+    cfr::{
+        abstraction::{BUCKET_TOP_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket},
+        opponent_model::{
+            guards::{
+                context::GuardContext,
+                guard_id::{GuardId, GuardSet},
+                helpers::{allow_sub_tp_river_overbet_catch, force_action},
+                shared_postflop::{
+                    has_three_plus_overcards, is_turn_commit_underpair_fold,
+                    is_turn_heavy_mid_pair_fold, is_turn_paired_or_flush_underpair_fold,
+                    is_unpaired_third_or_worse_pair,
+                },
+            },
+            tracker::OpponentTracker,
+        },
+    },
     game::config::{FOLD, ROUND_RIVER, ROUND_TURN},
 };
 

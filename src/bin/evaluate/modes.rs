@@ -1,6 +1,5 @@
 /*! Hold'em Evaluation Benchmark Dispatch Modes */
 
-use super::{Args, EvalTarget, eval_stacks};
 use lil_poker_mccfr::{
     cfr::{GuardSet, GuardTuning, StrategyLookupIndex, parse_icm_payouts},
     game::config::BIG_BLIND,
@@ -11,6 +10,8 @@ use lil_poker_mccfr::{
         run_holdem_multiway_benchmark,
     },
 };
+
+use super::{Args, EvalTarget, eval_stacks};
 
 pub(crate) fn print_holdem_banner(
     args: &Args,

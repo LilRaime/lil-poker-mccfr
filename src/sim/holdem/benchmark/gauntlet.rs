@@ -2,16 +2,17 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use super::super::compact::CompactStrategy;
-use super::HoldemBenchmarkResult;
-use super::hu::{HoldemBenchmarkConfig, run_holdem_benchmark_preloaded};
-use super::telemetry::print_guard_telemetry;
+use super::{
+    HoldemBenchmarkResult,
+    hu::{HoldemBenchmarkConfig, run_holdem_benchmark_preloaded},
+    telemetry::print_guard_telemetry,
+};
 use crate::{
     cfr::{GuardId, GuardSet, GuardTuning, StrategyLookupIndex, StrategySource},
     game::config::{
         BIG_BLIND, BIG_BLIND_F64, DEFAULT_SUBGAME_ITERATIONS, STACK_SIZE, SUBGAME_FLOP_TRIGGER_POT,
     },
-    sim::OpponentArchetype,
+    sim::{OpponentArchetype, holdem::compact::CompactStrategy},
 };
 
 #[derive(Debug, Clone, Copy)]

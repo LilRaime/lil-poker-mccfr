@@ -1,13 +1,20 @@
 /*! Turn/River `SubgameSolver` Shove & Extreme Overbet Defense Guards */
 
-use super::super::super::tracker::OpponentTracker;
-use super::super::context::GuardContext;
-use super::super::guard_id::{GuardId, GuardSet};
-use super::super::helpers::{allow_sub_tp_river_overbet_catch, force_action};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_OVERPAIR_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
-        PostflopBucket,
+    cfr::{
+        abstraction::{
+            BUCKET_OVERPAIR_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN,
+            PostflopBucket,
+        },
+        opponent_model::{
+            guards::{
+                context::GuardContext,
+                guard_id::{GuardId, GuardSet},
+                helpers::{allow_sub_tp_river_overbet_catch, force_action},
+                shared_postflop::is_unpaired_third_or_worse_pair,
+            },
+            tracker::OpponentTracker,
+        },
     },
     game::config::{FOLD, ROUND_RIVER, ROUND_TURN},
 };
@@ -199,7 +206,15 @@ impl OpponentTracker {
             || (ctx.to_call >= ctx.bb * 28
                 && ctx.pot_odds >= 0.36
                 && ctx.bucket < BUCKET_TOP_PAIR_MIN
-                && !pb.has_pair_redraw());
+                && !pb.has_pair_redraw())
+            || (!ctx.profile.is_overbet_bluffer
+                && ctx.is_allin_call
+                && ctx.to_call >= ctx.bb * 20
+                && ctx.to_call > pre_pot
+                && ctx.pot_odds >= 0.34
+                && ctx.bucket < BUCKET_TOP_PAIR_MIN
+                && !pb.has_pair_redraw()
+                && is_unpaired_third_or_worse_pair(ctx.hole, ctx.board, ctx.is_paired_board));
         let exempt_paired_turn_tp = ctx.is_paired_board
             && pb.as_u8() >= PostflopBucket::VULNERABLE_TOP_PAIR_MID_MIN
             && !ctx.is_allin_call
@@ -227,6 +242,17 @@ impl OpponentTracker {
             && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
             && ((ctx.to_call < ctx.bb * 20 && ctx.raw_fold_prob < 0.45)
                 || ctx.raw_fold_prob < 0.25);
+        let clean_turn_short_opp_allin_continue = ctx.is_clean_board()
+            && !ctx.is_dangerous_board
+            && ctx.is_allin_call
+            && !is_extreme_overbet_jam
+            && ctx.to_call < ctx.bb * 18
+            && ctx.to_call <= pre_pot
+            && ctx.pot_odds <= 0.32
+            && pb.as_u8() >= PostflopBucket::CLEAN_MID_PAIR_MIN
+            && ctx.raw_fold_prob < 0.15;
+        let preserve_clean_turn_mid =
+            clean_turn_mid_continue || clean_turn_short_opp_allin_continue;
         is_turn_structural_weak_jam
             || (!ctx.profile.is_overbet_bluffer
                 && ((is_extreme_overbet_jam
@@ -245,7 +271,7 @@ impl OpponentTracker {
                                 && (ctx.is_allin_call || ctx.to_call >= ctx.bb * 18))))
                     || (!ctx.profile.is_known_maniac
                         && !exempt_paired_turn_tp
-                        && !clean_turn_mid_continue
+                        && !preserve_clean_turn_mid
                         && ctx.bucket < BUCKET_TOP_PAIR_MIN
                         && (!pb.has_pair_redraw() || ctx.pot_odds >= 0.44))
                     || (!ctx.profile.is_known_maniac

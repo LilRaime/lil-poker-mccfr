@@ -9,11 +9,9 @@
 mod agent;
 mod equity;
 
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
 
-use super::super::compact::CompactStrategy;
 use super::deal_cards_prefix;
 use crate::{
     cfr::{
@@ -27,7 +25,7 @@ use crate::{
         },
         holdem::{ALL_52_CARDS, Card, TexasHoldemGame},
     },
-    sim::SimStats,
+    sim::{SimStats, holdem::compact::CompactStrategy},
 };
 use agent::LbrContext;
 

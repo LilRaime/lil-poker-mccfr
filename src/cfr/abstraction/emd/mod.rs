@@ -15,10 +15,12 @@ mod kmeans;
 mod mlp;
 mod trainer;
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::{
+    fs::File,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 pub use canon::{
     EXACT_CANONICAL_FLOPS, FLOP_DIR_LEN, FlopEmdLut, canonical_flop_code, decode_flop_code,

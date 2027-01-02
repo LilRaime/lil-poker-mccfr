@@ -2,9 +2,10 @@
 
 use rand::rngs::SmallRng;
 
-use super::super::super::strategy::find_strategy_or_fallback_source;
-use super::equity::compute_win_prob;
-use super::{ComboEntry, LbrConfig, NUM_POSTFLOP_EXTENDED_BUCKETS, NUM_PREFLOP_BUCKETS, card_bit};
+use super::{
+    ComboEntry, LbrConfig, NUM_POSTFLOP_EXTENDED_BUCKETS, NUM_PREFLOP_BUCKETS, card_bit,
+    equity::compute_win_prob,
+};
 use crate::{
     cfr::{
         OpponentTracker, PFHU_ALL_IN, PfHuActionMapRequest, PolicyRequest, PreflopHuLine,
@@ -24,6 +25,7 @@ use crate::{
         },
         holdem::{Card, FOLD as H_FOLD, TexasHoldemGame},
     },
+    sim::holdem::strategy::find_strategy_or_fallback_source,
 };
 
 pub(super) struct LbrContext<'a, S: StrategySource + ?Sized> {

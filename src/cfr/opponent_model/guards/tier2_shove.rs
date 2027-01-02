@@ -1,15 +1,17 @@
 /*! Priority Tier 2A: All-In / Heavy-Bet Shove Detection and Defense */
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{
-    action_idx, allow_sub_tp_river_overbet_catch, first_action_idx, force_action,
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{action_idx, allow_sub_tp_river_overbet_catch, first_action_idx, force_action},
 };
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN,
-        BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket, PreflopHand,
-        calculate_range_equity, preflop_strength_tier,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_OVERPAIR_MIN, BUCKET_STRAIGHT_MIN, BUCKET_STRONG_DRAW_MIN,
+            BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+            PreflopHand, calculate_range_equity, preflop_strength_tier,
+        },
+        opponent_model::tracker::OpponentTracker,
     },
     game::config::{ALL_IN, CALL_CHECK, FOLD, ROUND_FLOP, ROUND_PREFLOP, ROUND_RIVER, ROUND_TURN},
 };

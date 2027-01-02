@@ -1,10 +1,11 @@
 /*! Binary Serialization and Deserialization for `.cbin` (`LPCM0001` / `LPCM0002` / `LPCM0003`) Strategy Files */
 
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::sync::Arc;
+use std::{
+    fs::File,
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    sync::Arc,
+};
 
-use super::super::strategy::{remap_probs_6_to_8, try_load_holdem_strategy_f32};
 #[cfg(all(unix, target_endian = "little"))]
 use super::mmap::MappedCompactBuf;
 use super::{
@@ -20,6 +21,7 @@ use crate::{
     game::config::{
         HOLDEM_NUM_ACTIONS, NUM_EMD_BUCKETS, NUM_EXTENDED_EQUITY_BUCKETS, NUM_PREFLOP_BUCKETS,
     },
+    sim::holdem::strategy::{remap_probs_6_to_8, try_load_holdem_strategy_f32},
 };
 
 impl CompactStrategy {

@@ -1,11 +1,12 @@
 /*! Leduc Poker CLI Runner and Match Simulator */
-use std::collections::HashMap;
-use std::io::{self, Write};
-use std::thread::sleep;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    thread::sleep,
+    time::Duration,
+};
 
-use rand::RngExt;
-use rand::rngs::SmallRng;
+use rand::{RngExt, rngs::SmallRng};
 use serde_json::Value;
 
 use crate::{

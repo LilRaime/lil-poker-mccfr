@@ -2,14 +2,18 @@
 mod caps;
 mod defense;
 
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{
-    action_idx, first_action_idx, force_action, shift_action_to, shift_where_to_check_floor,
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{
+        action_idx, first_action_idx, force_action, shift_action_to, shift_where_to_check_floor,
+    },
 };
 use crate::{
-    cfr::abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
+    cfr::{
+        abstraction::{PreflopHand, nash_open_push_max_bb, preflop_strength_tier},
+        opponent_model::tracker::OpponentTracker,
+    },
     game::config::{ALL_IN, CALL_CHECK, FOLD, RAISE_MIN, RAISE_THIRD_POT},
 };
 

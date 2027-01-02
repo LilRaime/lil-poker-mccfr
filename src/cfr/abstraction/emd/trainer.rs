@@ -5,22 +5,29 @@
 
 use std::time::Instant;
 
-use rand::RngExt;
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
 
-use super::canon::{FlopEmdLut, decode_flop_code, enumerate_canonical_flops};
-use super::features::{EMD_FEAT_DIM, extract_postflop_features};
-use super::kmeans::{StreetClusterReport, kmeans_pp_cluster};
-use super::mlp::{
-    EMD_CDF_BINS, EMD_OCHS_DIM, MlpValMetrics, train_river_ochs_mlp, train_turn_cdf_mlp,
+use super::{
+    EmdAbstraction,
+    canon::{FlopEmdLut, decode_flop_code, enumerate_canonical_flops},
+    cdf_mean_ehs, emd_l1_cdf,
+    features::{EMD_FEAT_DIM, extract_postflop_features},
+    kmeans::{StreetClusterReport, kmeans_pp_cluster},
+    l2_sq_ochs,
+    mlp::{EMD_CDF_BINS, EMD_OCHS_DIM, MlpValMetrics, train_river_ochs_mlp, train_turn_cdf_mlp},
+    ochs_mean,
 };
-use super::{EmdAbstraction, cdf_mean_ehs, emd_l1_cdf, l2_sq_ochs, ochs_mean};
-use crate::cfr::abstraction::preflop::{preflop_bucket, preflop_strength_tier};
-use crate::cfr::abstraction::texture::compute_board_summary;
-use crate::game::config::{NUM_CARDS_DECK, NUM_EMD_BUCKETS};
-use crate::game::holdem::{ALL_52_CARDS, Card, evaluate_7cards};
+use crate::{
+    cfr::abstraction::{
+        preflop::{preflop_bucket, preflop_strength_tier},
+        texture::compute_board_summary,
+    },
+    game::{
+        config::{NUM_CARDS_DECK, NUM_EMD_BUCKETS},
+        holdem::{ALL_52_CARDS, Card, evaluate_7cards},
+    },
+};
 
 /** Training hyperparameters for generating `models/holdem_emd.bin`. */
 #[derive(Debug, Clone)]

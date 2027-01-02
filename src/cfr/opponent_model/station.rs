@@ -1,10 +1,12 @@
 /*! Anti-Passive / Calling-Station Value-Extraction Boost & Postflop Barrel Defense */
-use super::guards::{
-    GuardContext, GuardId, GuardSet, action_idx, apply_pot_commit_rescue, drain_action_frac,
-    drain_where_frac, first_action_idx, force_action, is_turn_commit_underpair_fold,
-    is_turn_heavy_mid_pair_fold, is_turn_paired_or_flush_underpair_fold,
+use super::{
+    guards::{
+        GuardContext, GuardId, GuardSet, action_idx, apply_pot_commit_rescue, drain_action_frac,
+        drain_where_frac, first_action_idx, force_action, is_turn_commit_underpair_fold,
+        is_turn_heavy_mid_pair_fold, is_turn_paired_or_flush_underpair_fold,
+    },
+    tracker::OpponentTracker,
 };
-use super::tracker::OpponentTracker;
 use crate::{
     cfr::abstraction::{
         BUCKET_FLUSH_MIN, BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,

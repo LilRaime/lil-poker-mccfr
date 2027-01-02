@@ -2,11 +2,12 @@
  * Leduc Poker game implementation (2 players, 6-card deck).
  * Actions: 0 = Fold, 1 = Call/Check, 2 = Raise.
  */
+use rand::seq::SliceRandom;
+
 use crate::game::{
     card::{ALL_CARDS, Card},
     holdem::RoundHistory,
 };
-use rand::seq::SliceRandom;
 
 pub const FOLD: u8 = 0;
 pub const CALL: u8 = 1;

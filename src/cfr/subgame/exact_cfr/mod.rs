@@ -8,33 +8,32 @@ mod eval;
 pub(super) use eval::*;
 
 use super::exact_common::{ExactSolveResult, normalize_avg_dense, regret_match_dense};
-use super::traversal::apply_opponent_node_lock_weights;
 use crate::game::config::{CALL_CHECK, HOLDEM_NUM_ACTIONS};
 
-/** Fixed upper bound on per-side range clusters (`River <= 31`, `Turn/Flop <= 19`, aligned to 8 lanes). */
+/** Fixed upper bound on per-side range clusters (`River <= 31`, `Turn/Flop <= 26`, aligned to 8 lanes). */
 pub(super) const MAX_EXACT_BUCKETS: usize = 32;
 const MIN_GADGET_FOLLOW: f64 = 0.70;
 
-/** Contiguous dense arena holding decision regrets, predictive regrets, strategy sums, locks, and chance branches. */
+/** Contiguous dense arena holding decision regrets, predictive regrets, strategy sums, RNR fixed policies, and chance branches. */
 pub(super) struct ExactTreeArena {
     pub regrets: Vec<f64>,
     pub pred_regrets: Vec<f64>,
     pub strat_sums: Vec<f64>,
-    pub opp_locks: Vec<(f64, f64)>,
+    pub opp_fixed_strats: Vec<f64>,
     pub chance_branches: Vec<(usize, f64)>,
 }
 
 impl ExactTreeArena {
     pub(super) fn with_capacity(
         regret_floats: usize,
-        lock_count: usize,
+        fixed_strat_floats: usize,
         chance_count: usize,
     ) -> Self {
         Self {
             regrets: Vec::with_capacity(regret_floats),
             pred_regrets: Vec::with_capacity(regret_floats),
             strat_sums: Vec::with_capacity(regret_floats),
-            opp_locks: Vec::with_capacity(lock_count),
+            opp_fixed_strats: Vec::with_capacity(fixed_strat_floats),
             chance_branches: Vec::with_capacity(chance_count),
         }
     }
@@ -51,6 +50,7 @@ impl ExactTreeArena {
 pub(super) struct DepthFrame {
     pub(super) cur_hero_reach: [f64; MAX_EXACT_BUCKETS],
     pub(super) cur_opp_reach: [f64; MAX_EXACT_BUCKETS],
+    pub(super) cur_opp_fix_reach: [f64; MAX_EXACT_BUCKETS],
     pub(super) ret_ev: [f64; MAX_EXACT_BUCKETS],
     pub(super) child_evs: [[f64; MAX_EXACT_BUCKETS]; HOLDEM_NUM_ACTIONS],
     pub(super) node_strats: [[f64; HOLDEM_NUM_ACTIONS]; MAX_EXACT_BUCKETS],
@@ -62,6 +62,7 @@ impl DepthFrame {
         Self {
             cur_hero_reach: [0.0; MAX_EXACT_BUCKETS],
             cur_opp_reach: [0.0; MAX_EXACT_BUCKETS],
+            cur_opp_fix_reach: [0.0; MAX_EXACT_BUCKETS],
             ret_ev: [0.0; MAX_EXACT_BUCKETS],
             child_evs: [[0.0; MAX_EXACT_BUCKETS]; HOLDEM_NUM_ACTIONS],
             node_strats: [[0.0; HOLDEM_NUM_ACTIONS]; MAX_EXACT_BUCKETS],
@@ -92,7 +93,7 @@ impl SolverWorkspace {
 pub(super) struct ExactSweepCfg {
     pub player: usize,
     pub is_hero_sweep: bool,
-    pub has_opp_lock: bool,
+    pub rnr_p: f64,
     pub strat_w: f64,
     pub icm_bf: f64,
 }
@@ -111,19 +112,18 @@ pub(in crate::cfr::subgame) fn apply_icm_payoff(payoff: f64, is_hero: bool, icm_
 #[derive(Clone, Copy)]
 pub(super) struct ExactDecisionData {
     pub player: usize,
-    pub facing_bet: bool,
     pub legal: [u8; HOLDEM_NUM_ACTIONS],
     pub legal_len: usize,
     pub children: [usize; HOLDEM_NUM_ACTIONS],
     pub data_offset: usize,
-    pub lock_offset: usize,
+    pub fix_offset: usize,
 }
 
 impl ExactDecisionData {
     #[inline]
     pub(super) fn new(
         player: usize,
-        facing_bet: bool,
+        _facing_bet: bool,
         legal: [u8; HOLDEM_NUM_ACTIONS],
         legal_len: usize,
         children: [usize; HOLDEM_NUM_ACTIONS],
@@ -131,12 +131,11 @@ impl ExactDecisionData {
     ) -> Self {
         Self {
             player,
-            facing_bet,
             legal,
             legal_len,
             children,
             data_offset: tables.0,
-            lock_offset: tables.1,
+            fix_offset: tables.1,
         }
     }
 }
@@ -161,13 +160,14 @@ pub(super) struct ExactDriverCfg<'a> {
     pub hero_reach_init: &'a [f64],
     pub opp_reach_init: &'a [f64],
     pub my_player: usize,
-    pub has_opp_lock: bool,
+    pub rnr_p: f64,
     pub use_safe_gadget: bool,
     pub num_iters: usize,
     pub compute_root_evs: bool,
     pub initial_opp_alt_ev: Option<&'a [f64]>,
     pub opp_ev_bounds: (f64, f64),
     pub icm_bf: f64,
+    pub deadline: Option<std::time::Instant>,
 }
 
 #[inline]
@@ -225,8 +225,14 @@ pub(super) fn fill_fold_ev_compat(
     let eff_payoff = apply_icm_payoff(payoff, cfg.is_hero_sweep, cfg.icm_bf);
     if cfg.is_hero_sweep {
         let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
-        for o in 0..o_len {
-            opp_f32[o] = frame.cur_opp_reach[o] as f32;
+        if cfg.rnr_p > 1e-6 {
+            for o in 0..o_len {
+                opp_f32[o] = (frame.cur_opp_reach[o] + frame.cur_opp_fix_reach[o]) as f32;
+            }
+        } else {
+            for o in 0..o_len {
+                opp_f32[o] = frame.cur_opp_reach[o] as f32;
+            }
         }
         for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
             let row = &compat_mat[h * o_len..(h + 1) * o_len];
@@ -275,8 +281,14 @@ pub(super) fn fill_showdown_ev(
     let lose_pay = apply_icm_payoff(raw_lose_pay, cfg.is_hero_sweep, cfg.icm_bf);
     if cfg.is_hero_sweep {
         let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
-        for o in 0..o_len {
-            opp_f32[o] = frame.cur_opp_reach[o] as f32;
+        if cfg.rnr_p > 1e-6 {
+            for o in 0..o_len {
+                opp_f32[o] = (frame.cur_opp_reach[o] + frame.cur_opp_fix_reach[o]) as f32;
+            }
+        } else {
+            for o in 0..o_len {
+                opp_f32[o] = frame.cur_opp_reach[o] as f32;
+            }
         }
         for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
             let row = h * o_len;
@@ -318,20 +330,15 @@ pub(super) fn fill_showdown_ev(
 fn populate_decision_strats(
     data: &ExactDecisionData,
     arena: &ExactTreeArena,
-    opp_bases: &[u8],
     counts: (usize, usize),
     cfg: ExactSweepCfg,
     frame: &mut DepthFrame,
 ) {
     let legal_len = data.legal_len;
-    let act_slice = &data.legal[..legal_len];
     let (h_len, o_len) = counts;
     let is_hero_node = (data.player == cfg.player) == cfg.is_hero_sweep;
     let count = if is_hero_node { h_len } else { o_len };
     let is_opp_update = data.player != cfg.player;
-    let is_opp_node = (data.player != cfg.player) == cfg.is_hero_sweep;
-    let apply_lock =
-        cfg.is_hero_sweep && is_opp_node && cfg.has_opp_lock && data.lock_offset != usize::MAX;
     let reach_slice = if is_hero_node {
         &frame.cur_hero_reach[..count]
     } else {
@@ -343,26 +350,10 @@ fn populate_decision_strats(
             continue;
         }
         let base = data.data_offset + i * legal_len;
-        let dense = &mut frame.node_strats[i];
-        regret_match_dense(&arena.pred_regrets[base..base + legal_len], dense);
-        if apply_lock {
-            let mut sparse = [0.0f64; HOLDEM_NUM_ACTIONS];
-            for (k, &a) in act_slice.iter().enumerate() {
-                sparse[a as usize] = dense[k];
-            }
-            let (fold_m, raise_m) = arena.opp_locks[data.lock_offset + i];
-            apply_opponent_node_lock_weights(
-                &mut sparse,
-                data.facing_bet,
-                Some(opp_bases[i] as usize),
-                fold_m,
-                raise_m,
-                act_slice,
-            );
-            for (k, &a) in act_slice.iter().enumerate() {
-                dense[k] = sparse[a as usize];
-            }
-        }
+        regret_match_dense(
+            &arena.pred_regrets[base..base + legal_len],
+            &mut frame.node_strats[i],
+        );
     }
 }
 
@@ -372,7 +363,7 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
     arena: &mut ExactTreeArena,
     ws: &mut SolverWorkspace,
     step: ExactStep,
-    opp_bases: &[u8],
+    _opp_bases: &[u8],
     mut visit_child: impl FnMut(&mut [N], &mut ExactTreeArena, &mut SolverWorkspace, usize, usize),
 ) {
     let Some(data) = nodes[step.node_idx].decision().copied() else {
@@ -381,7 +372,6 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
     populate_decision_strats(
         &data,
         arena,
-        opp_bases,
         (step.h_len, step.o_len),
         step.cfg,
         &mut ws.frames[step.depth],
@@ -393,6 +383,7 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
     } else {
         step.o_len
     };
+    let use_rnr = step.cfg.is_hero_sweep && step.cfg.rnr_p > 1e-6;
     if data.player == step.cfg.player {
         for (k, &a) in data.legal.iter().enumerate().take(legal_len) {
             let act = a as usize;
@@ -406,6 +397,10 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
                     }
                     next.cur_opp_reach[..step.o_len]
                         .copy_from_slice(&cur.cur_opp_reach[..step.o_len]);
+                    if use_rnr {
+                        next.cur_opp_fix_reach[..step.o_len]
+                            .copy_from_slice(&cur.cur_opp_fix_reach[..step.o_len]);
+                    }
                 } else {
                     for o in 0..step.o_len {
                         next.cur_opp_reach[o] = cur.cur_opp_reach[o] * cur.node_strats[o][k];
@@ -430,6 +425,7 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
         );
     } else {
         ws.frames[step.depth].ret_ev[..active_len].fill(0.0);
+        let has_fix = use_rnr && data.fix_offset != usize::MAX;
         for (k, &a) in data.legal.iter().enumerate().take(legal_len) {
             let act = a as usize;
             let mut branch_mass = 0.0f64;
@@ -439,9 +435,17 @@ pub(super) fn traverse_exact_decision<N: ExactDecisionNode>(
                 let next = &mut next_slice[0];
                 if step.cfg.is_hero_sweep {
                     for o in 0..step.o_len {
-                        let w = cur.cur_opp_reach[o] * cur.node_strats[o][k];
-                        next.cur_opp_reach[o] = w;
-                        branch_mass += w;
+                        let w_free = cur.cur_opp_reach[o] * cur.node_strats[o][k];
+                        next.cur_opp_reach[o] = w_free;
+                        branch_mass += w_free;
+                    }
+                    if has_fix {
+                        for o in 0..step.o_len {
+                            let fix_p = arena.opp_fixed_strats[data.fix_offset + o * legal_len + k];
+                            let w_fix = cur.cur_opp_fix_reach[o] * fix_p;
+                            next.cur_opp_fix_reach[o] = w_fix;
+                            branch_mass += w_fix;
+                        }
                     }
                     if branch_mass > 1e-15 {
                         next.cur_hero_reach[..step.h_len]
@@ -488,10 +492,11 @@ pub(super) fn traverse_chance_branches<N>(
     for &(child_idx, prob) in branches {
         {
             let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
-            next_slice[0].cur_hero_reach[..h_len]
-                .copy_from_slice(&cur_slice[depth].cur_hero_reach[..h_len]);
-            next_slice[0].cur_opp_reach[..o_len]
-                .copy_from_slice(&cur_slice[depth].cur_opp_reach[..o_len]);
+            let cur = &cur_slice[depth];
+            let next = &mut next_slice[0];
+            next.cur_hero_reach[..h_len].copy_from_slice(&cur.cur_hero_reach[..h_len]);
+            next.cur_opp_reach[..o_len].copy_from_slice(&cur.cur_opp_reach[..o_len]);
+            next.cur_opp_fix_reach[..o_len].copy_from_slice(&cur.cur_opp_fix_reach[..o_len]);
         }
         visit_child(nodes, arena, ws, depth + 1, child_idx);
         let (cur_slice, next_slice) = ws.frames.split_at_mut(depth + 1);
@@ -540,7 +545,8 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
     let opp_player = 1 - cfg.my_player;
     let burn_in = cfg.num_iters / 4;
     let mut ws = SolverWorkspace::new();
-    let gadget_active = cfg.use_safe_gadget && !cfg.has_opp_lock && o_len > 1 && burn_in > 0;
+    let use_rnr = cfg.rnr_p > 1e-6;
+    let gadget_active = cfg.use_safe_gadget && !use_rnr && o_len > 1 && burn_in > 0;
     let mut gadget_ready = false;
     let mut opp_alt_ev = [0.0f64; MAX_EXACT_BUCKETS];
     let mut gadget_regret = [[0.0f64; 2]; MAX_EXACT_BUCKETS];
@@ -549,7 +555,8 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
     eff_opp_reach[..o_len].copy_from_slice(cfg.opp_reach_init);
 
     let check_early = cfg.num_iters >= 64;
-    let check_start = ((cfg.num_iters * 2) / 3).max(burn_in + 24);
+    let check_start = (cfg.num_iters / 2).max(burn_in + 20);
+    let min_deadline_iters = (burn_in + 16).min(cfg.num_iters);
     let mut prev_root = [0.0f64; HOLDEM_NUM_ACTIONS];
     let mut stable_checks = 0u8;
 
@@ -573,7 +580,16 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
             0.0
         };
         ws.frames[0].cur_hero_reach[..h_len].copy_from_slice(cfg.hero_reach_init);
-        ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(&eff_opp_reach[..o_len]);
+        if use_rnr {
+            let free_w = 1.0 - cfg.rnr_p;
+            for o in 0..o_len {
+                ws.frames[0].cur_opp_reach[o] = free_w * eff_opp_reach[o];
+                ws.frames[0].cur_opp_fix_reach[o] = cfg.rnr_p * eff_opp_reach[o];
+            }
+        } else {
+            ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(&eff_opp_reach[..o_len]);
+            ws.frames[0].cur_opp_fix_reach[..o_len].fill(0.0);
+        }
         traverse_root(
             nodes,
             arena,
@@ -581,7 +597,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
             ExactSweepCfg {
                 player: cfg.my_player,
                 is_hero_sweep: true,
-                has_opp_lock: cfg.has_opp_lock,
+                rnr_p: cfg.rnr_p,
                 strat_w,
                 icm_bf: cfg.icm_bf,
             },
@@ -589,6 +605,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
 
         ws.frames[0].cur_hero_reach[..h_len].copy_from_slice(cfg.hero_reach_init);
         ws.frames[0].cur_opp_reach[..o_len].copy_from_slice(&eff_opp_reach[..o_len]);
+        ws.frames[0].cur_opp_fix_reach[..o_len].fill(0.0);
         traverse_root(
             nodes,
             arena,
@@ -596,7 +613,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
             ExactSweepCfg {
                 player: opp_player,
                 is_hero_sweep: false,
-                has_opp_lock: false,
+                rnr_p: 0.0,
                 strat_w,
                 icm_bf: 1.0,
             },
@@ -638,9 +655,17 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
         }
 
         let done = t + 1;
+        if done >= min_deadline_iters
+            && (done & 3) == 0
+            && cfg
+                .deadline
+                .is_some_and(|dl| std::time::Instant::now() >= dl)
+        {
+            break;
+        }
         if check_early
             && done >= check_start
-            && (done & 15) == 0
+            && (done & 7) == 0
             && done < cfg.num_iters
             && let Some(root_data) = nodes[0].decision()
         {
@@ -658,7 +683,7 @@ pub(super) fn run_exact_cfr_driver<N: ExactDecisionNode>(
                     max_diff = d;
                 }
             }
-            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 5.0e-4 {
+            if prev_root.iter().any(|&v| v > 0.0) && max_diff < 1.5e-3 {
                 stable_checks += 1;
                 if stable_checks >= 2 {
                     break;

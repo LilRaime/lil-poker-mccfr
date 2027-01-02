@@ -7,8 +7,7 @@
 mod compact;
 mod legacy;
 
-use std::fs::File;
-use std::path::Path;
+use std::{fs::File, path::Path};
 
 use clap::Parser;
 use lil_poker_mccfr::{game::config::HoldemAction, sim::resolve_holdem_strategy_path};

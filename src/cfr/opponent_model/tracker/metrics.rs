@@ -1,6 +1,6 @@
 /*! Derived Opponent Statistical Ratios, Bayesian Estimators, and Style Classification */
-use super::super::classifier::OpponentStyle;
 use super::OpponentTracker;
+use crate::cfr::opponent_model::classifier::OpponentStyle;
 
 #[inline(always)]
 fn ratio_or(num: u64, den: u64, default: f64) -> f64 {
@@ -441,6 +441,23 @@ impl OpponentTracker {
         )
     }
 
+    /** Smooth sample-size-based Restricted Nash Response confidence `p` in `[0.0, 0.65]`. */
+    pub fn subgame_rnr_confidence(&self) -> f64 {
+        if !self.exploit_enabled {
+            return 0.0;
+        }
+        if self.total_hands < 4 && !self.is_overbet_bluffer() && self.showdown_hands < 2 {
+            return 0.0;
+        }
+        let n_post = self.postflop_total_actions() as f64;
+        let n_fold = (self.flop_cbet_faced + self.turn_cbet_faced + self.river_bet_faced) as f64;
+        let n_sd = self.showdown_hands as f64;
+        let burst = if self.is_overbet_bluffer() { 6.0 } else { 0.0 };
+        let eff = n_post * 0.45 + n_fold * 1.1 + n_sd * 2.5 + burst;
+        let max_p = crate::cfr::subgame::RNR_MAX_LIVE_P;
+        ((eff / (eff + 18.0)) * max_p).clamp(0.0, max_p)
+    }
+
     /** Measured street-level opponent behavioral frequencies with Beta shrinkage for `SubgameSolver` node-locking. */
     pub fn subgame_street_profile(&self) -> Option<crate::cfr::subgame::OppStreetProfile> {
         if !self.exploit_enabled {
@@ -469,6 +486,7 @@ impl OpponentTracker {
             overbet_freq,
             overbet_value_rate,
             small_bet_bluff_rate,
+            rnr_confidence: Some(self.subgame_rnr_confidence()),
         };
         if prof.flop_fold_to_cbet.is_some()
             || prof.turn_fold_to_barrel.is_some()

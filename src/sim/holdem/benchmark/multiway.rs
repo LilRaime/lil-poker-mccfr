@@ -1,5 +1,4 @@
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
 use super::deal_cards_prefix;
 use crate::{

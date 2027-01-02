@@ -1,13 +1,17 @@
 /*! Shared Postflop Guard Rules Used Across Subgame, Blueprint Caps, and Tier-3 Barrel Defense */
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{action_idx, force_action, shift_where_to, shift_where_to_check_floor};
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{action_idx, force_action, shift_where_to, shift_where_to_check_floor},
+};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
-        detect_draws_detailed,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_SECOND_NUT_FLUSH, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
+            BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+            detect_draws_detailed,
+        },
+        opponent_model::tracker::OpponentTracker,
     },
     game::{
         config::{

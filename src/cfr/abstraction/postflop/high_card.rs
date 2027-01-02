@@ -1,7 +1,8 @@
 /*! Flop/Turn Draws, Backdoor Draws, and River High-Card Bucketing */
-use crate::game::{config::NUM_HOLE_CARDS, holdem::Card};
-
-use super::super::draws::{DrawInfo, detect_draws_detailed};
+use crate::{
+    cfr::abstraction::draws::{DrawInfo, detect_draws_detailed},
+    game::{config::NUM_HOLE_CARDS, holdem::Card},
+};
 
 const fn build_bdsd_lut() -> [u16; 8192] {
     let mut lut = [0u16; 8192];

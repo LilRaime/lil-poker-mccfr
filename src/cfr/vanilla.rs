@@ -3,11 +3,12 @@
  * Computes exact counterfactual regrets without sampling.
  */
 
+use std::collections::HashMap;
+
 use crate::game::{
     card::ALL_CARDS,
     leduc::{LeducGame, NUM_ACTIONS},
 };
-use std::collections::HashMap;
 
 pub struct VanillaCFRNode {
     pub regret_sum: [f64; NUM_ACTIONS],

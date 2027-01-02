@@ -1,7 +1,3 @@
-use crate::opponent::{
-    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, Spot, make_aggro_maniac,
-    make_overbet_bluffer, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{GuardId, GuardSet, OpponentTracker},
     game::{
@@ -9,8 +5,12 @@ use lil_poker_mccfr::{
         holdem::{ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_THIRD_POT},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use crate::opponent::{
+    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, PROBS_OPEN_JAM, Spot, make_aggro_maniac,
+    make_overbet_bluffer, probs6,
+};
 
 #[test]
 fn test_subgame_turn_shove_and_overbet_folds() {
@@ -796,5 +796,43 @@ fn test_subgame_turn_non_shove_pair_redraw_and_paired_tp_preserve_continue() {
     assert!(
         r_neu_r.contains(GuardId::PostSubgameReraiseCap) && c_neu_r[CALL_CHECK as usize] == 60,
         "Neutral Turn top pair facing 15 BB bet must still cap raises (counts={c_neu_r:?}, reasons={r_neu_r:?})"
+    );
+
+    /* 12. Bare unpaired 3rd pair facing Turn all-in overbet (>=20 BB, >1x pot) folds even vs maniac,
+     * while confirmed overbet bluffer preserves subgame call. */
+    let third_pair_turn_jam = Spot::post("4s 5s", "4c Jh 2s Tc")
+        .pot(5_107, 9_107)
+        .stacks(200, 5_107)
+        .opp(Some(0))
+        .subgame();
+    let call_91 = probs6([0.09, 0.91, 0.0, 0.0, 0.0, 0.0]);
+    let (act_3p_man, tr_3p_man) =
+        third_pair_turn_jam.once(&maniac, &call_91, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3p_man == FOLD && tr_3p_man.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Bare unpaired 3rd pair facing Turn all-in overbet vs non-overbet-bluffer maniac must fold (act={act_3p_man}, reasons={:?})",
+        tr_3p_man.guard_reasons
+    );
+    let (act_3p_ob, tr_3p_ob) =
+        third_pair_turn_jam.once(&confirmed_ob, &call_91, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_3p_ob == CALL_CHECK && !tr_3p_ob.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Bare unpaired 3rd pair facing Turn all-in overbet vs confirmed overbet bluffer preserves CALL (act={act_3p_ob}, reasons={:?})",
+        tr_3p_ob.guard_reasons
+    );
+
+    /* 13. Clean Turn 2nd pair facing short-stacked opponent's priced all-in (<18 BB, <=1x pot,
+     * <25% Hero stack) with 91% subgame call preserves CALL without ShoveDefenseFold. */
+    let short_opp_turn_allin = Spot::post("Kh 9c", "9s 6d 7c Qs")
+        .pot(2_460, 5_792)
+        .stacks(200, 14_208)
+        .opp(Some(0))
+        .subgame();
+    assert!(short_opp_turn_allin.bucket >= 35);
+    let (act_so_t, tr_so_t) = short_opp_turn_allin.once(&neutral, &call_91, &LEGAL_FULL, &mut rng);
+    assert!(
+        act_so_t == CALL_CHECK && !tr_so_t.guard_reasons.contains(GuardId::ShoveDefenseFold),
+        "Clean Turn 2nd pair facing short-stacked priced all-in with 91% subgame call must preserve CALL (act={act_so_t}, reasons={:?})",
+        tr_so_t.guard_reasons
     );
 }

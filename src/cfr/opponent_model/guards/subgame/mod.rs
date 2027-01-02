@@ -3,19 +3,23 @@ mod barrel_defense;
 mod defense;
 mod shove_defense;
 
-use super::super::tracker::OpponentTracker;
-use super::context::GuardContext;
-use super::guard_id::{GuardId, GuardSet};
-use super::helpers::{
-    action_idx, apply_overbet_allin_cap, apply_pot_commit_rescue, apply_river_bluff_cap,
-    first_action_idx, shift_action_to, shift_where_to,
+use super::{
+    context::GuardContext,
+    guard_id::{GuardId, GuardSet},
+    helpers::{
+        action_idx, apply_overbet_allin_cap, apply_pot_commit_rescue, apply_river_bluff_cap,
+        first_action_idx, shift_action_to, shift_where_to,
+    },
+    shared_postflop::apply_shared_turn_river_free_pot_control,
 };
-use super::shared_postflop::apply_shared_turn_river_free_pot_control;
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_FULL_HOUSE_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH,
-        BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,
-        BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_FULL_HOUSE_MIN, BUCKET_OVERPAIR_MIN, BUCKET_SECOND_NUT_FLUSH,
+            BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TRIPS_MIN,
+            BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+        },
+        opponent_model::tracker::OpponentTracker,
     },
     game::config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT,

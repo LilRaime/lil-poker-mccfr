@@ -1,7 +1,6 @@
 /*! Postflop Street-Level Bayesian Likelihood Multipliers and Texture Adjustments */
 
-use super::ReachContext;
-use super::blueprint_probe::StreetBpLikelihood;
+use super::{ReachContext, blueprint_probe::StreetBpLikelihood};
 use crate::{
     cfr::abstraction::{
         EmdAbstraction, FastBoardSummary, detect_draws, postflop_equity_bucket_with_summary,
@@ -445,7 +444,11 @@ pub(super) fn river_likelihood(
         };
         apply_active_bet_ratio_refinement(w, r_cat, ctx.max_opp_raise_river, true, ctx)
     } else if r_cat >= 2 {
-        0.45
+        if ctx.monotone_suit.is_some() || ctx.river_board_paired {
+            0.65
+        } else {
+            0.45
+        }
     } else {
         0.85
     };

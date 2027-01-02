@@ -2,8 +2,10 @@
 
 mod lookup;
 
-use super::protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, map_action_index};
-use super::state::board_len_to_round;
+use super::{
+    protocol::{ActionMapRequest, ActionTranslationBlend, LegalActions, map_action_index},
+    state::board_len_to_round,
+};
 use crate::{
     cfr::{
         DecisionMaker, DecisionSource, DecisionTrace, GuardId, GuardSet, OpponentTracker,

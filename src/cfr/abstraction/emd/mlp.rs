@@ -3,8 +3,7 @@
  * with Parallel Mini-Batch Adam Trainers.
  */
 
-use rand::seq::SliceRandom;
-use rand::{RngExt, SeedableRng, rngs::SmallRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::SliceRandom};
 use rayon::prelude::*;
 
 use super::features::EMD_FEAT_DIM;

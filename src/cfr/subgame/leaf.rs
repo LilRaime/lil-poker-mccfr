@@ -1,15 +1,16 @@
 /*! Depth-Limited Pluribus-Style Multi-Policy Continuation Leaf Evaluation */
 
-use rand::RngExt;
-use rand::rngs::SmallRng;
+use rand::{RngExt, rngs::SmallRng};
 
-use super::exact_cfr::{DepthFrame, ExactSweepCfg, MAX_EXACT_BUCKETS};
-use super::exact_common::{RunoutBranchMatrix, board_leaf_texture};
-use super::leaf_net::{LeafFeatureInputs, build_leaf_features, leaf_max_future_swing};
-use super::leaf_net_weights::DEFAULT_LEAF_NET;
-use super::traversal::{
-    CHILD_PRIOR_REGRET_WEIGHT, TraversalCtx, compute_opponent_node_lock_multipliers,
-    compute_subgame_key_hash,
+use super::{
+    exact_cfr::{DepthFrame, ExactSweepCfg, MAX_EXACT_BUCKETS},
+    exact_common::{RunoutBranchMatrix, board_leaf_texture},
+    leaf_net::{LeafFeatureInputs, build_leaf_features, leaf_max_future_swing},
+    leaf_net_weights::DEFAULT_LEAF_NET,
+    traversal::{
+        CHILD_PRIOR_REGRET_WEIGHT, TraversalCtx, compute_opponent_node_lock_multipliers,
+        compute_subgame_key_hash,
+    },
 };
 use crate::{
     cfr::{
@@ -517,14 +518,25 @@ pub(super) fn fill_turn_leaf_ev(
                     } else {
                         cell_ev
                     };
-                    acc += frame.cur_opp_reach[o] * adj;
+                    let ow = if cfg.rnr_p > 1e-6 {
+                        frame.cur_opp_reach[o] + frame.cur_opp_fix_reach[o]
+                    } else {
+                        frame.cur_opp_reach[o]
+                    };
+                    acc += ow * adj;
                 }
                 *slot = acc;
             }
         } else {
             let mut opp_f32 = [0.0f32; MAX_EXACT_BUCKETS];
-            for o in 0..o_len {
-                opp_f32[o] = frame.cur_opp_reach[o] as f32;
+            if cfg.rnr_p > 1e-6 {
+                for o in 0..o_len {
+                    opp_f32[o] = (frame.cur_opp_reach[o] + frame.cur_opp_fix_reach[o]) as f32;
+                }
+            } else {
+                for o in 0..o_len {
+                    opp_f32[o] = frame.cur_opp_reach[o] as f32;
+                }
             }
             for (h, slot) in frame.ret_ev.iter_mut().enumerate().take(h_len) {
                 let row = &payoff_p0_mat[h * o_len..(h + 1) * o_len];

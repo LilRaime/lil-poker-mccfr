@@ -1,5 +1,7 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 

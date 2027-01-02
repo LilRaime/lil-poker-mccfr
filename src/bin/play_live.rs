@@ -4,9 +4,13 @@
  * loads abstract MCCFR strategy model, and plays in real-time.
  */
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use clap::Parser;
 use lil_poker_mccfr::{

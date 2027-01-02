@@ -1,4 +1,3 @@
-use super::{LEGAL_FULL, LEGAL_OPEN, TempFile, board, hole, make_passive_station, probs6};
 use lil_poker_mccfr::{
     cfr::{
         ExploitRequest, GuardId, GuardSet, OpponentTracker, PolicyRequest,
@@ -13,8 +12,9 @@ use lil_poker_mccfr::{
     },
     sim::{OpponentArchetype, SimHandConfig, simulate_holdem_hand},
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use super::{LEGAL_FULL, LEGAL_OPEN, TempFile, board, hole, make_passive_station, probs6};
 
 #[test]
 fn test_opponent_tracker_advanced_metrics() {
@@ -443,8 +443,41 @@ fn test_showdown_thin_value_pair_not_counted_as_bluff_and_street_profile() {
         overbet_freq: Some(0.12),
         overbet_value_rate: Some(0.55),
         small_bet_bluff_rate: Some(0.25),
+        rnr_confidence: None,
     };
     assert!(!gto_prof.has_significant_deviation());
+
+    /* RNR confidence stays 0.0 on cold start, grows monotonically, boosts on overbet burst, and caps at 0.65. */
+    let mut rnr_t = OpponentTracker::new();
+    assert_eq!(rnr_t.subgame_rnr_confidence(), 0.0);
+    for _ in 0..4 {
+        rnr_t.record_action_street_detailed(CALL_CHECK, 2, false, 0, 400);
+        rnr_t.end_hand();
+    }
+    let c_low = rnr_t.subgame_rnr_confidence();
+    assert!(
+        c_low > 0.0 && c_low < 0.25,
+        "expected small confidence at 4 hands, got {c_low}"
+    );
+    for _ in 0..30 {
+        rnr_t.record_action_street_detailed(FOLD, 4, true, 0, 1000);
+        rnr_t.record_action_street_detailed(CALL_CHECK, 2, false, 0, 400);
+        rnr_t.end_hand();
+    }
+    let c_high = rnr_t.subgame_rnr_confidence();
+    assert!(
+        c_high > c_low && c_high <= 0.65,
+        "expected monotonic confidence <= 0.65, got {c_high}"
+    );
+    let mut burst_t = OpponentTracker::new();
+    burst_t.record_action_street_detailed(RAISE_MIN, 2, false, 400, 200);
+    burst_t.record_action_street_detailed(RAISE_MIN, 3, false, 800, 400);
+    burst_t.end_hand();
+    assert!(
+        burst_t.subgame_rnr_confidence() > 0.15,
+        "early overbet burst must raise RNR confidence, got {}",
+        burst_t.subgame_rnr_confidence()
+    );
 
     tracker.apply_session_decay(0.50);
     assert!(

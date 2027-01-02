@@ -2,13 +2,12 @@
  * Expected Hand Strength (EHS / Equity) Rollouts via Monte Carlo & River Enumeration.
  */
 
+use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
+
 use crate::game::{
     config::{NUM_CARDS_DECK, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_RANKS},
     holdem::{ALL_52_CARDS, Card, evaluate_7cards},
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use rand::seq::SliceRandom;
 
 /** Computes Range-Aware & Multi-Way Expected Hand Strength (Equity in 0.0..=1.0)
  * against opponent ranges filtered by observed VPIP and aggression context. */

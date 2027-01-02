@@ -5,6 +5,7 @@
 
 mod diagnostics;
 mod exact_cfr;
+mod exact_combo;
 mod exact_common;
 mod flop;
 mod leaf;
@@ -15,6 +16,7 @@ pub mod multiway;
 mod multiway_cfr;
 pub mod reach;
 mod river;
+mod rnr;
 mod root;
 mod sampled;
 pub mod solver;
@@ -32,4 +34,5 @@ pub use reach::{
     CachedStreetCfv, CachedStreetReach, NUM_HOLE_COMBOS, OpponentReachDistribution, ReachRequest,
     combo_index,
 };
+pub(crate) use rnr::RNR_MAX_LIVE_P;
 pub use solver::{OppStreetProfile, SubgameContext, SubgameRequest, SubgameSolver};

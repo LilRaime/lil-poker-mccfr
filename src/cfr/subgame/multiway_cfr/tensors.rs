@@ -1,17 +1,20 @@
 /*! Blocker-Consistent Equity Tensors and Dynamic Quantile Ranges for 3-Way PCFR+ */
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
-use super::super::exact_common::{
-    BoardLeafTexture, RangeBucket, board_leaf_texture, select_stratified_cards,
-};
-use super::super::leaf_net::{LeafFeatureInputs, build_leaf_features};
-use super::super::leaf_net_weights::DEFAULT_LEAF_NET;
-use super::super::multiway::card_bit;
-use crate::game::{
-    config::{ROUND_RIVER, ROUND_TURN},
-    holdem::{ALL_52_CARDS, Card, evaluate_7cards},
+use crate::{
+    cfr::subgame::{
+        exact_common::{
+            BoardLeafTexture, RangeBucket, board_leaf_texture, select_stratified_cards,
+        },
+        leaf_net::{LeafFeatureInputs, build_leaf_features},
+        leaf_net_weights::DEFAULT_LEAF_NET,
+        multiway::card_bit,
+    },
+    game::{
+        config::{ROUND_RIVER, ROUND_TURN},
+        holdem::{ALL_52_CARDS, Card, evaluate_7cards},
+    },
 };
 
 pub(super) const MAX_3WAY_BUCKETS: usize = 10;

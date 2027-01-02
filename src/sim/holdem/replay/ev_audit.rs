@@ -1,7 +1,9 @@
 /*! Postflop `SubgameSolver` EV-Leak Auditing for Live Match Transcripts */
 
-use super::ReplaySummary;
-use super::parser::{ReplayHandState, find_kv};
+use super::{
+    ReplaySummary,
+    parser::{ReplayHandState, find_kv},
+};
 use crate::{
     cfr::{
         GuardSet, OpponentTracker, StrategySource, SubgameContext, SubgameRequest, SubgameSolver,

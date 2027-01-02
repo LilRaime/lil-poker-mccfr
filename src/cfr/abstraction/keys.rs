@@ -2,8 +2,12 @@
  * Information set key formatting and zero-allocation 64-bit FNV-1a hashing.
  */
 
-use super::postflop::postflop_equity_bucket;
-use super::preflop::{preflop_bucket, preflop_bucket_from_name};
+use std::fmt::Write;
+
+use super::{
+    postflop::postflop_equity_bucket,
+    preflop::{preflop_bucket, preflop_bucket_from_name},
+};
 use crate::game::{
     config::{
         ALL_IN, CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_OVERBET, RAISE_POT,
@@ -11,7 +15,6 @@ use crate::game::{
     },
     holdem::{Card, RoundHistory},
 };
-use std::fmt::Write;
 
 pub trait HistoryActions: Sync {
     fn actions_in_round(&self, r_idx: usize) -> &[u8];

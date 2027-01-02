@@ -1,35 +1,51 @@
 /*! Average-Strategy EV, Opponent CFV, and Street Posterior Collection for Flop Solver */
 
-use super::super::exact_cfr::{
-    AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx, eval_decision_opp_cfv_avg,
-    eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv, eval_showdown_avg,
-    eval_showdown_opp_cfv, eval_turn_leaf_opp_cfv,
-};
-use super::super::exact_common::{
-    StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor, StreetTransitionMeta,
-    collect_street_decision_transitions, collect_street_posterior_with_walker,
-    eval_chance_branches_avg, push_transition_street_posterior,
-};
-use super::super::reach::{SolvedStreetPosterior, StreetActionPosterior};
-use super::super::solver::SubgameIterContext;
 use super::{FLOP_BOARD_CARDS, FlopNode, FlopRanges};
-use crate::game::{config::ROUND_FLOP, holdem::Card};
+use crate::{
+    cfr::subgame::{
+        exact_cfr::{
+            AvgEvalCfg, ExactTreeArena, MAX_EXACT_BUCKETS, OppCfvEvalCtx,
+            eval_decision_opp_cfv_avg, eval_exact_decision_avg, eval_fold_avg, eval_fold_opp_cfv,
+            eval_showdown_avg, eval_showdown_opp_cfv, eval_turn_leaf_opp_cfv,
+        },
+        exact_common::{
+            StreetPosteriorSpec, StreetPosteriorWalkCfg, StreetPosteriorWalkCursor,
+            StreetTransitionMeta, collect_street_decision_transitions,
+            collect_street_posterior_with_walker, eval_chance_branches_avg,
+            push_transition_street_posterior,
+        },
+        reach::{SolvedStreetPosterior, StreetActionPosterior},
+        solver::SubgameIterContext,
+    },
+    game::{config::ROUND_FLOP, holdem::Card},
+};
 
 pub(super) fn eval_flop_exact_avg(
     nodes: &[FlopNode],
     arena: &ExactTreeArena,
     ranges: &FlopRanges,
     node_idx: usize,
-    opp_reach: &[f64],
+    opp_free: &[f64],
+    opp_fix: &[f64],
     cfg: AvgEvalCfg,
 ) -> f64 {
+    let mut opp_sum_buf = [0.0f64; MAX_EXACT_BUCKETS];
+    let o_len = opp_free.len();
+    let eff_opp: &[f64] = if cfg.rnr_p > 1e-6 && !opp_fix.is_empty() {
+        for o in 0..o_len {
+            opp_sum_buf[o] = opp_free[o] + opp_fix[o];
+        }
+        &opp_sum_buf[..o_len]
+    } else {
+        opp_free
+    };
     match &nodes[node_idx] {
         FlopNode::Fold { turn_idx, payoffs } => {
             let compat = match turn_idx {
                 Some(ti) => &ranges.turns[*ti].compat_mat,
                 None => &ranges.allin_compat_mat,
             };
-            eval_fold_avg(opp_reach, compat, payoffs[cfg.my_player], cfg.icm_bf)
+            eval_fold_avg(eff_opp, compat, payoffs[cfg.my_player], cfg.icm_bf)
         }
         FlopNode::AllInShowdown {
             turn_idx,
@@ -41,7 +57,7 @@ pub(super) fn eval_flop_exact_avg(
                 None => (&ranges.allin_win_mat, &ranges.allin_lose_mat),
             };
             eval_showdown_avg(
-                opp_reach,
+                eff_opp,
                 win_mat,
                 lose_mat,
                 (*p0_contrib, *p1_contrib),
@@ -52,7 +68,7 @@ pub(super) fn eval_flop_exact_avg(
         FlopNode::TurnLeaf { payoff_p0_mat, .. } => {
             let sign = if cfg.my_player == 0 { 1.0 } else { -1.0 };
             let mut ev = 0.0f64;
-            for (o, &ow) in opp_reach.iter().enumerate() {
+            for (o, &ow) in eff_opp.iter().enumerate() {
                 let cell_ev = sign * (payoff_p0_mat[o] as f64);
                 ev += ow * super::super::exact_cfr::apply_icm_payoff(cell_ev, true, cfg.icm_bf);
             }
@@ -63,25 +79,19 @@ pub(super) fn eval_flop_exact_avg(
             branch_len,
             ..
         } => eval_chance_branches_avg(arena, *branch_offset, *branch_len, |child_idx| {
-            eval_flop_exact_avg(nodes, arena, ranges, child_idx, opp_reach, cfg)
+            eval_flop_exact_avg(nodes, arena, ranges, child_idx, opp_free, opp_fix, cfg)
         }),
-        FlopNode::Decision { turn_idx, data } => {
-            let opp_bases = match turn_idx {
-                Some(ti) => ranges.turns[*ti].opp_base.as_slice(),
-                None => ranges.opp_bases.as_slice(),
-            };
-            eval_exact_decision_avg(
-                data,
-                arena,
-                opp_bases,
-                opp_reach,
-                cfg.my_player,
-                cfg.has_opp_lock,
-                |child_idx, next_opp| {
-                    eval_flop_exact_avg(nodes, arena, ranges, child_idx, next_opp, cfg)
-                },
-            )
-        }
+        FlopNode::Decision { data, .. } => eval_exact_decision_avg(
+            data,
+            arena,
+            opp_free,
+            opp_fix,
+            cfg.my_player,
+            cfg.rnr_p,
+            |child_idx, next_free, next_fix| {
+                eval_flop_exact_avg(nodes, arena, ranges, child_idx, next_free, next_fix, cfg)
+            },
+        ),
     }
 }
 
@@ -141,17 +151,12 @@ fn eval_flop_opp_cfv_vec(
                 }
             }
         }
-        FlopNode::Decision { turn_idx, data } => {
-            let opp_bases = match turn_idx {
-                Some(ti) => ranges.turns[*ti].opp_base.as_slice(),
-                None => ranges.opp_bases.as_slice(),
-            };
+        FlopNode::Decision { data, .. } => {
             let sub_ctx = OppCfvEvalCtx {
                 arena: ctx.arena,
-                opp_bases,
                 o_len,
                 my_player: ctx.my_player,
-                has_opp_lock: ctx.has_opp_lock,
+                rnr_p: ctx.rnr_p,
             };
             eval_decision_opp_cfv_avg(
                 data,
@@ -211,12 +216,13 @@ fn collect_flop_paths_rec(
             walk_cfg,
             data,
             cursor,
-            |child_idx, next_suffix, next_len, next_hero, next_opp| {
+            |child_idx, next_suffix, next_len, next_hero, next_opp_free, next_opp_fix| {
                 let next_cursor = StreetPosteriorWalkCursor {
                     cur_suffix: next_suffix,
                     cur_len: next_len,
                     hero_mults: next_hero,
-                    opp_mults: next_opp,
+                    opp_free_mults: next_opp_free,
+                    opp_fix_mults: next_opp_fix,
                 };
                 collect_flop_paths_rec(
                     nodes,
@@ -238,7 +244,7 @@ pub(super) fn collect_flop_street_posterior(
     ranges: &FlopRanges,
     iter_ctx: &SubgameIterContext<'_>,
     board_3: [Card; FLOP_BOARD_CARDS],
-    has_opp_lock: bool,
+    rnr_p: f64,
 ) -> Option<SolvedStreetPosterior> {
     let hero_dist = iter_ctx.hero_reach_opt?;
     let root_actions_len = iter_ctx.hist_rounds[(ROUND_FLOP - 1) as usize].len();
@@ -252,21 +258,15 @@ pub(super) fn collect_flop_street_posterior(
         hero_dist,
         opp_dist: iter_ctx.reach_dist,
     };
-    collect_street_posterior_with_walker(
-        &spec,
-        arena,
-        &ranges.opp_bases,
-        has_opp_lock,
-        |walk_cfg, cursor, out_paths| {
-            collect_flop_paths_rec(
-                nodes,
-                walk_cfg,
-                ranges,
-                iter_ctx.stack_size,
-                0,
-                cursor,
-                out_paths,
-            );
-        },
-    )
+    collect_street_posterior_with_walker(&spec, arena, rnr_p, |walk_cfg, cursor, out_paths| {
+        collect_flop_paths_rec(
+            nodes,
+            walk_cfg,
+            ranges,
+            iter_ctx.stack_size,
+            0,
+            cursor,
+            out_paths,
+        );
+    })
 }

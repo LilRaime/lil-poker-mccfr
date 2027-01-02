@@ -3,7 +3,8 @@ mod cards_helper;
 #[path = "common/temp.rs"]
 mod temp_helper;
 
-use cards_helper::{board, hole};
+use std::collections::HashMap;
+
 use lil_poker_mccfr::{
     cfr::{
         HoldemMCCFRSolver, StrategyLookupIndex,
@@ -28,7 +29,8 @@ use lil_poker_mccfr::{
         },
     },
 };
-use std::collections::HashMap;
+
+use cards_helper::{board, hole};
 use temp_helper::TempFile;
 
 const LEGAL_ALL: [u8; HOLDEM_NUM_ACTIONS] = [

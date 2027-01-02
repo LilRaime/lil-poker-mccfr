@@ -1,5 +1,4 @@
-use lil_poker_mccfr::game::holdem::Card;
-use lil_poker_mccfr::live::parse_card_str;
+use lil_poker_mccfr::{game::holdem::Card, live::parse_card_str};
 
 pub fn card(s: &str) -> Card {
     parse_card_str(s).unwrap_or_else(|| panic!("invalid card token: {s}"))

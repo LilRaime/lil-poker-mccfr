@@ -23,7 +23,7 @@ $$
 $$
 
 $$
-\text{Negative regret discount} = \max\left(\frac{t}{t + 1}, f\right), \qquad f = \text{dcfr\_neg\_floor} \in [0.0, 1.0]\ (\text{default } 0.0)
+\text{Negative regret discount} = \max\left(\frac{t}{t + 1}, f\right), \qquad f = \text{dcfr-neg-floor} \in [0.0, 1.0]\ (\text{default } 0.0)
 $$
 
 $$

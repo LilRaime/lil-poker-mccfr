@@ -1,11 +1,12 @@
 /*! Unified Post-Selection Action Guards Shared Between Live Client and Offline Simulation */
-use super::super::policy::PolicyRequest;
-use super::super::tracker::OpponentTracker;
 use super::guard_id::{GuardId, GuardSet};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, PostflopBucket,
-        preflop_strength_tier,
+    cfr::{
+        abstraction::{
+            BUCKET_STRONG_DRAW_MIN, BUCKET_TOP_PAIR_MIN, BUCKET_TWO_PAIR_MIN, PostflopBucket,
+            preflop_strength_tier,
+        },
+        opponent_model::{policy::PolicyRequest, tracker::OpponentTracker},
     },
     game::{
         config::{

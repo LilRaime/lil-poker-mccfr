@@ -8,13 +8,10 @@
 #[path = "common/temp.rs"]
 mod temp_helper;
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
-
-use rand::seq::SliceRandom;
-use rand::{RngExt, SeedableRng, rngs::SmallRng};
-use serde_json::{Value, json};
-use temp_helper::TempFile;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use lil_poker_mccfr::{
     PokerError,
@@ -43,6 +40,10 @@ use lil_poker_mccfr::{
         run_guard_tuning_optimizer,
     },
 };
+use rand::{RngExt, SeedableRng, rngs::SmallRng, seq::SliceRandom};
+use serde_json::{Value, json};
+
+use temp_helper::TempFile;
 
 fn map_suit(card: Card, perm: [Suit; 4]) -> Card {
     let idx = match card.suit {

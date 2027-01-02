@@ -10,8 +10,7 @@ pub mod tuner;
 
 use std::collections::HashMap;
 
-use rand::RngExt;
-use rand::rngs::SmallRng;
+use rand::{RngExt, rngs::SmallRng};
 
 use crate::{
     cfr::GuardId,

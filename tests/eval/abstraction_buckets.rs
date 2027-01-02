@@ -1,24 +1,26 @@
-use super::{card, cards, hole};
-use lil_poker_mccfr::cfr::abstraction::{
-    BUCKET_DOUBLE_GUTSHOT, BUCKET_FD_TWO_OVERCARDS, BUCKET_FLOP_OVERPAIR_BDFD,
-    BUCKET_FLOP_TOP_PAIR_BDFD, BUCKET_FLOP_TWO_OVERCARDS_AIR, BUCKET_FLOP_WEAK_PAIR_BDFD,
-    BUCKET_LOW_BOARD_TOP_PAIR, BUCKET_NFD_TWO_OVERCARDS, BUCKET_PAIR_GUTSHOT,
-    BUCKET_PAIRED_BOARD_NON_NUT_FLUSH, BUCKET_PAIRED_BOARD_NUT_FLUSH,
-    BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR, BUCKET_RIVER_NUT_FLUSH_BLOCKER_TOP_PAIR,
-    BUCKET_RIVER_NUT_FLUSH_BLOCKER_TWO_PAIR_PLUS, BUCKET_RIVER_NUT_FLUSH_BLOCKER_WEAK_PAIR,
-    BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_AIR, BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_TOP_PAIR,
-    BUCKET_RIVER_SECOND_NUT_FLUSH_BLOCKER_AIR, BUCKET_RIVER_STRAIGHT_NUT_FLUSH_BLOCKER,
-    BUCKET_STRICT_TOP_TWO_PAIR, BUCKET_THREE_FLUSH_STRAIGHT, BUCKET_TOP_FULL_HOUSE,
-    BUCKET_TOP_PAIR_NUT_FD, BUCKET_TRUE_TOP_SET, BoardFlushTexture, calculate_range_equity,
-    compact_board_texture_char, compact_turn_texture_char, detect_board_texture, detect_draws,
-    get_holdem_infoset_key, is_dangerous_board, is_four_flush_board, is_four_straight_board,
-    is_three_flush_board, nash_call_shove_max_bb, nash_open_push_max_bb, postflop_equity_bucket,
-    postflop_extended_bucket, postflop_extended_bucket_from_base, preflop_bucket,
+use lil_poker_mccfr::{
+    cfr::abstraction::{
+        BUCKET_DOUBLE_GUTSHOT, BUCKET_FD_TWO_OVERCARDS, BUCKET_FLOP_OVERPAIR_BDFD,
+        BUCKET_FLOP_TOP_PAIR_BDFD, BUCKET_FLOP_TWO_OVERCARDS_AIR, BUCKET_FLOP_WEAK_PAIR_BDFD,
+        BUCKET_LOW_BOARD_TOP_PAIR, BUCKET_NFD_TWO_OVERCARDS, BUCKET_PAIR_GUTSHOT,
+        BUCKET_PAIRED_BOARD_NON_NUT_FLUSH, BUCKET_PAIRED_BOARD_NUT_FLUSH,
+        BUCKET_RIVER_NUT_FLUSH_BLOCKER_AIR, BUCKET_RIVER_NUT_FLUSH_BLOCKER_TOP_PAIR,
+        BUCKET_RIVER_NUT_FLUSH_BLOCKER_TWO_PAIR_PLUS, BUCKET_RIVER_NUT_FLUSH_BLOCKER_WEAK_PAIR,
+        BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_AIR, BUCKET_RIVER_NUT_STRAIGHT_BLOCKER_TOP_PAIR,
+        BUCKET_RIVER_SECOND_NUT_FLUSH_BLOCKER_AIR, BUCKET_RIVER_STRAIGHT_NUT_FLUSH_BLOCKER,
+        BUCKET_STRICT_TOP_TWO_PAIR, BUCKET_THREE_FLUSH_STRAIGHT, BUCKET_TOP_FULL_HOUSE,
+        BUCKET_TOP_PAIR_NUT_FD, BUCKET_TRUE_TOP_SET, BoardFlushTexture, calculate_range_equity,
+        compact_board_texture_char, compact_turn_texture_char, detect_board_texture, detect_draws,
+        get_holdem_infoset_key, is_dangerous_board, is_four_flush_board, is_four_straight_board,
+        is_three_flush_board, nash_call_shove_max_bb, nash_open_push_max_bb,
+        postflop_equity_bucket, postflop_extended_bucket, postflop_extended_bucket_from_base,
+        preflop_bucket,
+    },
+    game::holdem::{ALL_52_CARDS, evaluate_7cards},
 };
-use lil_poker_mccfr::game::holdem::{ALL_52_CARDS, evaluate_7cards};
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
-use rand::seq::SliceRandom;
+use rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom};
+
+use super::{card, cards, hole};
 
 #[test]
 fn test_draw_detection_and_equity_buckets() {

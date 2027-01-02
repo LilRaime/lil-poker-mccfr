@@ -1,10 +1,12 @@
 /*! Parallel External Sampling MCCFR with CFR+ for Leduc Poker. */
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering as AtomicOrdering},
+};
+
 use dashmap::DashMap;
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
 use rayon::prelude::*;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::{
     cfr::{InfosetNode, holdem_mccfr::sample_action_buf},

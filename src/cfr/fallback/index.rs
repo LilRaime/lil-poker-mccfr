@@ -2,6 +2,8 @@
  * `StrategyLookupIndex`: Pre-indexed bucket -> averaged strategy lookup table.
  */
 
+use std::{collections::HashMap, sync::Arc};
+
 use super::heuristic::{FallbackRequest, get_holdem_fallback_strategy};
 use crate::{
     cfr::abstraction::{
@@ -17,8 +19,6 @@ use crate::{
         holdem::{Card, evaluate_7cards},
     },
 };
-use std::collections::HashMap;
-use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 struct StreetBucketTable {

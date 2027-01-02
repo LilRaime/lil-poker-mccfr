@@ -1,7 +1,9 @@
 /*! Pure Synchronous Live Session Controller (Decoupled from Async WebSocket/HTTP I/O) */
 
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use serde_json::Value;
 

@@ -1,10 +1,7 @@
 use std::collections::HashMap;
 
-use rand::rngs::SmallRng;
-use rand::{RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::SmallRng};
 
-use super::super::compact::CompactStrategy;
-use super::super::engine::{SimHandConfig, simulate_holdem_hand_traced};
 use super::{HoldemBenchmarkResult, deal_cards_prefix};
 use crate::{
     cfr::{
@@ -15,7 +12,13 @@ use crate::{
         config::{BIG_BLIND, BIG_BLIND_F64, NUM_COMMUNITY_CARDS, NUM_HOLE_CARDS, NUM_PLAYERS},
         holdem::TexasHoldemGame,
     },
-    sim::{OpponentArchetype, SimStats},
+    sim::{
+        OpponentArchetype, SimStats,
+        holdem::{
+            compact::CompactStrategy,
+            engine::{SimHandConfig, simulate_holdem_hand_traced},
+        },
+    },
 };
 
 const CARDS_PER_DEAL: usize = NUM_PLAYERS * NUM_HOLE_CARDS + NUM_COMMUNITY_CARDS;

@@ -1,14 +1,16 @@
 /*! Live Client Active Room Session, Blocking Solver Handoff, and HTTP Action Retry */
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
-use super::commit_guards::apply_live_commit_guards;
-use super::controller::{ControllerStep, SessionController, TurnContext, format_hand_cards};
-use super::fallback::{
-    EmergencyFallbackRequest, build_emergency_fallback_candidates, choose_rejected_call_fallback,
+use super::{
+    commit_guards::apply_live_commit_guards,
+    controller::{ControllerStep, SessionController, TurnContext, format_hand_cards},
+    fallback::{
+        EmergencyFallbackRequest, build_emergency_fallback_candidates,
+        choose_rejected_call_fallback,
+    },
+    transport::LiveEndpoints,
 };
-use super::transport::LiveEndpoints;
 use crate::{
     PokerResult,
     cfr::{

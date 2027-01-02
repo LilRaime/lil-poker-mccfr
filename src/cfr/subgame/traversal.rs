@@ -3,11 +3,15 @@
  * and Fast 7-Card Showdown Leaf Rollout Evaluation.
  */
 
-use super::leaf::{
-    NUM_CONTINUATION_POLICIES, compute_leaf_policy_hash, create_leaf_policy_node,
-    evaluate_policy_best_response, sample_policy_4,
+use rand::{RngExt, rngs::SmallRng, seq::IndexedRandom};
+
+use super::{
+    leaf::{
+        NUM_CONTINUATION_POLICIES, compute_leaf_policy_hash, create_leaf_policy_node,
+        evaluate_policy_best_response, sample_policy_4,
+    },
+    solver::{OppStreetProfile, SubgameNodeMap, SubgameSolver},
 };
-use super::solver::{OppStreetProfile, SubgameNodeMap, SubgameSolver};
 use crate::{
     cfr::{
         InfosetNode,
@@ -28,9 +32,6 @@ use crate::{
         holdem::{TexasHoldemGame, compute_action_contribution},
     },
 };
-use rand::RngExt;
-use rand::rngs::SmallRng;
-use rand::seq::IndexedRandom;
 
 /** Zero-overhead node storage abstraction over thread-local `HashMap` tables. */
 pub(super) trait SubgameNodeStore {

@@ -4,6 +4,8 @@ mod profile;
 
 pub use profile::DEFAULT_PROFILES_PATH;
 
+use serde::{Deserialize, Serialize};
+
 use super::guards::{GuardId, GuardSet, GuardTuning};
 use crate::{
     cfr::abstraction::{
@@ -17,7 +19,6 @@ use crate::{
         holdem::{Card, evaluate_7cards},
     },
 };
-use serde::{Deserialize, Serialize};
 
 const EWMA_DECAY_ACT: f64 = 0.95;
 const EWMA_DECAY_STREET: f64 = 0.88;

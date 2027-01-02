@@ -1,7 +1,3 @@
-use crate::opponent::{
-    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, board, hole, make_overbet_bluffer,
-    make_ultra_nit, probs6,
-};
 use lil_poker_mccfr::{
     cfr::{DecisionMaker, GuardId, OpponentTracker},
     game::{
@@ -9,8 +5,12 @@ use lil_poker_mccfr::{
         holdem::{CALL_CHECK, FOLD, RAISE_HALF_POT, RAISE_MIN, RAISE_POT, RAISE_THIRD_POT},
     },
 };
-use rand::SeedableRng;
-use rand::rngs::SmallRng;
+use rand::{SeedableRng, rngs::SmallRng};
+
+use crate::opponent::{
+    LEGAL_FULL, LEGAL_OPEN, LEGAL_SHOVE, PROBS_FOLD_HEAVY, Spot, board, hole, make_overbet_bluffer,
+    make_ultra_nit, probs6,
+};
 
 #[test]
 fn test_subgame_river_paired_and_four_flush_folds() {
@@ -680,5 +680,37 @@ fn test_subgame_river_bluff_catch_and_four_flush_edge_cases() {
         act_3fp_fold == FOLD && tr_3fp_fold.guard_reasons.contains(GuardId::PostBarrelFold),
         "3-flush river mid pair facing 33.3% odds with 5% raw fold must still fold (act={act_3fp_fold}, reasons={:?})",
         tr_3fp_fold.guard_reasons
+    );
+}
+
+#[test]
+fn test_river_subgame_low_spr_maniac_allin_crushed_pair_call_preserved() {
+    let maniac = crate::opponent::make_aggro_maniac();
+    let mut rng = SmallRng::seed_from_u64(20_270_102);
+    let call_77 = probs6([0.23, 0.77, 0.0, 0.0, 0.0, 0.0]);
+    let legal = [FOLD, CALL_CHECK];
+
+    /* 1. Low-SPR all-in (to_call=1873 into pre_pot=3942, pot_odds=24.4%) vs maniac: call preserved. */
+    let low_spr_spot = Spot::post("8h Kh", "4h 8s 6d Jc 5s")
+        .pot(1_873, 5_815)
+        .stacks(150, 1_873)
+        .subgame();
+    let (counts, reasons) = low_spr_spot.sample(&maniac, &call_77, &legal, 60, &mut rng);
+    assert!(
+        counts[CALL_CHECK as usize] > 30
+            && !reasons.contains(GuardId::PostBarrelFold)
+            && !reasons.contains(GuardId::PostAirGutshotGuard),
+        "Low-SPR maniac all-in crushed-pair bluff-catch must preserve CALL (counts={counts:?}, reasons={reasons:?})"
+    );
+
+    /* 2. Deep all-in (to_call=4500 into pre_pot=4000, pot_odds=34.6%) vs maniac: still folds. */
+    let deep_spot = Spot::post("8h Kh", "4h 8s 6d Jc 5s")
+        .pot(4_500, 8_500)
+        .stacks(150, 4_500)
+        .subgame();
+    let (deep_counts, _) = deep_spot.sample(&maniac, &call_77, &legal, 60, &mut rng);
+    assert_eq!(
+        deep_counts[FOLD as usize], 60,
+        "Deep high-SPR maniac all-in crushed pair must still FOLD (counts={deep_counts:?})"
     );
 }

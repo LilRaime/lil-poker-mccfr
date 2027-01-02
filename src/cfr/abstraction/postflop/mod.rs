@@ -7,13 +7,14 @@ mod pairs;
 
 use std::fmt;
 
+use super::{
+    draws::detect_flush_draw_only,
+    texture::{FastBoardSummary, compute_board_summary},
+};
 use crate::game::{
     config::NUM_HOLE_CARDS,
     holdem::{Card, evaluate_7cards, score_category, score_primary_rank},
 };
-
-use super::draws::detect_flush_draw_only;
-use super::texture::{FastBoardSummary, compute_board_summary};
 pub(crate) use extended::postflop_extended_bucket_from_base_with_summary;
 pub use extended::*;
 use high_card::bucket_high_card_or_draw;

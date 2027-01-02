@@ -1,13 +1,15 @@
 /*! Two-Pair, Paired-Board One-Pair, and Unpaired-Board One-Pair Bucketing */
-use crate::game::{
-    config::NUM_HOLE_CARDS,
-    holdem::{Card, score_primary_rank},
+use super::{bucket_board_kicker, high_card::bucket_high_card_or_draw, other_hole_rank};
+use crate::{
+    cfr::abstraction::{
+        draws::{DrawInfo, detect_draws_detailed, detect_flush_draw_only},
+        texture::FastBoardSummary,
+    },
+    game::{
+        config::NUM_HOLE_CARDS,
+        holdem::{Card, score_primary_rank},
+    },
 };
-
-use super::super::draws::{DrawInfo, detect_draws_detailed, detect_flush_draw_only};
-use super::super::texture::FastBoardSummary;
-use super::high_card::bucket_high_card_or_draw;
-use super::{bucket_board_kicker, other_hole_rank};
 
 #[derive(Clone, Copy)]
 struct PairBoardFlags {

@@ -1,18 +1,24 @@
 /*! Turn/River `SubgameSolver` Defense Guards: Air/Draw Odds, Four-Board Danger & Overbet Bluff-Catching */
 
-use super::super::super::tracker::OpponentTracker;
-use super::super::context::GuardContext;
-use super::super::guard_id::{GuardId, GuardSet};
-use super::super::helpers::{action_idx, allow_sub_tp_river_overbet_catch, force_action};
-use super::super::shared_postflop::{
-    apply_shared_turn_draw_odds_fold, has_three_plus_overcards, is_turn_overpriced_air,
-    is_unpaired_third_or_worse_pair,
-};
 use crate::{
-    cfr::abstraction::{
-        BUCKET_FLUSH_MIN, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
-        BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
-        detect_draws_detailed,
+    cfr::{
+        abstraction::{
+            BUCKET_FLUSH_MIN, BUCKET_STRAIGHT_MAX, BUCKET_STRAIGHT_MIN, BUCKET_TOP_PAIR_MIN,
+            BUCKET_TRIPS_MIN, BUCKET_TWO_PAIR_MIN, BUCKET_WEAK_PAIR_MIN, PostflopBucket,
+            detect_draws_detailed,
+        },
+        opponent_model::{
+            guards::{
+                context::GuardContext,
+                guard_id::{GuardId, GuardSet},
+                helpers::{action_idx, allow_sub_tp_river_overbet_catch, force_action},
+                shared_postflop::{
+                    apply_shared_turn_draw_odds_fold, has_three_plus_overcards,
+                    is_turn_overpriced_air, is_unpaired_third_or_worse_pair,
+                },
+            },
+            tracker::OpponentTracker,
+        },
     },
     game::{
         config::{CALL_CHECK, FOLD, NUM_SUITS, ROUND_RIVER, ROUND_TURN},
@@ -64,7 +70,7 @@ pub(super) fn is_river_subgame_maniac_crushed_pair_catch(ctx: &GuardContext<'_>)
         && (ctx.profile.is_known_maniac || ctx.profile.is_overbet_bluffer)
         && !ctx.is_four_flush_board
         && !ctx.is_paired_board
-        && !ctx.is_allin_call
+        && (!ctx.is_allin_call || (ctx.to_call * 2 <= pre_pot && ctx.pot_odds <= 0.26))
         && ctx.to_call <= pre_pot
         && ctx.to_call < ctx.bb * 15
         && flush_odds_ok

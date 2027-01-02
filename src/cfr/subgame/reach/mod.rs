@@ -13,6 +13,10 @@ pub use carryover::{
 };
 pub use context::ReachRequest;
 
+use std::collections::HashMap;
+
+use rand::RngExt;
+
 use crate::{
     cfr::{
         StrategySource,
@@ -24,9 +28,6 @@ use crate::{
         holdem::{Card, Rank, Suit},
     },
 };
-use rand::RngExt;
-use std::collections::HashMap;
-
 use blueprint_probe::{StreetBpLikelihood, precompute_street_bp_table};
 use context::{ReachContext, extract_reach_context, find_monotone_suit};
 use postflop::{flop_likelihood, monotone_texture_multiplier, river_likelihood, turn_likelihood};
